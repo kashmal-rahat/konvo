@@ -28,7 +28,7 @@ M1 (Repo, Seed, Contracts, CI)
 * **Scope:**
   * Initialize `uv` workspace (`pyproject.toml`, `uv.lock` with hashes) targeting Python 3.13 and pinning `google-adk==2.15.1` (≥ 2.13.0).
   * Create workspace layout: `services/scheduling_api`, `services/conversation_gateway`, `packages/riverbend_contracts`, `packages/riverbend_agent`, `web/chat-widget` (stub), `evals/` (stub), `infra/terraform/` (stub), `docs/adr/`.
-  * Commit the exact brief seed file at `config/seed/riverbend-seed-data.json` with a SHA-256 checksum test.
+  * Add a SHA-256 checksum test verifying the already-committed `config/seed/riverbend-seed-data.json` matches the brief seed JSON unchanged.
   * Define hand-written DTOs, enums, and RFC 9457 problem-detail error codes in `packages/riverbend_contracts/`.
   * Configure `ruff` (lint + format), `mypy --strict`, `import-linter` (enforcing hexagonal boundaries in `scheduling_api` and zero ADK imports in `riverbend_agent.policy`), `.env.example` (placeholders only, single GCP project), `Makefile` (`make up`, `make test`, `make lint`, `make typecheck`), and `docker-compose.yml` (Postgres 17 skeleton).
   * Create `.github/workflows/ci.yml` with SHA-pinned actions: `lint` (`ruff`, `mypy`, `import-linter`, `actionlint`), `security` (`gitleaks`, `pip-audit`, CodeQL, Trivy fs), and `unit` jobs.

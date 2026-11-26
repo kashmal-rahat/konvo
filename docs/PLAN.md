@@ -1,6 +1,6 @@
 # Riverbend Scheduling Assistant: Part 1 Delivery Plan
 
-Status: proposed, revision 2 · Date: 2026-11-26 · Scope: Part 1 (text agent). Part 2 (voice) is designed for but not built.
+Status: approved, revision 3 · Date: 2026-11-26 · Scope: Part 1 (text agent). Part 2 (voice) is designed for but not built.
 
 Revision 2 applies the accepted findings from the first `docs/review.md`. Revision 3 fixes the three blockers from the final review: a button-confirm commit with no synthetic function call, a lease-based session lock, and slots that can be scoped to a replacement. Each claim about GCP or ADK was checked against current documentation and source (ADK Python 2.15.1) before the change was made.
 
@@ -12,6 +12,8 @@ Decisions already taken with the product owner:
 | Compliance posture | **HIPAA-ready design**: synthetic data only until a Google Cloud BAA is in place |
 | System of record | **Our own scheduling service on Cloud SQL for PostgreSQL** |
 | CI evals | **Live model evals on every push** through Workload Identity Federation |
+| Environments & GCP project | **Single environment, single GCP project.** All Terraform (`infra/terraform/`), config, CI/CD, live evals (using a least-privilege SA in the same project), and Cloud Run deployments target one GCP project with no `dev`/`staging`/`prod` split, no environment-specific suffixes, and no hard-coded project IDs/regions/domains. This supersedes any multi-environment or separate eval-project references in §3.5, §3.7, §10, §11, and §12 below. |
+| Source of truth | `docs/brief.md` and `config/seed/riverbend-seed-data.json` are authoritative; if this plan and `docs/brief.md` ever disagree on requirements or business rules, `docs/brief.md` wins. |
 
 ---
 

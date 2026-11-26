@@ -5,11 +5,18 @@
 **Riverbend Scheduling Assistant** is a production-grade, HIPAA-ready AI outpatient scheduling system for Riverbend General Hospital (Part 1: embeddable web chat; Part 2: voice call agent, designed for but not built yet) on GCP.
 
 Before starting **any** milestone, read:
-1. `docs/PLAN.md` (Revision 3 — authoritative architecture and rules)
-2. `docs/MILESTONES.md` (ordered milestone definitions and acceptance criteria)
-3. `docs/PROGRESS.md` (completed milestones, decisions, known issues, next step)
-4. `config/seed/riverbend-seed-data.json` (once created in M1 — immutable domain truth)
-5. Any relevant `docs/adr/ADR-*.md` or `docs/openapi.yaml` already in the repo
+1. `docs/brief.md` (**source of truth** — if `docs/PLAN.md` and `docs/brief.md` ever disagree on requirements or business rules, `docs/brief.md` wins; stop and ask before changing the design)
+2. `config/seed/riverbend-seed-data.json` (immutable domain truth — never modify)
+3. `docs/PLAN.md` (Revision 3, approved architecture and design)
+4. `docs/MILESTONES.md` (ordered milestone definitions and acceptance criteria)
+5. `docs/PROGRESS.md` (completed milestones, decisions, known issues, next step)
+6. Any relevant `docs/adr/ADR-*.md` or `docs/openapi.yaml` already in the repo
+
+### Official Reference Documentation (verify ADK/GCP details here, never from memory)
+* ADK Live & Cascade: `https://adk.dev/live/index.md`, `https://adk.dev/live/architectures/index.md`, `https://adk.dev/live/architectures/cascade/index.md`
+* ADK Callbacks & Evaluation: `https://adk.dev/callbacks/types-of-callbacks/index.md`, `https://adk.dev/evaluate/index.md`
+* Gemini Enterprise Agent Platform: `https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes`, `https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/live-api`
+* Gemini 4 Model Cards: `https://deepmind.google/models/model-cards/gemini-4-hydrogen/`, `https://deepmind.google/models/model-cards/gemini-4-neon/`
 
 ---
 
@@ -107,7 +114,7 @@ uv run pytest evals/ -n auto --num-runs=1   # requires GCP WIF/ADC credentials
 ## 8. Session Workflow & Definition of Done
 
 ### Workflow (Every Session)
-1. Read `docs/PLAN.md`, `docs/MILESTONES.md`, and `docs/PROGRESS.md`.
+1. Read `docs/brief.md`, `config/seed/riverbend-seed-data.json`, `docs/PLAN.md`, `docs/MILESTONES.md`, and `docs/PROGRESS.md`.
 2. Work on **exactly one milestone** per session.
 3. **Tests first:** write failing unit/integration/contract tests for the milestone's rules and acceptance criteria before implementing production code.
 4. Keep changes strictly inside the milestone's scope.

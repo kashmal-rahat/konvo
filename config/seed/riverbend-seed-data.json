@@ -1,0 +1,53 @@
+{
+  "hospital": {
+    "name": "Riverbend General Hospital",
+    "department": "Outpatient Scheduling",
+    "timeZone": "America/Denver",
+    "phone": "(303) 555-0142",
+    "address": {
+      "street": "400 Harbor Mill Road",
+      "suite": "Suite 210",
+      "city": "Riverbend",
+      "state": "CO",
+      "postalCode": "80000"
+    },
+    "directions": "From Interstate 70 take exit 214 and follow Harbor Mill Road north for 1.5 miles. The outpatient building is the three-storey brick building on the right, past the river bridge. The scheduling desk and all outpatient clinics are on the second floor.",
+    "parking": "Free patient parking in Lot B, directly in front of the outpatient building. Lot A is for staff. Accessible spaces are next to the main entrance. Street parking on Harbor Mill Road is limited to two hours.",
+    "publicTransit": "Bus route 12 stops at Harbor Mill and 4th, a two-minute walk from the main entrance."
+  },
+  "officeHours": {
+    "monday": { "open": "08:00", "close": "17:00" },
+    "tuesday": { "open": "08:00", "close": "17:00" },
+    "wednesday": { "open": "08:00", "close": "17:00" },
+    "thursday": { "open": "08:00", "close": "19:00" },
+    "friday": { "open": "08:00", "close": "17:00" },
+    "saturday": { "open": "09:00", "close": "13:00" },
+    "sunday": null,
+    "closedDates": ["2026-12-25", "2027-01-01"],
+    "notes": "An appointment must start and end within office hours."
+  },
+  "appointmentTypes": [
+    { "id": "new-patient", "name": "New Patient Visit", "durationMinutes": 60 },
+    { "id": "follow-up", "name": "Follow-up Visit", "durationMinutes": 30 },
+    { "id": "annual-physical", "name": "Annual Physical", "durationMinutes": 45 },
+    { "id": "lab-work", "name": "Lab Work", "durationMinutes": 15 }
+  ],
+  "insurance": {
+    "acceptedPlans": [
+      "Aetna",
+      "Anthem Blue Cross Blue Shield",
+      "Cigna",
+      "Humana",
+      "Medicare",
+      "Colorado Medicaid (Health First Colorado)",
+      "UnitedHealthcare"
+    ],
+    "notes": "A plan that is not on this list is not accepted. Coverage of a specific service is not something the scheduling desk can confirm; patients are referred to their insurer or to billing staff."
+  },
+  "faq": [
+    { "question": "What should I bring to my appointment?", "answer": "A photo ID, your insurance card and a list of your current medications." },
+    { "question": "How early should I arrive?", "answer": "Fifteen minutes before your appointment. New patients should arrive thirty minutes early to complete paperwork." },
+    { "question": "What is the cancellation policy?", "answer": "Please cancel or reschedule at least 24 hours before your appointment." }
+  ]
+}
+
