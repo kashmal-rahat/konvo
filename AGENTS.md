@@ -1,0 +1,125 @@
+# AGENTS.md — Standing Build Instructions
+
+## 1. Project Overview & Required Reading
+
+**Riverbend Scheduling Assistant** is a production-grade, HIPAA-ready AI outpatient scheduling system for Riverbend General Hospital (Part 1: embeddable web chat; Part 2: voice call agent, designed for but not built yet) on GCP.
+
+Before starting **any** milestone, read:
+1. `docs/PLAN.md` (Revision 3 — authoritative architecture and rules)
+2. `docs/MILESTONES.md` (ordered milestone definitions and acceptance criteria)
+3. `docs/PROGRESS.md` (completed milestones, decisions, known issues, next step)
+4. `config/seed/riverbend-seed-data.json` (once created in M1 — immutable domain truth)
+5. Any relevant `docs/adr/ADR-*.md` or `docs/openapi.yaml` already in the repo
+
+---
+
+## 2. Single Environment & Single GCP Project Rule (Overrides `docs/PLAN.md`)
+
+This project has **one environment and one GCP project**.
+* All Terraform, config, CI/CD, live evals, and Cloud Run deployments target that **single GCP project**.
+* **Do NOT** create `dev`/`staging`/`prod` directories, environment-specific resource name suffixes, multi-stage environment promotion pipelines, or a separate eval GCP project.
+* **Never hard-code** project IDs, regions, domains, or service account emails. Pass them via config (`.env`, Cloud Run env vars, Secret Manager, `infra/terraform/variables.tf` + gitignored `terraform.tfvars`).
+* Keep least-privilege IAM separation **within** the single project (distinct service accounts for `scheduling-api`, `conversation-gateway`, CI deploy, and CI evals scoped to `roles/aiplatform.user`).
+
+---
+
+## 3. Tech Stack & Pinned Versions
+
+| Area | Choice & Version |
+|---|---|
+| Language & Workspace | Python **3.13**, `uv` workspaces, hash-locked `uv.lock` |
+| Web / API | FastAPI, Pydantic v2, `pydantic-settings`, `httpx` |
+| Database | Cloud SQL for PostgreSQL **17** (`btree_gist`), SQLAlchemy 2 (async), `asyncpg`, Alembic, Cloud SQL Python Connector (`enable_iam_auth=True`) |
+| Agent Framework | Google ADK (Python) **`2.15.1`** (pinned exact in `uv.lock`; minimum `>= 2.13.0`) |
+| Models (all via config) | Primary: `gemini-4-hydrogen` (`thinking_level=LOW`, never `MINIMAL`); Fallback: `gemini-3.8-flash`; Screen: `gemini-3.5-flash-lite`; Eval Judge: `gemini-4-carbon`; Security: Model Armor |
+| Frontend | TypeScript, Lit (Shadow DOM), Vite, Vitest, `axe-core`, Playwright |
+| Quality & Security | `ruff`, `mypy --strict`, `import-linter`, `pytest`, `hypothesis`, Testcontainers, Schemathesis, `k6`, `gitleaks`, `pip-audit`, `npm audit`, Trivy, CodeQL, `actionlint` |
+| Observability & Infra | `structlog`, OpenTelemetry (Cloud Trace / Monitoring / Logging), Terraform, GitHub Actions (pinned by commit SHA) |
+
+---
+
+## 4. Industry Standards to Follow
+
+Apply and document compliance with:
+* **HIPAA Security Rule** (45 CFR §164.312): access control, 15-min automatic logoff, audit controls, integrity, transmission security, ZDR (`cacheConfig` `EPHEMERAL`), BAA-covered GA services only (synthetic data only until BAA is executed).
+* **OWASP ASVS 5.0 Level 2** for `scheduling-api` and `conversation-gateway`.
+* **OWASP Top 10 for LLM Applications (2025)**: LLM01, LLM02, LLM05, LLM06, LLM10.
+* **NIST SSDF (SP 800-218)** & **SLSA v1 Build L3** (OIDC WIF, digest-pinned deploys, SBOM, provenance).
+* **STRIDE** threat modeling (`docs/THREAT_MODEL.md`).
+* **API & Protocol Standards:** OpenAPI 3.1, Google AIP-136 (`:search`, `:cancel`, `:confirm`, `:replace`), RFC 9457 (`application/problem+json`), RFC 3339 timestamps, IETF `Idempotency-Key` draft, W3C Trace Context, OpenTelemetry GenAI Semantic Conventions.
+* **Accessibility & Docs:** WCAG 2.2 AA (widget), MADR (`docs/adr/`), Conventional Commits.
+
+---
+
+## 5. Standard Commands
+
+```bash
+# Setup
+uv sync --frozen
+cd web/chat-widget && npm ci
+
+# Run local stack (Postgres 17 + scheduling-api + conversation-gateway + widget)
+make up
+
+# Lint, format, architecture boundaries, type check
+make lint         # ruff check, ruff format --check, lint-imports, eslint, actionlint
+make typecheck    # mypy --strict, tsc --noEmit
+
+# Full test suite (writes test-results/junit, coverage, evals)
+make test
+
+# Targeted checks
+uv run pytest services/scheduling_api/tests/unit
+uv run pytest services/scheduling_api/tests/integration
+uv run pytest packages/riverbend_agent/tests
+uv run pytest evals/ -n auto --num-runs=1   # requires GCP WIF/ADC credentials
+```
+
+---
+
+## 6. Coding Standards & Conventions
+
+* **Hexagonal layering (`scheduling_api`):** `domain/` has **zero** I/O, FastAPI, or SQLAlchemy imports (`import-linter` enforced). Inject `Clock` everywhere — never call `datetime.now()`.
+* **Channel-agnostic agent (`riverbend_agent`):** `policy/` contains pure Python functions with **zero** ADK imports (`import-linter` enforced). `adk_callbacks/` are thin adapters over `policy/`.
+* **Shared contracts:** `packages/riverbend_contracts/` holds hand-written Pydantic DTOs imported by both services; FastAPI generates `docs/openapi.yaml` from them (checked for drift in CI).
+* **Typed state only:** Access ADK session state exclusively via `riverbend_agent/state.py` accessors. Use `temp:` prefix for per-turn ephemeral data.
+* **Structured tool outputs:** Tools return typed `{status, ...}` dicts, never prose or stack traces.
+* **Zero PII leakage:** Never put patient name, DOB, or confirmation codes in URLs, query strings, logs, OTel span attributes, or metric labels.
+* **Git hygiene:** Small, atomic Conventional Commits (`feat:`, `fix:`, `test:`, `infra:`, `docs:`). Never commit secrets or `.env`.
+
+---
+
+## 7. Non-Negotiable Invariants (Never Break These)
+
+1. **No double-booking:** Enforced in Postgres via `EXCLUDE USING gist` (requires `btree_gist`) and re-checked inside the write transaction.
+2. **Immutable appointment type on reschedule:** `PATCH` schema omits `type_id`, `slot_id` encodes `type_id`, and a Postgres trigger blocks `type_id` updates. Changing type uses atomic `POST /v1/appointments/{id}:replace`.
+3. **Never invent times:** Writes accept only HMAC-signed `slot_id` (`{type, start, exp, for_appointment_id | null}`). `POST /appointments` rejects scoped slots (`422 slot_scope_mismatch`); `:replace`/`PATCH` require matching `for_appointment_id` (obtained with `X-Appointment-Token`) or unscoped slots. Offered slots render in UI from `find_available_slots` tool output.
+4. **Explicit yes before writes (and no synthetic `functionCall`):** Two-phase commit (`propose_*` → `PendingAction`). Typed text requires strict affirmation matcher; web **Confirm/Decline** buttons execute directly in the gateway with **no LLM call** and append **text-only** `user`/`model` events (never a synthetic `model` `FunctionCall`, avoiding Gemini 4 `thought_signature` 400s).
+5. **Server-side verification & lockout:** Reads/mutations require opaque `X-Appointment-Token` (15-min HMAC token, never raw name/DOB in state or headers). Brute-force lockout (`verification_attempts` → `429`) lives in `scheduling-api`.
+6. **Row-lease session locking:** Serialize concurrent turns per session via `session_locks` autocommitted upsert/delete (45 s TTL, owner-checked release). Never use `hash()` or hold a DB transaction open during an LLM stream.
+7. **Two-tier emergency & medical-advice safety:** Unambiguous acute crisis phrases short-circuit immediately to fixed 911/988 text; ambiguous terms (e.g., `"chest pain"`, `"stroke"`) go to `gemini-3.5-flash-lite` and **fail closed to 911** on timeout/error.
+8. **Two GCP location settings:** `GOOGLE_CLOUD_LOCATION=us` for Gemini (`aiplatform.us.rep.googleapis.com`); `GCP_REGION` (e.g. `us-central1`) for Cloud Run, Cloud SQL, Model Armor, and Part 2 Live models.
+9. **OTel content capture off:** Always set `ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false` and `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=NO_CONTENT`, plus span-attribute allow-listing.
+10. **Immutable seed data:** Never modify `config/seed/riverbend-seed-data.json`; treat bare `"Medicaid"` as `ambiguous` (only Colorado Medicaid / Health First Colorado is accepted).
+
+---
+
+## 8. Session Workflow & Definition of Done
+
+### Workflow (Every Session)
+1. Read `docs/PLAN.md`, `docs/MILESTONES.md`, and `docs/PROGRESS.md`.
+2. Work on **exactly one milestone** per session.
+3. **Tests first:** write failing unit/integration/contract tests for the milestone's rules and acceptance criteria before implementing production code.
+4. Keep changes strictly inside the milestone's scope.
+5. **Never silently change the plan.** If something in `docs/PLAN.md` or `docs/MILESTONES.md` looks wrong, infeasible, or contradictory against current GCP/ADK docs, **stop and ask the user** before proceeding.
+6. Run all required linters, type checks, and tests until green.
+7. Update `docs/PROGRESS.md` (completed milestone, decisions made, known issues, exact next step).
+8. Commit with a clean Conventional Commit message only when all checks are green.
+
+### Definition of Done (Per Milestone)
+* All acceptance criteria in `docs/MILESTONES.md` for that milestone are met.
+* Every test listed for that milestone (and all prior milestones' regression tests) passes with required coverage (`100%` branch on `scheduling_api/domain/`, `≥ 90%` branch on `scheduling_api` and `riverbend_agent`).
+* `make lint` and `make typecheck` pass with zero warnings/errors; `import-linter` passes; `gitleaks` finds zero secrets.
+* No hard-coded GCP project IDs, regions, or multi-environment artifacts.
+* `docs/PROGRESS.md` is updated and the milestone is committed cleanly.
+
