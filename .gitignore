@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+terraform.tfvars
+*.auto.tfvars
+crash.log
+
+# Node / Frontend
+node_modules/
+web/chat-widget/dist/
+web/chat-widget/playwright-report/
+web/chat-widget/test-results/
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/
+*.swp
+

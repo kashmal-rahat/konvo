@@ -1,0 +1,196 @@
+[project]
+name = "riverbend-scheduling-assistant"
+version = "0.1.0"
+description = "Riverbend General Hospital outpatient scheduling assistant (Part 1: web chat)"
+requires-python = ">=3.13,<3.14"
+
+[dependency-groups]
+dev = [
+  "riverbend-contracts",
+  "riverbend-agent",
+  "scheduling-api",
+  "conversation-gateway",
+  "import-linter>=2.3,<3",
+  "mypy>=1.15,<2",
+  "pip-audit>=2.9,<3",
+  "pytest>=8.3,<10",
+  "pytest-cov>=6.1,<8",
+  "ruff>=0.11,<1",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["packages/*", "services/*"]
+
+[tool.uv.sources]
+riverbend-contracts = { workspace = true }
+riverbend-agent = { workspace = true }
+scheduling-api = { workspace = true }
+conversation-gateway = { workspace = true }
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = [
+  "packages/riverbend_contracts/src",
+  "packages/riverbend_agent/src",
+  "services/scheduling_api/src",
+  "services/conversation_gateway/src",
+  "tests",
+]
+
+[tool.ruff.lint]
+select = [
+  "E",
+  "F",
+  "W",
+  "I",
+  "UP",
+  "B",
+  "SIM",
+  "C4",
+  "S",
+  "RUF",
+  "ANN",
+  "PT",
+  "DTZ",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**/*.py" = ["S101", "S105", "S106"]
+"tests/**/*.py" = ["S101", "S105", "S106"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+docstring-code-format = true
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+plugins = ["pydantic.mypy"]
+warn_unreachable = true
+explicit_package_bases = true
+mypy_path = [
+  "packages/riverbend_contracts/src",
+  "packages/riverbend_agent/src",
+  "services/scheduling_api/src",
+  "services/conversation_gateway/src",
+]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+[tool.pytest.ini_options]
+testpaths = [
+  "tests",
+  "packages/riverbend_contracts/tests",
+  "packages/riverbend_agent/tests",
+  "services/scheduling_api/tests",
+  "services/conversation_gateway/tests",
+]
+addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config", "-ra"]
+markers = [
+  "unit: fast unit tests with no external dependencies",
+  "integration: integration tests requiring Docker / Testcontainers",
+  "contract: OpenAPI contract and fuzzing tests",
+  "eval: live model evaluation tests requiring GCP credentials",
+]
+
+[tool.coverage.run]
+branch = true
+relative_files = true
+source = [
+  "packages/riverbend_contracts/src",
+  "packages/riverbend_agent/src",
+  "services/scheduling_api/src",
+  "services/conversation_gateway/src",
+]
+
+[tool.coverage.report]
+show_missing = true
+skip_empty = true
+
+[tool.importlinter]
+root_packages = [
+  "riverbend_contracts",
+  "riverbend_agent",
+  "scheduling_api",
+  "conversation_gateway",
+]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "scheduling_api domain must be pure (no framework or I/O imports)"
+type = "forbidden"
+source_modules = ["scheduling_api.domain"]
+forbidden_modules = [
+  "fastapi",
+  "sqlalchemy",
+  "asyncpg",
+  "httpx",
+  "google",
+  "scheduling_api.adapters",
+  "scheduling_api.application",
+  "scheduling_api.ports",
+]
+
+[[tool.importlinter.contracts]]
+name = "scheduling_api hexagonal layering"
+type = "layers"
+layers = [
+  "scheduling_api.adapters",
+  "scheduling_api.application",
+  "scheduling_api.ports",
+  "scheduling_api.domain",
+]
+
+[[tool.importlinter.contracts]]
+name = "riverbend_agent policy must have zero ADK or Google SDK imports"
+type = "forbidden"
+source_modules = ["riverbend_agent.policy"]
+forbidden_modules = [
+  "google",
+  "riverbend_agent.adk_callbacks",
+]
+
+[[tool.importlinter.contracts]]
+name = "riverbend_contracts must stay framework-independent"
+type = "forbidden"
+source_modules = ["riverbend_contracts"]
+forbidden_modules = [
+  "fastapi",
+  "sqlalchemy",
+  "google",
+  "scheduling_api",
+  "riverbend_agent",
+  "conversation_gateway",
+]
+
+[[tool.importlinter.contracts]]
+name = "agent and gateway must call scheduling_api only over HTTP"
+type = "forbidden"
+source_modules = [
+  "riverbend_agent",
+  "conversation_gateway",
+]
+forbidden_modules = ["scheduling_api"]
+
+[[tool.importlinter.contracts]]
+name = "riverbend_agent must stay channel-agnostic (no conversation_gateway imports)"
+type = "forbidden"
+source_modules = ["riverbend_agent"]
+forbidden_modules = ["conversation_gateway"]
+
+[[tool.importlinter.contracts]]
+name = "scheduling_api must stay independent of agent and gateway"
+type = "forbidden"
+source_modules = ["scheduling_api"]
+forbidden_modules = [
+  "riverbend_agent",
+  "conversation_gateway",
+]
