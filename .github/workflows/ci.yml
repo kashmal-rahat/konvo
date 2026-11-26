@@ -111,10 +111,6 @@ jobs:
     name: Security — CodeQL
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    permissions:
-      actions: read
-      contents: read
-      security-events: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -128,6 +124,46 @@ jobs:
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # codeql-bundle-v2.27.6
+        with:
+          upload: false
+          output: sarif-results
+
+      - name: Upload CodeQL SARIF artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: codeql-sarif
+          path: sarif-results/
+
+      - name: Enforce zero CodeQL findings
+        run: |
+          python3 - <<'EOF'
+          import glob, json, sys
+
+          sarif_files = sorted(glob.glob("sarif-results/*.sarif"))
+          if not sarif_files:
+              print("ERROR: No SARIF output produced by CodeQL.", file=sys.stderr)
+              sys.exit(1)
+
+          findings = []
+          for path in sarif_files:
+              with open(path, encoding="utf-8") as f:
+                  data = json.load(f)
+              for run in data.get("runs", []):
+                  for res in run.get("results", []):
+                      rule_id = res.get("ruleId", "unknown")
+                      level = res.get("level", "warning")
+                      msg = res.get("message", {}).get("text", "")
+                      findings.append(f"[{level}] {rule_id}: {msg}")
+
+          if findings:
+              print(f"CodeQL reported {len(findings)} finding(s):", file=sys.stderr)
+              for item in findings:
+                  print(f"  - {item}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"CodeQL SARIF check passed ({len(sarif_files)} file(s), 0 findings).")
+          EOF
 
   unit:
     name: Unit Tests

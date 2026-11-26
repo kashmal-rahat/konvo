@@ -65,7 +65,7 @@ Update this file at the end of every milestone session before committing.
 ## Known Issues & Open Blockers
 
 * **GCP access before M7:** WIF/ADC access to the single GCP project must be in place before M7 (the three required pre-gateway spikes need live GCP).
-* **CI not yet run on GitHub (M1):** `.github/workflows/ci.yml` passed `actionlint` locally, but has not yet executed on GitHub Actions; Trivy FS and CodeQL scans have not been verified locally.
+* **CodeQL SARIF upload disabled for private repo (M1):** First GitHub Actions CI run passed `lint`, `security-gitleaks`, `security-deps-and-fs` (`pip-audit` + Trivy FS), and `unit`; CodeQL scanned 18/18 Python files cleanly but GitHub rejected SARIF upload because Code Scanning is not enabled on the private repository. Configured `github/codeql-action/analyze` with `upload: false`, `output: sarif-results`, artifact upload, and an explicit zero-findings SARIF gate (switch `upload: true` + `security-events: write` if the repo becomes public or GHAS is enabled).
 * **Forward engineering notes (M2–M11):**
   * **M2:** Add coverage `fail_under` gates (`100%` branch on `scheduling_api/domain/`, `>= 90%` branch on `scheduling_api` and `riverbend_agent`) and a Ruff `TID251` (`banned-api`) rule forbidding `datetime.datetime.now` in `scheduling_api/domain/` (`DTZ` does not catch `datetime.now(UTC)`).
   * **M9:** Add `pytest-xdist` to dev dependencies so `make test`'s `pytest evals/ -n auto` invocation works when evalsets are added.
