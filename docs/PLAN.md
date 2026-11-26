@@ -291,16 +291,17 @@ All paths are versioned under `/v1`. Errors use **RFC 9457 `application/problem+
 
 On lookup by code or name+DOB: the brief's example shape was a query string. We deliberately use a POST search and an opaque token header instead, so personal data never appears in URLs or access logs. This is recorded in ASSUMPTIONS.
 
-**Insurance matching does not guess.** It works in three steps:
-1. Normalise the input: casefold, strip punctuation and the words "insurance" and "plan".
-2. Look it up in a curated, reviewed **alias table**. For example, `UHC` maps to UnitedHealthcare, `Anthem` and `Anthem BCBS` map to Anthem Blue Cross Blue Shield, and `Health First Colorado` and `Colorado Medicaid` map to Colorado Medicaid (Health First Colorado).
+**Insurance matching does not guess.** It is purely deterministic and works in four steps:
+1. Normalise the input into a **word set**: NFKD-strip diacritics, casefold, strip punctuation and the words `"insurance"` and `"plan"`, so word order does not matter (e.g., `"Medicaid Colorado"` and `"Blue Cross Anthem"` match the same sets as `"Colorado Medicaid"` and `"Anthem Blue Cross"`).
+2. Look up the normalized word set against the seed `acceptedPlans` and a curated, reviewed **alias table**. For example, `UHC` maps to UnitedHealthcare, `Anthem`, `Anthem BCBS`, and `Anthem Blue Cross Blue Shield of Colorado` map to Anthem Blue Cross Blue Shield, and `Health First Colorado`, `Colorado Medicaid`, and `Health First Colorado Medicaid` map to Colorado Medicaid (Health First Colorado). Plan-type variants (such as `"Aetna PPO"` or `"Cigna HMO"`) are deliberately not accepted outright.
 3. Return one of three results:
-   - An exact or alias hit returns `accepted`.
-   - A known-ambiguous input returns `ambiguous` with candidates, and the agent asks a clarifying question. Examples:
-     - bare "BCBS" or "Blue Cross" without "Anthem" (many independent regional Blue Cross Blue Shield plans exist)
-     - "Medicare Advantage", which private insurers administer
-     - bare "Medicaid", since only Colorado's Medicaid is accepted and out-of-state Medicaid is not
-   - Anything else returns `not_accepted`, which matches the seed note "A plan not on this list is not accepted."
+   - An exact or alias word-set hit returns `accepted`.
+   - A known-ambiguous word set returns `ambiguous` with candidates, and the agent asks a clarifying question. Examples:
+     - bare `"BCBS"` or `"Blue Cross"` without `"Anthem"` (many independent regional Blue Cross Blue Shield plans exist)
+     - `"Medicare Advantage"`, which private insurers administer
+     - bare `"Medicaid"`, since only Colorado's Medicaid is accepted and out-of-state Medicaid is not
+   - Before falling back to `not_accepted`, if the normalized words contain an accepted carrier name (`aetna`, `anthem`, the Blue Cross/Blue Shield family: `bcbs`/`blue cross`/`blue shield`/`bluecross`/`blueshield`, `cigna`, `humana`, `unitedhealthcare`/`uhc`, `medicare`, `medicaid`, `health first colorado`) or `"medicare advantage"` (e.g. `"Aetna PPO"`, `"Cigna HMO"`, `"BCBS PPO"`, `"Blue Cross Blue Shield of Colorado"`, `"Aetna Medicare Advantage"`, `"UHC Medicare Advantage"`, `"Medicare Part B"`), return `ambiguous` with that carrier's single seed plan as the candidate so the agent clarifies rather than wrongly rejecting a patient whose carrier is accepted.
+   - Anything else (e.g. `"Kaiser"`, `"Tricare"`) returns `not_accepted`, which matches the seed note "A plan not on this list is not accepted."
 
 Questions about coverage of a specific service always get the response "can't confirm, contact your insurer or billing", followed by an offer to hand off to staff.
 

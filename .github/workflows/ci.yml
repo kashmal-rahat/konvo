@@ -194,6 +194,8 @@ jobs:
             --cov \
             --cov-report=term-missing \
             --cov-report=xml:test-results/coverage/coverage.xml
+          uv run coverage report --include="services/scheduling_api/src/scheduling_api/domain/*" --fail-under=100
+          uv run coverage report --include="services/scheduling_api/src/scheduling_api/*" --fail-under=90
 
       - name: Upload test results
         if: always()

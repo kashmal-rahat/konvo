@@ -34,6 +34,8 @@ test:
 		--cov \
 		--cov-report=term-missing \
 		--cov-report=xml:test-results/coverage/coverage.xml
+	uv run coverage report --include="services/scheduling_api/src/scheduling_api/domain/*" --fail-under=100
+	uv run coverage report --include="services/scheduling_api/src/scheduling_api/*" --fail-under=90
 	@if [ -d evals ] && ls evals/*.evalset.json >/dev/null 2>&1; then \
 		if [ -n "$$GOOGLE_CLOUD_PROJECT" ]; then \
 			uv run pytest evals/ -n auto --num-runs=1; \

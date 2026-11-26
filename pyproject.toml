@@ -10,10 +10,12 @@ dev = [
   "riverbend-agent",
   "scheduling-api",
   "conversation-gateway",
+  "hypothesis>=6.120,<7",
   "import-linter>=2.3,<3",
   "mypy>=1.15,<2",
   "pip-audit>=2.9,<3",
   "pytest>=8.3,<10",
+  "pytest-asyncio>=0.25,<2",
   "pytest-cov>=6.1,<8",
   "ruff>=0.11,<1",
 ]
@@ -56,11 +58,19 @@ select = [
   "ANN",
   "PT",
   "DTZ",
+  "TID",
 ]
 
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"datetime.datetime.now".msg = "Inject Clock instead of calling datetime.now() directly."
+"datetime.datetime.today".msg = "Inject Clock instead of calling datetime.today() directly."
+"datetime.datetime.utcnow".msg = "Inject Clock instead of calling datetime.utcnow() directly."
+"datetime.date.today".msg = "Inject Clock instead of calling date.today() directly."
+
 [tool.ruff.lint.per-file-ignores]
-"**/tests/**/*.py" = ["S101", "S105", "S106"]
-"tests/**/*.py" = ["S101", "S105", "S106"]
+"**/tests/**/*.py" = ["S101", "S105", "S106", "TID251"]
+"tests/**/*.py" = ["S101", "S105", "S106", "TID251"]
+"**/adapters/clock.py" = ["TID251"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -94,6 +104,8 @@ testpaths = [
   "services/conversation_gateway/tests",
 ]
 addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config", "-ra"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = [
   "unit: fast unit tests with no external dependencies",
   "integration: integration tests requiring Docker / Testcontainers",

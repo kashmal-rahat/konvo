@@ -6,8 +6,8 @@ Update this file at the end of every milestone session before committing.
 
 | ID | Milestone | Status | Commit | Date |
 |---|---|---|---|---|
-| M1 | Repo skeleton, seed data, shared contracts & CI | Complete | — | 2026-11-26 |
-| M2 | Scheduling domain core & property tests | Pending | — | — |
+| M1 | Repo skeleton, seed data, shared contracts & CI | Complete | `f780048` | 2026-11-26 |
+| M2 | Scheduling domain core & property tests | Complete | — | 2026-11-26 |
 | M3 | Scheduling persistence & concurrent integration tests | Pending | — | — |
 | M4 | Scheduling HTTP API, OpenAPI & contract fuzzing | Pending | — | — |
 | M5 | Agent core: API client, typed state, instructions & tools | Pending | — | — |
@@ -61,18 +61,27 @@ Update this file at the end of every milestone session before committing.
   * Switched CI and `Makefile` to `uv sync --locked` / `UV_LOCKED=1` + `uv lock --check`; hardened `.github/workflows/ci.yml` (`persist-credentials: false`, `timeout-minutes`, `-m "not integration and not eval"` in `unit` job); migrated `gitleaks` to v8.30 `gitleaks git` / `gitleaks dir` subcommands; bound `docker-compose.yml` Postgres to `127.0.0.1` and pinned `postgres:17-alpine` by verified OCI manifest index digest.
   * Hardened `riverbend_contracts`: `hide_input_in_errors=True` and `repr=False` on PII/token fields; RFC 9457 `extra="ignore"` and relative `/problems/{code}` type URI; `validation_alias` on seed fields for pure snake_case API serialization; `date`/`time`/`ZoneInfo` validation in `clinic.py`; shared 8-char Crockford base32 pattern with normalization; `PendingActionType` enum; structural `Discriminator` on `ChatMessageRequest` preserving `docs/PLAN.md` §6 wire shapes (`{text}` / `{event, pending_action_id}`).
   * Enabled `relative_files = true` in coverage config and `--import-mode=importlib` in pytest `addopts`; documented `EXPECTED_SEED_SHA256` provenance (`3fb8be4`).
+* **2026-11-26 (M2):** Built pure `scheduling_api/domain/` core, hexagonal `ports/` Protocols (`AppointmentRepository` async-first for M3/M4, `Clock`, `CodeGenerator`, `ClinicCatalog`), all application use cases, `SeedFileClinicCatalog`, `SystemClock`/`FixedClock`, and `InMemoryAppointmentRepository` (`N=1` `"Outpatient Clinic"` resource, deterministic UUIDv7 `01930000-0000-7000-8000-000000000001`).
+  * Implemented UTC-anchored 15-min grid availability & validation across `America/Denver` DST transitions (`2027-03-14` spring-forward and `2027-11-07` fall-back), deterministic time-spread + `preferred_time` cursor pagination, domain-separated HMAC-SHA256 `SlotTokenSigner` (`slot:v1:`) & `AppointmentTokenSigner` (`appt:v1:`) returning distinct `verification_expired` vs `verification_failed`, RFC 9562 UUIDv7 anchored to injected `Clock`, Crockford Base32 CSPRNG codes with 5× collision retry, and never-guessing insurance matching (bare `"BCBS"`, `"Blue Cross"`, `"Medicaid"`, `"Medicare Advantage"` -> `ambiguous`).
+  * Added `hypothesis` + `pytest-asyncio` to dev dependencies, Ruff `TID251` (`banned-api`) forbidding direct `datetime.now()`/`date.today()` outside `adapters/clock.py` and tests, and branch-coverage gates in `Makefile` and `.github/workflows/ci.yml` (`100%` on `scheduling_api/domain/`, `>= 90%` on `scheduling_api`; achieved `100%` and `98%`).
+* **2026-11-26 (M2 review remediation):** Applied all approved M2 review fixes:
+  * Hardened `domain/tokens.py`: reject non-ASCII or `> 1024`-char tokens cleanly before `.encode("ascii")` (avoiding `UnicodeEncodeError`), require strict `type(v) is int and v == 1` (rejecting boolean `true`), and added HMAC-signed query-bound pagination cursors (`cursor:v1:` over `{offset, type_id, date_from, date_to, time_from, time_to, preferred_time, limit, for_appointment_id}`).
+  * Updated `domain/insurance.py` and `docs/PLAN.md` §4.5 (approved): switched to order-independent normalized word-set matching, added `"health first colorado medicaid"` and `"anthem blue cross blue shield of colorado"` aliases, and added a deterministic carrier-name (including the Blue Cross/Blue Shield family: `bcbs`, `blue cross`, `blue shield`, `bluecross`, `blueshield`) / `"medicare advantage"` fallback returning `ambiguous` with the carrier's single seed plan before `not_accepted` (plan-name variants like `"Aetna PPO"`, `"Cigna HMO"`, and `"BCBS PPO"` never resolve as `accepted` outright; `"Kaiser"` and `"Tricare"` stay `not_accepted`).
+  * Removed all randomness (`secrets`) from `scheduling_api/domain/`: moved `CrockfordCodeGenerator`/`generate_confirmation_code` to `adapters/code_generator.py`, made `domain/normalization.py:generate_uuid7(now, random_bytes)` deterministic, and added `ports/id_generator.py` (`IdGenerator`) + `adapters/id_generator.py` (`Uuid7IdGenerator`).
+  * Widened Hypothesis property tests across the full 90-day horizon + explicit `@example` coverage of `2026-12-25`, `2027-01-01`, `2027-03-14`, and `2027-11-07`, asserting every offered slot passes `validate_slot_timing` and `check_conflicts`. Formatted all Python files with `ruff format` and installed `pre-commit` git hooks.
 
 ## Known Issues & Open Blockers
 
 * **GCP access before M7:** WIF/ADC access to the single GCP project must be in place before M7 (the three required pre-gateway spikes need live GCP).
 * **CodeQL SARIF upload disabled for private repo (M1):** First GitHub Actions CI run passed `lint`, `security-gitleaks`, `security-deps-and-fs` (`pip-audit` + Trivy FS), and `unit`; CodeQL scanned 18/18 Python files cleanly but GitHub rejected SARIF upload because Code Scanning is not enabled on the private repository. Configured `github/codeql-action/analyze` with `upload: false`, `output: sarif-results`, artifact upload, and an explicit zero-findings SARIF gate (switch `upload: true` + `security-events: write` if the repo becomes public or GHAS is enabled).
-* **Forward engineering notes (M2–M11):**
-  * **M2:** Add coverage `fail_under` gates (`100%` branch on `scheduling_api/domain/`, `>= 90%` branch on `scheduling_api` and `riverbend_agent`) and a Ruff `TID251` (`banned-api`) rule forbidding `datetime.datetime.now` in `scheduling_api/domain/` (`DTZ` does not catch `datetime.now(UTC)`).
+* **Forward engineering notes (M3–M11):**
+  * **M4:** Move HTTP `status_code`/`title` attributes out of `scheduling_api/domain/errors.py` into the `adapters/http` RFC 9457 error mapper so `domain/errors.py` carries zero HTTP metadata.
+  * **M5:** Add `>= 90%` branch-coverage gate for `packages/riverbend_agent/src/riverbend_agent/*` once agent code lands.
   * **M9:** Add `pytest-xdist` to dev dependencies so `make test`'s `pytest evals/ -n auto` invocation works when evalsets are added.
   * **M11:** Document `actionlint` and `gitleaks` as local `PATH` prerequisites in `README.md` (not installed by `make setup`).
-  * **M11:** Commit container-generated `test-results/` in M11; keep local `test-results/` out of the M1 commit.
+  * **M11:** Commit container-generated `test-results/` in M11; keep local `test-results/` out of milestone commits until then.
 
 ## Next Step
 
-* Start **M2 (Scheduling domain core & property tests)** in a fresh session following `AGENTS.md` and `docs/MILESTONES.md`.
+* Start **M3 (Scheduling persistence & concurrent integration tests)** in a fresh session following `AGENTS.md` and `docs/MILESTONES.md`.
 
