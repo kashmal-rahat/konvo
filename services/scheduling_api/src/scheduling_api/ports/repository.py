@@ -6,11 +6,13 @@ from datetime import date, datetime
 from typing import Protocol
 from uuid import UUID
 
-from scheduling_api.domain.models import Appointment, BookedInterval, HandoffRecord
-
-
-class ConfirmationCodeCollisionError(Exception):
-    """Raised when a newly generated confirmation code collides with an existing row."""
+from scheduling_api.domain.models import (
+    Appointment,
+    BookedInterval,
+    HandoffRecord,
+    IdempotencyCompletion,
+)
+from scheduling_api.ports.code_generator import CodeGenerator
 
 
 class AppointmentRepository(Protocol):
@@ -45,8 +47,15 @@ class AppointmentRepository(Protocol):
         """Find appointments for a normalized patient name and exact DOB."""
         ...
 
-    async def create(self, appointment: Appointment, *, actor: str) -> Appointment:
-        """Persist a new appointment and audit event atomically."""
+    async def create(
+        self,
+        appointment: Appointment,
+        *,
+        actor: str,
+        code_generator: CodeGenerator,
+        idempotency_completion: IdempotencyCompletion | None = None,
+    ) -> Appointment:
+        """Persist appointment, audit event, and optional idempotency completion atomically."""
         ...
 
     async def update(
@@ -56,6 +65,7 @@ class AppointmentRepository(Protocol):
         expected_version: int,
         event_type: str,
         actor: str,
+        idempotency_completion: IdempotencyCompletion | None = None,
     ) -> Appointment:
         """Atomically update an appointment with version, immutable type, and conflict checks."""
         ...
@@ -67,6 +77,8 @@ class AppointmentRepository(Protocol):
         expected_version: int,
         replacement: Appointment,
         actor: str,
+        code_generator: CodeGenerator,
+        idempotency_completion: IdempotencyCompletion | None = None,
     ) -> tuple[Appointment, Appointment]:
         """Atomically cancel an appointment and create its replacement in one transaction."""
         ...

@@ -20,7 +20,10 @@ from scheduling_api.adapters.catalog.seed_catalog import SeedFileClinicCatalog
 from scheduling_api.adapters.clock import FixedClock, SystemClock
 from scheduling_api.adapters.code_generator import CrockfordCodeGenerator
 from scheduling_api.adapters.id_generator import Uuid7IdGenerator
-from scheduling_api.adapters.persistence.in_memory import InMemoryAppointmentRepository
+from scheduling_api.adapters.persistence.in_memory import (
+    InMemoryAppointmentRepository,
+    InMemoryVerificationLockoutStore,
+)
 from scheduling_api.application.use_cases import (
     BookAppointment,
     CancelAppointment,
@@ -47,6 +50,7 @@ from scheduling_api.domain.errors import (
     VerificationExpiredError,
     VerificationFailedError,
 )
+from scheduling_api.domain.hashing import DomainSeparatedHasher
 from scheduling_api.domain.tokens import (
     AppointmentTokenSigner,
     SlotTokenSigner,
@@ -146,7 +150,15 @@ async def test_booking_availability_search_confirm_reschedule_cancel_flow(
         appointment_signer=appt_signer,
     )
     get_appt = GetAppointment(repo=repo, clock=clock, appointment_signer=appt_signer)
-    search = SearchAppointments(repo=repo, clock=clock, appointment_signer=appt_signer)
+    hasher = DomainSeparatedHasher(b"test-usecase-hash-key-32bytes!!!!")
+    client_ip_hash = hasher.hash_client_ip_prefix("198.51.100.0/24")
+    search = SearchAppointments(
+        repo=repo,
+        clock=clock,
+        appointment_signer=appt_signer,
+        lockout_store=InMemoryVerificationLockoutStore(),
+        hasher=hasher,
+    )
     confirm = ConfirmAppointment(repo=repo, clock=clock, appointment_signer=appt_signer)
     reschedule = RescheduleAppointment(
         repo=repo,
@@ -198,17 +210,19 @@ async def test_booking_availability_search_confirm_reschedule_cancel_flow(
         await get_appt.execute(appointment_id=booked.appointment.id, verification_token="bad")
 
     # 5. Search by normalized name+DOB and by code with spaces/hyphens
-    by_patient = await search.by_patient(name="JOSE GARCIA", dob=date(1988, 3, 21))
+    by_patient = await search.by_patient(
+        name="JOSE GARCIA", dob=date(1988, 3, 21), client_key_hash=client_ip_hash
+    )
     assert len(by_patient) == 1
     assert by_patient[0].appointment.id == booked.appointment.id
 
     formatted_code = (
         f"{booked.appointment.confirmation_code[:4]}-{booked.appointment.confirmation_code[4:]}"
     )
-    by_code = await search.by_code(code=formatted_code.lower())
+    by_code = await search.by_code(code=formatted_code.lower(), client_key_hash=client_ip_hash)
     assert len(by_code) == 1
     assert by_code[0].appointment.id == booked.appointment.id
-    assert await search.by_code(code="ZZZZZZZZ") == []
+    assert await search.by_code(code="ZZZZZZZZ", client_key_hash=client_ip_hash) == []
 
     # 6. Confirm appointment
     confirmed = await confirm.execute(
@@ -290,10 +304,29 @@ async def test_booking_availability_search_confirm_reschedule_cancel_flow(
         expected_version=3,
     )
     assert cancelled.status is AppointmentStatus.CANCELLED
-    assert len(await search.by_code(code=booked.appointment.confirmation_code)) == 1
-    assert await search.by_patient(name="Jose Garcia", dob=date(1988, 3, 21)) == []
     assert (
-        len(await search.by_patient(name="Jose Garcia", dob=date(1988, 3, 21), include_recent=True))
+        len(
+            await search.by_code(
+                code=booked.appointment.confirmation_code, client_key_hash=client_ip_hash
+            )
+        )
+        == 1
+    )
+    assert (
+        await search.by_patient(
+            name="Jose Garcia", dob=date(1988, 3, 21), client_key_hash=client_ip_hash
+        )
+        == []
+    )
+    assert (
+        len(
+            await search.by_patient(
+                name="Jose Garcia",
+                dob=date(1988, 3, 21),
+                include_recent=True,
+                client_key_hash=client_ip_hash,
+            )
+        )
         == 1
     )
 

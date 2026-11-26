@@ -195,11 +195,54 @@ jobs:
             --cov-report=term-missing \
             --cov-report=xml:test-results/coverage/coverage.xml
           uv run coverage report --include="services/scheduling_api/src/scheduling_api/domain/*" --fail-under=100
-          uv run coverage report --include="services/scheduling_api/src/scheduling_api/*" --fail-under=90
+          # repository.py requires real PostgreSQL 17 and is covered by the authoritative
+          # full-service >= 90% gate in the parallel 'integration' job below.
+          uv run coverage report \
+            --include="services/scheduling_api/src/scheduling_api/*" \
+            --omit="services/scheduling_api/src/scheduling_api/adapters/persistence/repository.py" \
+            --fail-under=90
 
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unit-test-results
+          path: test-results/
+
+  integration:
+    name: Integration Tests (PostgreSQL 17)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Sync workspace dependencies
+        run: uv sync --locked
+
+      - name: Run PostgreSQL 17 integration suite and full service coverage gate
+        run: |
+          mkdir -p test-results/junit test-results/coverage
+          # Intentionally runs -m "not eval" (unit + integration) so this job executes in parallel
+          # with 'unit' (~1.7 s overhead) while enforcing the authoritative >= 90% full-service gate.
+          uv run pytest -m "not eval" \
+            --junitxml=test-results/junit/integration.xml \
+            --cov \
+            --cov-report=term-missing \
+            --cov-report=xml:test-results/coverage/coverage-integration.xml
+          uv run coverage report --include="services/scheduling_api/src/scheduling_api/domain/*" --fail-under=100
+          uv run coverage report --include="services/scheduling_api/src/scheduling_api/*" --fail-under=90
+
+      - name: Upload integration test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-test-results
           path: test-results/

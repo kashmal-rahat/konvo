@@ -15,18 +15,18 @@ from riverbend_contracts import (
 from scheduling_api.domain.availability import available_slots
 from scheduling_api.domain.errors import (
     AppointmentNotFoundError,
-    CodeCollisionExhaustedError,
     ValidationDomainError,
     VerificationFailedError,
 )
+from scheduling_api.domain.hashing import DomainSeparatedHasher
 from scheduling_api.domain.insurance import match_insurance_plan
 from scheduling_api.domain.models import (
     DEFAULT_AVAILABILITY_LIMIT,
     DEFAULT_RESOURCE_ID,
-    MAX_CODE_COLLISION_RETRIES,
     Appointment,
     AvailabilityPage,
     HandoffRecord,
+    IdempotencyCompletion,
     InsuranceMatch,
 )
 from scheduling_api.domain.normalization import (
@@ -44,7 +44,8 @@ from scheduling_api.ports.catalog import ClinicCatalog
 from scheduling_api.ports.clock import Clock
 from scheduling_api.ports.code_generator import CodeGenerator
 from scheduling_api.ports.id_generator import IdGenerator
-from scheduling_api.ports.repository import AppointmentRepository, ConfirmationCodeCollisionError
+from scheduling_api.ports.lockout import VerificationLockoutStore
+from scheduling_api.ports.repository import AppointmentRepository
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,6 +187,7 @@ class BookAppointment:
         patient_name: str,
         patient_dob: date,
         actor: str = "patient",
+        idempotency_completion: IdempotencyCompletion | None = None,
     ) -> VerifiedAppointmentResult:
         """Validate slot, timing, and patient details, then create appointment with code retry."""
         now = self._clock.now()
@@ -208,33 +210,27 @@ class BookAppointment:
         )
 
         now_utc = now.astimezone(UTC)
-        created: Appointment | None = None
-        for _ in range(MAX_CODE_COLLISION_RETRIES):
-            candidate = Appointment(
-                id=self._id_generator.generate(now_utc),
-                confirmation_code=self._code_generator.generate(),
-                type_id=payload.type_id,
-                resource_id=self._resource_id,
-                patient_name=clean_name,
-                patient_name_key=patient_name_key,
-                patient_dob=patient_dob,
-                starts_at=payload.starts_at.astimezone(UTC),
-                ends_at=ends_at_local.astimezone(UTC),
-                status=AppointmentStatus.BOOKED,
-                version=1,
-                created_at=now_utc,
-                updated_at=now_utc,
-            )
-            try:
-                created = await self._repo.create(candidate, actor=actor)
-                break
-            except ConfirmationCodeCollisionError:
-                continue
-
-        if created is None:
-            raise CodeCollisionExhaustedError(
-                "Could not generate a unique confirmation code after multiple attempts."
-            )
+        candidate = Appointment(
+            id=self._id_generator.generate(now_utc),
+            confirmation_code=self._code_generator.generate(),
+            type_id=payload.type_id,
+            resource_id=self._resource_id,
+            patient_name=clean_name,
+            patient_name_key=patient_name_key,
+            patient_dob=patient_dob,
+            starts_at=payload.starts_at.astimezone(UTC),
+            ends_at=ends_at_local.astimezone(UTC),
+            status=AppointmentStatus.BOOKED,
+            version=1,
+            created_at=now_utc,
+            updated_at=now_utc,
+        )
+        created = await self._repo.create(
+            candidate,
+            actor=actor,
+            code_generator=self._code_generator,
+            idempotency_completion=idempotency_completion,
+        )
 
         token, expires_at = self._appointment_signer.sign(appointment_id=created.id, now=now_utc)
         return VerifiedAppointmentResult(
@@ -278,7 +274,7 @@ class GetAppointment:
 
 
 class SearchAppointments:
-    """Verify a patient by confirmation code or name+DOB and mint per-appointment tokens."""
+    """Verify a patient by confirmation code or name+DOB with server-side lockout enforcement."""
 
     def __init__(
         self,
@@ -286,56 +282,88 @@ class SearchAppointments:
         repo: AppointmentRepository,
         clock: Clock,
         appointment_signer: AppointmentTokenSigner,
+        lockout_store: VerificationLockoutStore,
+        hasher: DomainSeparatedHasher,
     ) -> None:
         self._repo = repo
         self._clock = clock
         self._appointment_signer = appointment_signer
+        self._lockout_store = lockout_store
+        self._hasher = hasher
 
-    async def by_code(self, *, code: str) -> list[VerifiedAppointmentResult]:
-        """Look up an appointment by confirmation code regardless of status or date."""
+    async def by_code(
+        self,
+        *,
+        code: str,
+        client_key_hash: str,
+    ) -> list[VerifiedAppointmentResult]:
+        """Look up an appointment by confirmation code while enforcing target & IP lockouts."""
         now = self._clock.now().astimezone(UTC)
         normalized = normalize_confirmation_code(code)
-        if not is_valid_confirmation_code(normalized):
-            return []
-        appointment = await self._repo.find_by_confirmation_code(normalized)
-        if appointment is None:
-            return []
-        token, expires_at = self._appointment_signer.sign(appointment_id=appointment.id, now=now)
-        return [
-            VerifiedAppointmentResult(
-                appointment=appointment,
-                verification_token=token,
-                verification_token_expires_at=expires_at,
+        target_key_hash = self._hasher.hash_lockout_code(normalized)
+
+        async def _lookup() -> tuple[bool, list[VerifiedAppointmentResult]]:
+            if not is_valid_confirmation_code(normalized):
+                return False, []
+            appointment = await self._repo.find_by_confirmation_code(normalized)
+            if appointment is None:
+                return False, []
+            token, expires_at = self._appointment_signer.sign(
+                appointment_id=appointment.id, now=now
             )
-        ]
+            return True, [
+                VerifiedAppointmentResult(
+                    appointment=appointment,
+                    verification_token=token,
+                    verification_token_expires_at=expires_at,
+                )
+            ]
+
+        return await self._lockout_store.run_with_lockout(
+            target_key_hash=target_key_hash,
+            client_key_hash=client_key_hash,
+            now=now,
+            lookup=_lookup,
+        )
 
     async def by_patient(
         self,
         *,
         name: str,
         dob: date,
+        client_key_hash: str,
         include_recent: bool = False,
     ) -> list[VerifiedAppointmentResult]:
-        """Look up appointments by normalized patient name and exact DOB."""
+        """Look up appointments by normalized patient name + exact DOB with lockout enforcement."""
         now = self._clock.now().astimezone(UTC)
         name_key = normalize_patient_name(name)
-        matches = await self._repo.find_by_patient(
-            patient_name_key=name_key,
-            patient_dob=dob,
-            now=now,
-            include_recent=include_recent,
-        )
-        results: list[VerifiedAppointmentResult] = []
-        for appt in matches:
-            token, expires_at = self._appointment_signer.sign(appointment_id=appt.id, now=now)
-            results.append(
-                VerifiedAppointmentResult(
-                    appointment=appt,
-                    verification_token=token,
-                    verification_token_expires_at=expires_at,
-                )
+        target_key_hash = self._hasher.hash_lockout_name(name)
+
+        async def _lookup() -> tuple[bool, list[VerifiedAppointmentResult]]:
+            matches = await self._repo.find_by_patient(
+                patient_name_key=name_key,
+                patient_dob=dob,
+                now=now,
+                include_recent=include_recent,
             )
-        return results
+            results: list[VerifiedAppointmentResult] = []
+            for appt in matches:
+                token, expires_at = self._appointment_signer.sign(appointment_id=appt.id, now=now)
+                results.append(
+                    VerifiedAppointmentResult(
+                        appointment=appt,
+                        verification_token=token,
+                        verification_token_expires_at=expires_at,
+                    )
+                )
+            return len(results) > 0, results
+
+        return await self._lockout_store.run_with_lockout(
+            target_key_hash=target_key_hash,
+            client_key_hash=client_key_hash,
+            now=now,
+            lookup=_lookup,
+        )
 
 
 class RescheduleAppointment:
@@ -364,6 +392,7 @@ class RescheduleAppointment:
         verification_token: str,
         expected_version: int,
         actor: str = "patient",
+        idempotency_completion: IdempotencyCompletion | None = None,
     ) -> Appointment:
         """Enforce token, slot scope, same-type invariant, timing, state, and optimistic version."""
         now = self._clock.now()
@@ -403,6 +432,7 @@ class RescheduleAppointment:
             expected_version=expected_version,
             event_type="rescheduled",
             actor=actor,
+            idempotency_completion=idempotency_completion,
         )
 
 
@@ -427,6 +457,7 @@ class CancelAppointment:
         verification_token: str,
         expected_version: int,
         actor: str = "patient",
+        idempotency_completion: IdempotencyCompletion | None = None,
     ) -> Appointment:
         """Verify token, check version/state, and soft-cancel."""
         now = self._clock.now()
@@ -445,6 +476,7 @@ class CancelAppointment:
             expected_version=expected_version,
             event_type="cancelled",
             actor=actor,
+            idempotency_completion=idempotency_completion,
         )
 
 
@@ -469,6 +501,7 @@ class ConfirmAppointment:
         verification_token: str,
         expected_version: int,
         actor: str = "patient",
+        idempotency_completion: IdempotencyCompletion | None = None,
     ) -> Appointment:
         """Verify token, check version/state, and transition booked -> confirmed."""
         now = self._clock.now()
@@ -487,6 +520,7 @@ class ConfirmAppointment:
             expected_version=expected_version,
             event_type="confirmed",
             actor=actor,
+            idempotency_completion=idempotency_completion,
         )
 
 
@@ -520,6 +554,7 @@ class ReplaceAppointment:
         verification_token: str,
         expected_version: int,
         actor: str = "patient",
+        idempotency_completion: IdempotencyCompletion | None = None,
     ) -> ReplaceAppointmentResult:
         """Cancel original and insert replacement atomically with confirmation-code retry."""
         now = self._clock.now()
@@ -548,40 +583,30 @@ class ReplaceAppointment:
         cancelled = original.cancel(now)
         now_utc = now.astimezone(UTC)
 
-        outcome: tuple[Appointment, Appointment] | None = None
-        for _ in range(MAX_CODE_COLLISION_RETRIES):
-            replacement = Appointment(
-                id=self._id_generator.generate(now_utc),
-                confirmation_code=self._code_generator.generate(),
-                type_id=payload.type_id,
-                resource_id=original.resource_id,
-                patient_name=original.patient_name,
-                patient_name_key=original.patient_name_key,
-                patient_dob=original.patient_dob,
-                starts_at=payload.starts_at.astimezone(UTC),
-                ends_at=ends_at_local.astimezone(UTC),
-                status=AppointmentStatus.BOOKED,
-                version=1,
-                created_at=now_utc,
-                updated_at=now_utc,
-            )
-            try:
-                outcome = await self._repo.replace(
-                    cancelled=cancelled,
-                    expected_version=expected_version,
-                    replacement=replacement,
-                    actor=actor,
-                )
-                break
-            except ConfirmationCodeCollisionError:
-                continue
+        replacement = Appointment(
+            id=self._id_generator.generate(now_utc),
+            confirmation_code=self._code_generator.generate(),
+            type_id=payload.type_id,
+            resource_id=original.resource_id,
+            patient_name=original.patient_name,
+            patient_name_key=original.patient_name_key,
+            patient_dob=original.patient_dob,
+            starts_at=payload.starts_at.astimezone(UTC),
+            ends_at=ends_at_local.astimezone(UTC),
+            status=AppointmentStatus.BOOKED,
+            version=1,
+            created_at=now_utc,
+            updated_at=now_utc,
+        )
+        cancelled_saved, new_saved = await self._repo.replace(
+            cancelled=cancelled,
+            expected_version=expected_version,
+            replacement=replacement,
+            actor=actor,
+            code_generator=self._code_generator,
+            idempotency_completion=idempotency_completion,
+        )
 
-        if outcome is None:
-            raise CodeCollisionExhaustedError(
-                "Could not generate a unique confirmation code after multiple attempts."
-            )
-
-        cancelled_saved, new_saved = outcome
         token, expires_at = self._appointment_signer.sign(appointment_id=new_saved.id, now=now_utc)
         return ReplaceAppointmentResult(
             cancelled_appointment=cancelled_saved,

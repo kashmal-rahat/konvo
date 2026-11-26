@@ -121,6 +121,52 @@ class VerificationExpiredError(SchedulingDomainError):
     title = "Verification expired"
 
 
+class VerificationLockedError(SchedulingDomainError):
+    """Target or client exceeded verification failure rate and is temporarily locked out."""
+
+    code = ErrorCode.VERIFICATION_LOCKED
+    status_code = 429
+    title = "Verification temporarily locked"
+
+    def __init__(self, detail: str, *, retry_after_seconds: int = 0) -> None:
+        super().__init__(detail)
+        self.retry_after_seconds = retry_after_seconds
+
+
+class VerificationBusyError(SchedulingDomainError):
+    """Verification lock wait timed out briefly; caller should retry shortly (not a lockout)."""
+
+    code = ErrorCode.SERVICE_UNAVAILABLE
+    status_code = 503
+    title = "Verification temporarily busy"
+
+    def __init__(self, detail: str, *, retry_after_seconds: int = 1) -> None:
+        super().__init__(detail)
+        self.retry_after_seconds = retry_after_seconds
+
+
+class IdempotencyInProgressError(SchedulingDomainError):
+    """Another request with the same Idempotency-Key is currently executing."""
+
+    code = ErrorCode.IDEMPOTENCY_IN_PROGRESS
+    status_code = 409
+    title = "Request already in progress"
+
+
+class IdempotencyLeaseLostError(IdempotencyInProgressError):
+    """Caller no longer owns the active idempotency lease token (taken over or finalized)."""
+
+    title = "Idempotency lease lost"
+
+
+class IdempotencyKeyReusedError(SchedulingDomainError):
+    """Idempotency-Key was reused with a different request payload."""
+
+    code = ErrorCode.IDEMPOTENCY_KEY_REUSED
+    status_code = 422
+    title = "Idempotency key reused with different payload"
+
+
 class PreconditionFailedError(SchedulingDomainError):
     """Optimistic concurrency check (ETag / If-Match version) failed."""
 
