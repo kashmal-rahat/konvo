@@ -1,0 +1,1597 @@
+openapi: 3.1.0
+info:
+  title: Riverbend Scheduling API
+  description: Riverbend General Hospital outpatient scheduling API (source of truth). Enforces double-booking
+    prevention, immutable appointment types on reschedule, HMAC-signed slots and verification tokens,
+    server-side lockouts, optimistic concurrency (ETag / If-Match), idempotent mutations (Idempotency-Key),
+    and RFC 9457 problem responses.
+  version: 1.0.0
+paths:
+  /healthz:
+    get:
+      tags:
+      - Health
+      summary: Liveness probe
+      description: Return 200 ok when the HTTP process is alive.
+      operationId: healthz_healthz_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+  /readyz:
+    get:
+      tags:
+      - Health
+      summary: Readiness probe
+      description: Verify database and catalog readiness; return 503 problem+json if degraded.
+      operationId: readyz_readyz_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          description: Service dependencies unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+  /v1/appointment-types:
+    get:
+      tags:
+      - Clinic & Catalog
+      summary: List outpatient appointment types
+      description: Return the four canonical outpatient appointment types from seed data.
+      operationId: list_appointment_types_v1_appointment_types_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/AppointmentType'
+                type: array
+                title: Response List Appointment Types V1 Appointment Types Get
+        '401':
+          description: Gateway authentication failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+  /v1/insurance:
+    get:
+      tags:
+      - Clinic & Catalog
+      summary: Check accepted insurance plan status
+      description: Deterministically classify a plan as accepted, ambiguous, or not_accepted.
+      operationId: check_insurance_v1_insurance_get
+      parameters:
+      - name: plan
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Insurance plan or carrier name to check against accepted plans.
+          title: Plan
+        description: Insurance plan or carrier name to check against accepted plans.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InsuranceCheckResponse'
+        '401':
+          description: Gateway authentication failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: Validation or domain rule error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+  /v1/clinic-info:
+    get:
+      tags:
+      - Clinic & Catalog
+      summary: Get hospital contact info, office hours, and FAQs
+      description: Return hospital address, directions, parking, transit, phone, hours, and FAQs.
+      operationId: get_clinic_info_v1_clinic_info_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClinicInfoResponse'
+        '401':
+          description: Gateway authentication failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+  /v1/handoffs:
+    post:
+      tags:
+      - Clinic & Catalog
+      summary: Record a staff handoff request
+      description: Persist a handoff record and return clinic phone and office hours summary.
+      operationId: create_handoff_v1_handoffs_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateHandoffRequest'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HandoffResponse'
+        '400':
+          description: Bad request
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          description: Gateway authentication failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: Validation or domain rule error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+  /v1/availability:
+    get:
+      tags:
+      - Availability
+      summary: Find open appointment slots and per-day summaries
+      description: Compute open slots in America/Denver time with HMAC-signed slot_id tokens.
+      operationId: find_availability_v1_availability_get
+      parameters:
+      - name: type
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/AppointmentTypeId'
+          description: Appointment type identifier.
+        description: Appointment type identifier.
+      - name: from
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+          description: Inclusive start local date (YYYY-MM-DD in America/Denver).
+          title: From
+        description: Inclusive start local date (YYYY-MM-DD in America/Denver).
+      - name: to
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+          description: Inclusive end local date (YYYY-MM-DD in America/Denver).
+          title: To
+        description: Inclusive end local date (YYYY-MM-DD in America/Denver).
+      - name: time_from
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$
+          - type: 'null'
+          description: Optional inclusive earliest local start time (HH:MM).
+          title: Time From
+        description: Optional inclusive earliest local start time (HH:MM).
+      - name: time_to
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$
+          - type: 'null'
+          description: Optional inclusive latest local start time (HH:MM).
+          title: Time To
+        description: Optional inclusive latest local start time (HH:MM).
+      - name: preferred_time
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$
+          - type: 'null'
+          description: Optional local target time to rank closest open slots first.
+          title: Preferred Time
+        description: Optional local target time to rank closest open slots first.
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 20
+          minimum: 1
+          description: Maximum number of slots to return per page (1..20).
+          default: 6
+          title: Limit
+        description: Maximum number of slots to return per page (1..20).
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 1024
+          - type: 'null'
+          description: Opaque HMAC-signed pagination cursor from a prior availability response.
+          title: Cursor
+        description: Opaque HMAC-signed pagination cursor from a prior availability response.
+      - name: for_appointment_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          description: Optional appointment UUID being rescheduled or replaced; ignores that appointment's
+            own booking and binds returned slot_ids to it. Requires X-Appointment-Token.
+          title: For Appointment Id
+        description: Optional appointment UUID being rescheduled or replaced; ignores that appointment's
+          own booking and binds returned slot_ids to it. Requires X-Appointment-Token.
+      - name: X-Appointment-Token
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Required when for_appointment_id is supplied.
+          title: X-Appointment-Token
+        description: Required when for_appointment_id is supplied.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AvailabilityResponse'
+        '401':
+          description: Gateway authentication failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '403':
+          description: Verification failed or expired
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: Invalid query parameters or date range
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+  /v1/appointments:search:
+    post:
+      tags:
+      - Appointments
+      summary: Look up appointments by confirmation code or patient name and DOB
+      description: Verify a patient and return matching appointments with scoped verification tokens.
+      operationId: search_appointments_v1_appointments_search_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchAppointmentsRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchAppointmentsResponse'
+        '400':
+          description: Bad request (missing Idempotency-Key or X-Session-Ref-Hash header, or invalid body)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          description: Gateway authentication failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: Validation or scheduling rule violation
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '429':
+          description: Verification temporarily locked out
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '503':
+          description: Service temporarily busy or unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+  /v1/appointments/{appointment_id}:cancel:
+    post:
+      tags:
+      - Appointments
+      summary: Cancel an upcoming appointment
+      description: Soft-cancel a future appointment and return its final state.
+      operationId: cancel_appointment_v1_appointments__appointment_id__cancel_post
+      parameters:
+      - name: appointment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Appointment Id
+      - name: X-Appointment-Token
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: Opaque HMAC-signed appointment verification token.
+          title: X-Appointment-Token
+        description: Opaque HMAC-signed appointment verification token.
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 3
+          description: Current strong ETag of the appointment (for example, "1").
+          title: If-Match
+        description: Current strong ETag of the appointment (for example, "1").
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Unique idempotency key for safe retries.
+          title: Idempotency-Key
+        description: Unique idempotency key for safe retries.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppointmentResponse'
+        '400':
+          description: Bad request (missing Idempotency-Key or X-Session-Ref-Hash header, or invalid body)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          description: Gateway authentication failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '403':
+          description: Patient verification failed or expired
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '404':
+          description: Appointment not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '409':
+          description: Conflict (slot unavailable, patient conflict, invalid state, or in progress)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '412':
+          description: Precondition failed (stale or invalid If-Match ETag)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: Validation or scheduling rule violation
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+  /v1/appointments/{appointment_id}:confirm:
+    post:
+      tags:
+      - Appointments
+      summary: Confirm attendance for an upcoming appointment
+      description: Transition a future booked appointment to confirmed.
+      operationId: confirm_appointment_v1_appointments__appointment_id__confirm_post
+      parameters:
+      - name: appointment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Appointment Id
+      - name: X-Appointment-Token
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: Opaque HMAC-signed appointment verification token.
+          title: X-Appointment-Token
+        description: Opaque HMAC-signed appointment verification token.
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 3
+          description: Current strong ETag of the appointment (for example, "1").
+          title: If-Match
+        description: Current strong ETag of the appointment (for example, "1").
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Unique idempotency key for safe retries.
+          title: Idempotency-Key
+        description: Unique idempotency key for safe retries.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppointmentResponse'
+        '400':
+          description: Bad request (missing Idempotency-Key or X-Session-Ref-Hash header, or invalid body)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          description: Gateway authentication failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '403':
+          description: Patient verification failed or expired
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '404':
+          description: Appointment not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '409':
+          description: Conflict (slot unavailable, patient conflict, invalid state, or in progress)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '412':
+          description: Precondition failed (stale or invalid If-Match ETag)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: Validation or scheduling rule violation
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+  /v1/appointments/{appointment_id}:replace:
+    post:
+      tags:
+      - Appointments
+      summary: Atomically cancel and rebook an appointment (supports changing type)
+      description: Cancel the original appointment and book a replacement in one atomic transaction.
+      operationId: replace_appointment_v1_appointments__appointment_id__replace_post
+      parameters:
+      - name: appointment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Appointment Id
+      - name: X-Appointment-Token
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: Opaque HMAC-signed appointment verification token.
+          title: X-Appointment-Token
+        description: Opaque HMAC-signed appointment verification token.
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 3
+          description: Current strong ETag of the appointment (for example, "1").
+          title: If-Match
+        description: Current strong ETag of the appointment (for example, "1").
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Unique idempotency key for safe retries.
+          title: Idempotency-Key
+        description: Unique idempotency key for safe retries.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplaceAppointmentRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplaceAppointmentResponse'
+        '400':
+          description: Bad request (missing Idempotency-Key or X-Session-Ref-Hash header, or invalid body)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          description: Gateway authentication failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '403':
+          description: Patient verification failed or expired
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '404':
+          description: Appointment not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '409':
+          description: Conflict (slot unavailable, patient conflict, invalid state, or in progress)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '412':
+          description: Precondition failed (stale or invalid If-Match ETag)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: Validation or scheduling rule violation
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+  /v1/appointments:
+    post:
+      tags:
+      - Appointments
+      summary: Book a new outpatient appointment
+      description: Book an appointment from an unscoped signed slot_id and return a verification token.
+      operationId: book_appointment_v1_appointments_post
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Unique idempotency key for safe retries.
+          title: Idempotency-Key
+        description: Unique idempotency key for safe retries.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookAppointmentRequest'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppointmentWithToken'
+        '400':
+          description: Bad request (missing Idempotency-Key or X-Session-Ref-Hash header, or invalid body)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          description: Gateway authentication failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '403':
+          description: Patient verification failed or expired
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '409':
+          description: Conflict (slot unavailable, patient conflict, invalid state, or in progress)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: Validation or scheduling rule violation
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+  /v1/appointments/{appointment_id}:
+    get:
+      tags:
+      - Appointments
+      summary: Fetch a single appointment by ID
+      description: Return a single verified appointment with its current ETag.
+      operationId: get_appointment_v1_appointments__appointment_id__get
+      parameters:
+      - name: appointment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Appointment Id
+      - name: X-Appointment-Token
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: Opaque HMAC-signed appointment verification token.
+          title: X-Appointment-Token
+        description: Opaque HMAC-signed appointment verification token.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppointmentResponse'
+        '401':
+          description: Gateway authentication failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '403':
+          description: Patient verification failed or expired
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '404':
+          description: Appointment not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: Validation or scheduling rule violation
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+    patch:
+      tags:
+      - Appointments
+      summary: Reschedule an appointment (same appointment type enforced)
+      description: Reschedule an appointment to a new slot of the same appointment type.
+      operationId: reschedule_appointment_v1_appointments__appointment_id__patch
+      parameters:
+      - name: appointment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Appointment Id
+      - name: X-Appointment-Token
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: Opaque HMAC-signed appointment verification token.
+          title: X-Appointment-Token
+        description: Opaque HMAC-signed appointment verification token.
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 3
+          description: Current strong ETag of the appointment (for example, "1").
+          title: If-Match
+        description: Current strong ETag of the appointment (for example, "1").
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Unique idempotency key for safe retries.
+          title: Idempotency-Key
+        description: Unique idempotency key for safe retries.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RescheduleAppointmentRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppointmentResponse'
+        '400':
+          description: Bad request (missing Idempotency-Key or X-Session-Ref-Hash header, or invalid body)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          description: Gateway authentication failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '403':
+          description: Patient verification failed or expired
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '404':
+          description: Appointment not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '409':
+          description: Conflict (slot unavailable, patient conflict, invalid state, or in progress)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '412':
+          description: Precondition failed (stale or invalid If-Match ETag)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: Validation or scheduling rule violation
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+components:
+  schemas:
+    Address:
+      properties:
+        street:
+          type: string
+          minLength: 1
+          title: Street
+        suite:
+          type: string
+          minLength: 1
+          title: Suite
+        city:
+          type: string
+          minLength: 1
+          title: City
+        state:
+          type: string
+          maxLength: 2
+          minLength: 2
+          title: State
+        postal_code:
+          type: string
+          maxLength: 10
+          minLength: 5
+          title: Postal Code
+      additionalProperties: false
+      type: object
+      required:
+      - street
+      - suite
+      - city
+      - state
+      - postal_code
+      title: Address
+      description: Hospital street address.
+    AppointmentResponse:
+      properties:
+        appointment:
+          $ref: '#/components/schemas/AppointmentSummary'
+      additionalProperties: false
+      type: object
+      required:
+      - appointment
+      title: AppointmentResponse
+      description: Single-appointment response payload.
+    AppointmentSlot:
+      properties:
+        slot_id:
+          type: string
+          minLength: 1
+          title: Slot Id
+        type_id:
+          $ref: '#/components/schemas/AppointmentTypeId'
+        starts_at:
+          type: string
+          format: date-time
+          title: Starts At
+        ends_at:
+          type: string
+          format: date-time
+          title: Ends At
+        duration_minutes:
+          type: integer
+          exclusiveMinimum: 0.0
+          title: Duration Minutes
+        display_label:
+          type: string
+          minLength: 1
+          title: Display Label
+      additionalProperties: false
+      type: object
+      required:
+      - slot_id
+      - type_id
+      - starts_at
+      - ends_at
+      - duration_minutes
+      - display_label
+      title: AppointmentSlot
+      description: Open appointment slot with HMAC-signed slot_id.
+    AppointmentStatus:
+      type: string
+      enum:
+      - booked
+      - confirmed
+      - cancelled
+      title: AppointmentStatus
+      description: Lifecycle states for an outpatient appointment.
+    AppointmentSummary:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        confirmation_code:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{8}$
+          title: Confirmation Code
+        type_id:
+          $ref: '#/components/schemas/AppointmentTypeId'
+        type_name:
+          type: string
+          minLength: 1
+          title: Type Name
+        duration_minutes:
+          type: integer
+          exclusiveMinimum: 0.0
+          title: Duration Minutes
+        starts_at:
+          type: string
+          format: date-time
+          title: Starts At
+        ends_at:
+          type: string
+          format: date-time
+          title: Ends At
+        status:
+          $ref: '#/components/schemas/AppointmentStatus'
+        is_past:
+          type: boolean
+          title: Is Past
+        version:
+          type: integer
+          minimum: 1.0
+          title: Version
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - confirmation_code
+      - type_id
+      - type_name
+      - duration_minutes
+      - starts_at
+      - ends_at
+      - status
+      - is_past
+      - version
+      title: AppointmentSummary
+      description: Canonical representation of an outpatient appointment.
+    AppointmentType:
+      properties:
+        id:
+          $ref: '#/components/schemas/AppointmentTypeId'
+        name:
+          type: string
+          minLength: 1
+          title: Name
+        duration_minutes:
+          type: integer
+          exclusiveMinimum: 0.0
+          title: Duration Minutes
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - name
+      - duration_minutes
+      title: AppointmentType
+      description: Outpatient appointment type definition.
+    AppointmentTypeId:
+      type: string
+      enum:
+      - new-patient
+      - follow-up
+      - annual-physical
+      - lab-work
+      title: AppointmentTypeId
+      description: Canonical appointment type identifiers from the hospital seed catalog.
+    AppointmentWithToken:
+      properties:
+        appointment:
+          $ref: '#/components/schemas/AppointmentSummary'
+        verification_token:
+          type: string
+          minLength: 1
+          title: Verification Token
+        verification_token_expires_at:
+          type: string
+          format: date-time
+          title: Verification Token Expires At
+      additionalProperties: false
+      type: object
+      required:
+      - appointment
+      - verification_token
+      - verification_token_expires_at
+      title: AppointmentWithToken
+      description: Appointment paired with its short-lived, appointment-scoped verification token.
+    AvailabilityResponse:
+      properties:
+        type_id:
+          $ref: '#/components/schemas/AppointmentTypeId'
+        time_zone:
+          type: string
+          minLength: 1
+          title: Time Zone
+        days:
+          items:
+            $ref: '#/components/schemas/DayAvailabilitySummary'
+          type: array
+          title: Days
+        slots:
+          items:
+            $ref: '#/components/schemas/AppointmentSlot'
+          type: array
+          title: Slots
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+      additionalProperties: false
+      type: object
+      required:
+      - type_id
+      - time_zone
+      - days
+      - slots
+      title: AvailabilityResponse
+      description: Response payload for GET /v1/availability.
+    BookAppointmentRequest:
+      properties:
+        slot_id:
+          type: string
+          minLength: 1
+          title: Slot Id
+        patient:
+          $ref: '#/components/schemas/PatientInput'
+      additionalProperties: false
+      type: object
+      required:
+      - slot_id
+      - patient
+      title: BookAppointmentRequest
+      description: Request payload for POST /v1/appointments.
+    ClinicInfoResponse:
+      properties:
+        hospital:
+          $ref: '#/components/schemas/HospitalInfo'
+        office_hours:
+          $ref: '#/components/schemas/OfficeHours'
+        faq:
+          items:
+            $ref: '#/components/schemas/FaqItem'
+          type: array
+          title: Faq
+      additionalProperties: false
+      type: object
+      required:
+      - hospital
+      - office_hours
+      - faq
+      title: ClinicInfoResponse
+      description: HTTP response model for GET /v1/clinic-info (serializes pure snake_case).
+    CreateHandoffRequest:
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+          minLength: 1
+          title: Reason
+        conversation_ref:
+          anyOf:
+          - type: string
+            maxLength: 128
+            minLength: 1
+          - type: 'null'
+          title: Conversation Ref
+      additionalProperties: false
+      type: object
+      required:
+      - reason
+      title: CreateHandoffRequest
+      description: Request payload for POST /v1/handoffs.
+    DayAvailabilitySummary:
+      properties:
+        date:
+          type: string
+          format: date
+          title: Date
+        open_slots:
+          type: integer
+          minimum: 0.0
+          title: Open Slots
+        first_start:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: First Start
+        last_start:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Start
+      additionalProperties: false
+      type: object
+      required:
+      - date
+      - open_slots
+      title: DayAvailabilitySummary
+      description: Per-day summary of open slots within a queried date range.
+    DayHours:
+      properties:
+        open:
+          type: string
+          pattern: ^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$
+          title: Open
+          description: Local wall-clock time in hospital timezone (HH:MM or HH:MM:SS).
+        close:
+          type: string
+          pattern: ^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$
+          title: Close
+          description: Local wall-clock time in hospital timezone (HH:MM or HH:MM:SS).
+      additionalProperties: false
+      type: object
+      required:
+      - open
+      - close
+      title: DayHours
+      description: Opening and closing wall-clock times in hospital local time.
+    ErrorCode:
+      type: string
+      enum:
+      - slot_unavailable
+      - slot_in_past
+      - insufficient_lead_time
+      - outside_office_hours
+      - clinic_closed
+      - type_change_not_allowed
+      - slot_scope_mismatch
+      - invalid_slot_id
+      - slot_expired
+      - patient_conflict
+      - verification_failed
+      - verification_expired
+      - verification_locked
+      - invalid_state
+      - precondition_failed
+      - idempotency_key_required
+      - idempotency_in_progress
+      - idempotency_key_reused
+      - appointment_not_found
+      - not_found
+      - method_not_allowed
+      - unauthenticated
+      - invalid_date_range
+      - validation_error
+      - turn_in_progress
+      - session_expired
+      - rate_limited
+      - service_unavailable
+      - internal_error
+      title: ErrorCode
+      description: Stable machine-readable error codes used in RFC 9457 problem responses.
+    FaqItem:
+      properties:
+        question:
+          type: string
+          minLength: 1
+          title: Question
+        answer:
+          type: string
+          minLength: 1
+          title: Answer
+      additionalProperties: false
+      type: object
+      required:
+      - question
+      - answer
+      title: FaqItem
+      description: Single clinic FAQ entry.
+    FieldError:
+      properties:
+        field:
+          type: string
+          maxLength: 200
+          minLength: 1
+          title: Field
+        message:
+          type: string
+          maxLength: 500
+          minLength: 1
+          title: Message
+      additionalProperties: false
+      type: object
+      required:
+      - field
+      - message
+      title: FieldError
+      description: Non-PII field-level validation error detail.
+    HandoffResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        reason:
+          type: string
+          minLength: 1
+          title: Reason
+        status:
+          $ref: '#/components/schemas/HandoffStatus'
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        clinic_phone:
+          type: string
+          minLength: 1
+          title: Clinic Phone
+        office_hours_summary:
+          type: string
+          minLength: 1
+          title: Office Hours Summary
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - reason
+      - status
+      - created_at
+      - clinic_phone
+      - office_hours_summary
+      title: HandoffResponse
+      description: Response payload for POST /v1/handoffs.
+    HandoffStatus:
+      type: string
+      enum:
+      - recorded
+      - resolved
+      title: HandoffStatus
+      description: Lifecycle status of a recorded staff handoff request.
+    HealthResponse:
+      properties:
+        status:
+          type: string
+          enum:
+          - ok
+          - degraded
+          title: Status
+        service:
+          type: string
+          minLength: 1
+          title: Service
+      additionalProperties: false
+      type: object
+      required:
+      - status
+      - service
+      title: HealthResponse
+      description: Health/readiness probe response payload.
+    HospitalInfo:
+      properties:
+        name:
+          type: string
+          minLength: 1
+          title: Name
+        department:
+          type: string
+          minLength: 1
+          title: Department
+        time_zone:
+          type: string
+          minLength: 1
+          title: Time Zone
+        phone:
+          type: string
+          minLength: 1
+          title: Phone
+        address:
+          $ref: '#/components/schemas/Address'
+        directions:
+          type: string
+          minLength: 1
+          title: Directions
+        parking:
+          type: string
+          minLength: 1
+          title: Parking
+        public_transit:
+          type: string
+          minLength: 1
+          title: Public Transit
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - department
+      - time_zone
+      - phone
+      - address
+      - directions
+      - parking
+      - public_transit
+      title: HospitalInfo
+      description: Static hospital contact, location, directions, parking, and transit facts.
+    InsuranceCheckResponse:
+      properties:
+        status:
+          $ref: '#/components/schemas/InsuranceStatus'
+        query:
+          type: string
+          minLength: 1
+          title: Query
+        matched_plan:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Matched Plan
+        candidates:
+          items:
+            type: string
+          type: array
+          title: Candidates
+        notes:
+          type: string
+          minLength: 1
+          title: Notes
+      additionalProperties: false
+      type: object
+      required:
+      - status
+      - query
+      - notes
+      title: InsuranceCheckResponse
+      description: HTTP response model for GET /v1/insurance?plan=...
+    InsuranceStatus:
+      type: string
+      enum:
+      - accepted
+      - not_accepted
+      - ambiguous
+      title: InsuranceStatus
+      description: Deterministic insurance-plan matching outcomes.
+    OfficeHours:
+      properties:
+        monday:
+          anyOf:
+          - $ref: '#/components/schemas/DayHours'
+          - type: 'null'
+        tuesday:
+          anyOf:
+          - $ref: '#/components/schemas/DayHours'
+          - type: 'null'
+        wednesday:
+          anyOf:
+          - $ref: '#/components/schemas/DayHours'
+          - type: 'null'
+        thursday:
+          anyOf:
+          - $ref: '#/components/schemas/DayHours'
+          - type: 'null'
+        friday:
+          anyOf:
+          - $ref: '#/components/schemas/DayHours'
+          - type: 'null'
+        saturday:
+          anyOf:
+          - $ref: '#/components/schemas/DayHours'
+          - type: 'null'
+        sunday:
+          anyOf:
+          - $ref: '#/components/schemas/DayHours'
+          - type: 'null'
+        closed_dates:
+          items:
+            type: string
+            format: date
+          type: array
+          title: Closed Dates
+        notes:
+          type: string
+          minLength: 1
+          title: Notes
+      additionalProperties: false
+      type: object
+      required:
+      - closed_dates
+      - notes
+      title: OfficeHours
+      description: Weekly outpatient clinic office hours and holiday closure dates.
+    PatientInput:
+      properties:
+        name:
+          type: string
+          maxLength: 200
+          minLength: 1
+          title: Name
+        dob:
+          type: string
+          format: date
+          title: Dob
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - dob
+      title: PatientInput
+      description: Patient identity details captured during booking (never placed in URLs).
+    ProblemDetail:
+      description: "RFC 9457 Problem Details payload with stable machine-readable error code.\n\nUses\
+        \ extra=\"ignore\" per RFC 9457 \xA73.2 so consumers ignore unrecognized\nextension members rather\
+        \ than failing to parse error responses."
+      properties:
+        type:
+          minLength: 1
+          title: Type
+          type: string
+        title:
+          minLength: 1
+          title: Title
+          type: string
+        status:
+          maximum: 599
+          minimum: 400
+          title: Status
+          type: integer
+        detail:
+          minLength: 1
+          title: Detail
+          type: string
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        instance:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Instance
+        trace_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Trace Id
+        errors:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/FieldError'
+            type: array
+          - type: 'null'
+          default: null
+          title: Errors
+      required:
+      - type
+      - title
+      - status
+      - detail
+      - code
+      title: ProblemDetail
+      type: object
+    ReplaceAppointmentRequest:
+      properties:
+        slot_id:
+          type: string
+          minLength: 1
+          title: Slot Id
+      additionalProperties: false
+      type: object
+      required:
+      - slot_id
+      title: ReplaceAppointmentRequest
+      description: Request payload for POST /v1/appointments/{id}:replace.
+    ReplaceAppointmentResponse:
+      properties:
+        cancelled_appointment:
+          $ref: '#/components/schemas/AppointmentSummary'
+        new_appointment:
+          $ref: '#/components/schemas/AppointmentSummary'
+        verification_token:
+          type: string
+          minLength: 1
+          title: Verification Token
+        verification_token_expires_at:
+          type: string
+          format: date-time
+          title: Verification Token Expires At
+      additionalProperties: false
+      type: object
+      required:
+      - cancelled_appointment
+      - new_appointment
+      - verification_token
+      - verification_token_expires_at
+      title: ReplaceAppointmentResponse
+      description: Response payload for POST /v1/appointments/{id}:replace.
+    RescheduleAppointmentRequest:
+      properties:
+        slot_id:
+          type: string
+          minLength: 1
+          title: Slot Id
+      additionalProperties: false
+      type: object
+      required:
+      - slot_id
+      title: RescheduleAppointmentRequest
+      description: 'Request payload for PATCH /v1/appointments/{id}.
+
+
+        Intentionally omits type_id and forbids extra fields to enforce
+
+        immutable appointment types on reschedule.'
+    SearchAppointmentsRequest:
+      properties:
+        code:
+          anyOf:
+          - type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{8}$
+          - type: 'null'
+          title: Code
+        name:
+          anyOf:
+          - type: string
+            maxLength: 200
+            minLength: 1
+          - type: 'null'
+          title: Name
+        dob:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: Dob
+        include_recent:
+          type: boolean
+          title: Include Recent
+          default: false
+      additionalProperties: false
+      type: object
+      title: SearchAppointmentsRequest
+      description: Request payload for POST /v1/appointments:search.
+    SearchAppointmentsResponse:
+      properties:
+        results:
+          items:
+            $ref: '#/components/schemas/AppointmentWithToken'
+          type: array
+          title: Results
+      additionalProperties: false
+      type: object
+      required:
+      - results
+      title: SearchAppointmentsResponse
+      description: Response payload for POST /v1/appointments:search.

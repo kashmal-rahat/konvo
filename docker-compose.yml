@@ -17,5 +17,57 @@ services:
       timeout: 5s
       retries: 10
 
+  scheduling-api-migrate:
+    build:
+      context: .
+      dockerfile: services/scheduling_api/Dockerfile
+    restart: "no"
+    entrypoint:
+      - /app/.venv/bin/python
+      - -m
+      - alembic
+      - -c
+      - /app/services/scheduling_api/alembic.ini
+      - upgrade
+      - head
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-riverbend}:${POSTGRES_PASSWORD:-localdev-not-for-prod}@postgres:5432/${SCHEDULING_DB_NAME:-scheduling}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  scheduling-api:
+    build:
+      context: .
+      dockerfile: services/scheduling_api/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SCHEDULING_API_PORT:-8001}:8001"
+    environment:
+      APP_ENV: local
+      PORT: "8001"
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-riverbend}:${POSTGRES_PASSWORD:-localdev-not-for-prod}@postgres:5432/${SCHEDULING_DB_NAME:-scheduling}
+      SLOT_TOKEN_HMAC_KEY: ${SLOT_TOKEN_HMAC_KEY:-replace-with-local-dev-slot-hmac-key}
+      APPOINTMENT_TOKEN_HMAC_KEY: ${APPOINTMENT_TOKEN_HMAC_KEY:-replace-with-local-dev-appointment-hmac-key}
+      HASH_HMAC_KEY: ${HASH_HMAC_KEY:-replace-with-local-dev-hash-hmac-key}
+      TRUST_LOCAL_GATEWAY_HEADERS: "true"
+      CLINIC_CLOCK_OVERRIDE: ${CLINIC_CLOCK_OVERRIDE:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      OTEL_EXPORTER: ${OTEL_EXPORTER:-none}
+      ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS: "false"
+      OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: "NO_CONTENT"
+    depends_on:
+      scheduling-api-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - /app/.venv/bin/python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/readyz', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
 volumes:
   postgres_data:

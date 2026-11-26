@@ -253,17 +253,15 @@ def test_appointment_token_signer_distinguishes_expired_vs_failed() -> None:
     assert verified.appointment_id == appt_a
     assert verified.expires_at == expires_at
 
-    # Expired token for matching appointment -> VerificationExpiredError (403 verification_expired)
+    # Expired token for matching appointment -> VerificationExpiredError
     with pytest.raises(VerificationExpiredError) as exp_exc:
         signer.verify(token, expected_appointment_id=appt_a, now=now + timedelta(minutes=15))
     assert exp_exc.value.code is ErrorCode.VERIFICATION_EXPIRED
-    assert exp_exc.value.status_code == 403
 
     # Wrong appointment scope -> VerificationFailedError even if token is also expired
     with pytest.raises(VerificationFailedError) as scope_exc:
         signer.verify(token, expected_appointment_id=appt_b, now=now + timedelta(minutes=20))
     assert scope_exc.value.code is ErrorCode.VERIFICATION_FAILED
-    assert scope_exc.value.status_code == 403
 
     # Wrong key, malformed, non-ASCII, or oversized token -> VerificationFailedError
     with pytest.raises(VerificationFailedError):

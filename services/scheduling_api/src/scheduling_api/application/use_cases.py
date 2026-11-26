@@ -12,7 +12,10 @@ from riverbend_contracts import (
     ClinicInfoResponse,
     HandoffStatus,
 )
-from scheduling_api.domain.availability import available_slots
+from scheduling_api.domain.availability import (
+    available_slots,
+    validate_availability_date_range,
+)
 from scheduling_api.domain.errors import (
     AppointmentNotFoundError,
     ValidationDomainError,
@@ -124,6 +127,14 @@ class FindAvailability:
             )
 
         schedule = self._catalog.get_schedule()
+        # Validate date bounds BEFORE any timedelta arithmetic or repository query
+        # so extreme dates (e.g. 0001-01-01 or 9999-12-31) cleanly return 422, never 500.
+        validate_availability_date_range(
+            date_from=date_from,
+            date_to=date_to,
+            now=now,
+            schedule=schedule,
+        )
         tz = schedule.time_zone
         # Query window with generous UTC margin around clinic local dates
         range_start = datetime.combine(

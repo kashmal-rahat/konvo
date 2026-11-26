@@ -130,3 +130,12 @@ uv run pytest evals/ -n auto --num-runs=1   # requires GCP WIF/ADC credentials
 * No hard-coded GCP project IDs, regions, or multi-environment artifacts.
 * `docs/PROGRESS.md` is updated and the milestone is committed cleanly.
 
+---
+
+## 9. Common review findings to avoid
+
+* Check and bound every user-supplied date or range before any datetime arithmetic; no schema-valid input may produce a 5xx.
+* Before claiming green in `PROGRESS.md`, run the exact CI commands (including `ruff format --check` and each job's `-m` filter) more than once, and keep Hypothesis and Schemathesis tests derandomized.
+* Never reuse patient-verification error codes (`verification_*`) for service-to-service authentication failures.
+* Route all server and framework logs, including uvicorn tracebacks, through the PII scrubber, or log only the exception type.
+

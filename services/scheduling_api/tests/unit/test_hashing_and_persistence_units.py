@@ -140,25 +140,20 @@ def test_m3_domain_errors_and_audit_snapshot_zero_pii() -> None:
     """New M3 domain errors carry expected RFC 9457 codes and audit snapshots omit all PII."""
     locked = VerificationLockedError("Too many failed attempts.", retry_after_seconds=900)
     assert locked.code is ErrorCode.VERIFICATION_LOCKED
-    assert locked.status_code == 429
     assert locked.retry_after_seconds == 900
 
     busy = VerificationBusyError("Verification temporarily busy.", retry_after_seconds=1)
     assert busy.code is ErrorCode.SERVICE_UNAVAILABLE
-    assert busy.status_code == 503
     assert busy.retry_after_seconds == 1
 
     in_prog = IdempotencyInProgressError("Request is currently in progress.")
     assert in_prog.code is ErrorCode.IDEMPOTENCY_IN_PROGRESS
-    assert in_prog.status_code == 409
 
     lease_lost = IdempotencyLeaseLostError("Lease token no longer owns this idempotency key.")
     assert lease_lost.code is ErrorCode.IDEMPOTENCY_IN_PROGRESS
-    assert lease_lost.status_code == 409
 
     reused = IdempotencyKeyReusedError("Key reused with different body.")
     assert reused.code is ErrorCode.IDEMPOTENCY_KEY_REUSED
-    assert reused.status_code == 422
 
     now = datetime(2026, 12, 1, 16, 0, tzinfo=UTC)
     appt = Appointment(

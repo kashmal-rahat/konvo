@@ -3,11 +3,30 @@
 from __future__ import annotations
 
 from datetime import date, time
+from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    WithJsonSchema,
+    field_validator,
+    model_validator,
+)
 
 from riverbend_contracts.enums import AppointmentTypeId, InsuranceStatus
+
+LocalWallClockTime = Annotated[
+    time,
+    WithJsonSchema(
+        {
+            "type": "string",
+            "pattern": r"^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$",
+            "description": "Local wall-clock time in hospital timezone (HH:MM or HH:MM:SS).",
+        }
+    ),
+]
 
 
 class Address(BaseModel):
@@ -53,8 +72,8 @@ class DayHours(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    open: time
-    close: time
+    open: LocalWallClockTime
+    close: LocalWallClockTime
 
     @model_validator(mode="after")
     def validate_open_before_close(self) -> DayHours:

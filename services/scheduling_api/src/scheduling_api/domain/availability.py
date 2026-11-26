@@ -63,6 +63,34 @@ def _preferred_order(slots: list[datetime], preferred_time: time) -> list[dateti
     )
 
 
+def validate_availability_date_range(
+    *,
+    date_from: date,
+    date_to: date,
+    now: datetime,
+    schedule: ClinicSchedule,
+) -> None:
+    """Validate availability date bounds before any date arithmetic or repository query."""
+    if now.tzinfo is None:
+        raise ValidationDomainError("Current timestamp must be timezone-aware.")
+    if date_from > date_to:
+        raise InvalidDateRangeError("'from' date must be on or before 'to' date.")
+
+    tz = schedule.time_zone
+    today_local = now.astimezone(tz).date()
+    if date_from < today_local:
+        raise InvalidDateRangeError("Availability cannot be queried for dates in the past.")
+    if (date_to - date_from).days + 1 > MAX_AVAILABILITY_RANGE_DAYS:
+        raise InvalidDateRangeError(
+            f"Availability query cannot exceed {MAX_AVAILABILITY_RANGE_DAYS} days."
+        )
+    max_date = today_local + timedelta(days=schedule.max_horizon_days)
+    if date_to > max_date:
+        raise InvalidDateRangeError(
+            f"Availability cannot be queried more than {schedule.max_horizon_days} days ahead."
+        )
+
+
 def available_slots(
     *,
     type_id: AppointmentTypeId,
@@ -81,24 +109,17 @@ def available_slots(
     resource_id: UUID = DEFAULT_RESOURCE_ID,
 ) -> AvailabilityPage:
     """Compute open slots and per-day summaries in hospital local time (America/Denver)."""
-    if now.tzinfo is None:
-        raise ValidationDomainError("Current timestamp must be timezone-aware.")
+    validate_availability_date_range(
+        date_from=date_from,
+        date_to=date_to,
+        now=now,
+        schedule=schedule,
+    )
     if type_id not in schedule.appointment_types:
         raise ValidationDomainError(f"Unknown appointment type: {type_id.value}")
-    if date_from > date_to:
-        raise InvalidDateRangeError("'from' date must be on or before 'to' date.")
-    if (date_to - date_from).days + 1 > MAX_AVAILABILITY_RANGE_DAYS:
-        raise InvalidDateRangeError(
-            f"Availability query cannot exceed {MAX_AVAILABILITY_RANGE_DAYS} days."
-        )
 
     tz = schedule.time_zone
     now_utc = now.astimezone(UTC)
-    max_date = now_utc.astimezone(tz).date() + timedelta(days=schedule.max_horizon_days)
-    if date_to > max_date:
-        raise InvalidDateRangeError(
-            f"Availability cannot be queried more than {schedule.max_horizon_days} days ahead."
-        )
     if time_from is not None and time_to is not None and time_from > time_to:
         raise ValidationDomainError("'time_from' must be on or before 'time_to'.")
     if limit < 1 or limit > MAX_AVAILABILITY_LIMIT:

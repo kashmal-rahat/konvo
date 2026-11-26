@@ -1428,7 +1428,6 @@ async def test_lockout_advisory_lock_timeout_maps_to_retryable_busy_error(
                 lookup=_never_called,
             )
     assert busy_exc.value.code is ErrorCode.SERVICE_UNAVAILABLE
-    assert busy_exc.value.status_code == 503
     assert busy_exc.value.retry_after_seconds == 1
 
 

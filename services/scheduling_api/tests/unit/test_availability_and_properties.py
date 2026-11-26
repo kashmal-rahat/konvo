@@ -302,6 +302,19 @@ def test_availability_validation_errors() -> None:
         )
     assert exc_order.value.code is ErrorCode.INVALID_DATE_RANGE
 
+    # date_from before today -> invalid_date_range
+    with pytest.raises(InvalidDateRangeError) as exc_past_range:
+        available_slots(
+            type_id=AppointmentTypeId.FOLLOW_UP,
+            date_from=date(2026, 11, 30),
+            date_to=date(2026, 12, 1),
+            now=now,
+            schedule=SEED_SCHEDULE,
+            bookings=(),
+            slot_signer=SLOT_SIGNER,
+        )
+    assert exc_past_range.value.code is ErrorCode.INVALID_DATE_RANGE
+
     # > 31 days (32 days inclusive: Dec 1..Jan 1)
     with pytest.raises(InvalidDateRangeError):
         available_slots(
@@ -480,7 +493,7 @@ def test_availability_validation_errors() -> None:
 
 
 @pytest.mark.unit
-@settings(max_examples=50, deadline=None)
+@settings(max_examples=50, deadline=None, derandomize=True)
 @given(
     base_date=st.sampled_from([date(2026, 12, 1), date(2027, 3, 10), date(2027, 11, 3)]),
     type_id=st.sampled_from(list(AppointmentTypeId)),
@@ -625,7 +638,7 @@ def test_property_all_returned_slots_satisfy_every_invariant(
 
 
 @pytest.mark.unit
-@settings(max_examples=30, deadline=None)
+@settings(max_examples=30, deadline=None, derandomize=True)
 @given(
     booked_ticks=st.lists(st.integers(min_value=0, max_value=35), max_size=12, unique=True),
 )
