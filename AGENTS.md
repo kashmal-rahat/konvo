@@ -7,7 +7,7 @@
 Before starting **any** milestone, read:
 1. `docs/brief.md` (**source of truth** — if `docs/PLAN.md` and `docs/brief.md` ever disagree on requirements or business rules, `docs/brief.md` wins; stop and ask before changing the design)
 2. `config/seed/riverbend-seed-data.json` (immutable domain truth — never modify)
-3. `docs/PLAN.md` (Revision 3, approved architecture and design)
+3. `docs/PLAN.md` (Revision 4, approved architecture and design)
 4. `docs/MILESTONES.md` (ordered milestone definitions and acceptance criteria)
 5. `docs/PROGRESS.md` (completed milestones, decisions, known issues, next step)
 6. Any relevant `docs/adr/ADR-*.md` or `docs/openapi.yaml` already in the repo
@@ -36,7 +36,7 @@ This project has **one environment and one GCP project**.
 |---|---|
 | Language & Workspace | Python **3.13**, `uv` workspaces, hash-locked `uv.lock` |
 | Web / API | FastAPI, Pydantic v2, `pydantic-settings`, `httpx` |
-| Database | Cloud SQL for PostgreSQL **17** (`btree_gist`), SQLAlchemy 2 (async), `asyncpg`, Alembic, Cloud SQL Python Connector (`enable_iam_auth=True`) |
+| Database | Cloud SQL for PostgreSQL **17** (`edition = "ENTERPRISE"`, `btree_gist`), SQLAlchemy 2 (async), `asyncpg`, Alembic, Cloud SQL Python Connector (`enable_iam_auth=True`) |
 | Agent Framework | Google ADK (Python) **`2.15.1`** (pinned exact in `uv.lock`; minimum `>= 2.13.0`) |
 | Models (all via config) | Primary: `gemini-4-hydrogen` (`thinking_level=LOW`, never `MINIMAL`); Fallback: `gemini-3.8-flash`; Screen: `gemini-3.5-flash-lite`; Eval Judge: `gemini-4-carbon`; Security: Model Armor |
 | Frontend | TypeScript, Lit (Shadow DOM), Vite, Vitest, `axe-core`, Playwright |
@@ -102,12 +102,12 @@ uv run pytest evals/ -n auto --num-runs=1   # requires GCP WIF/ADC credentials
 2. **Immutable appointment type on reschedule:** `PATCH` schema omits `type_id`, `slot_id` encodes `type_id`, and a Postgres trigger blocks `type_id` updates. Changing type uses atomic `POST /v1/appointments/{id}:replace`.
 3. **Never invent times:** Writes accept only HMAC-signed `slot_id` (`{type, start, exp, for_appointment_id | null}`). `POST /appointments` rejects scoped slots (`422 slot_scope_mismatch`); `:replace`/`PATCH` require matching `for_appointment_id` (obtained with `X-Appointment-Token`) or unscoped slots. Offered slots render in UI from `find_available_slots` tool output.
 4. **Explicit yes before writes (and no synthetic `functionCall`):** Two-phase commit (`propose_*` → `PendingAction`). Typed text requires strict affirmation matcher; web **Confirm/Decline** buttons execute directly in the gateway with **no LLM call** and append **text-only** `user`/`model` events (never a synthetic `model` `FunctionCall`, avoiding Gemini 4 `thought_signature` 400s).
-5. **Server-side verification & lockout:** Reads/mutations require opaque `X-Appointment-Token` (15-min HMAC token, never raw name/DOB in state or headers). Brute-force lockout (`verification_attempts` → `429`) lives in `scheduling-api`.
-6. **Row-lease session locking:** Serialize concurrent turns per session via `session_locks` autocommitted upsert/delete (45 s TTL, owner-checked release). Never use `hash()` or hold a DB transaction open during an LLM stream.
-7. **Two-tier emergency & medical-advice safety:** Unambiguous acute crisis phrases short-circuit immediately to fixed 911/988 text; ambiguous terms (e.g., `"chest pain"`, `"stroke"`) go to `gemini-3.5-flash-lite` and **fail closed to 911** on timeout/error.
+5. **Server-side verification, lockout & safe idempotency:** Reads/mutations require opaque `X-Appointment-Token` (15-min fixed HMAC token; `verification_expired` is distinct from `verification_failed` and never increments lockout; never store raw name/DOB in state or headers). Brute-force lockout (`verification_attempts` → `429`) lives in `scheduling-api`, using **domain-separated HMAC-SHA256 subkeys** derived from `HASH_HMAC_KEY` (Secret Manager) per purpose (`lockout_name`, `lockout_code`, `client_ip`, `session_ref`, `request_hash`), with gateway-forwarded `X-Client-Ip-Hash` (extracted via configurable `CLIENT_IP_MODE`: rightmost `X-Forwarded-For` entry on direct Cloud Run in v1, or second-to-last behind an External LB, truncated to IPv4 `/24` or IPv6 `/64`). `idempotency_keys` is scoped to `(caller, session_ref_hash, route, key)` with HMAC `request_hash` check (`422` on mismatch), a 10 s `in_progress` lease (`409` while active; deleted on 5xx so keys never wedge), current-state DTO + fresh token on success replay (no raw PII or tokens stored), and stored `problem_code` on deterministic 4xx replay.
+6. **Row-lease session locking, shielded commits & fail-safe stub guard:** Serialize concurrent turns (both typed messages and button `confirm`/`decline`) per session via `session_locks` autocommitted upsert/delete (45 s TTL, owner-checked release) with a hard 30 s turn cancel (`asyncio.timeout(30)`). Shield commit writes (`commit_pending_action` and button commit) via `asyncio.shield` + 5 s grace deadline, reconcile ambiguous outcomes with the same `Idempotency-Key` (waiting/retrying on `409 idempotency_in_progress` within the grace window) before updating state, and never claim a write failed when it may have succeeded. In code, `APP_ENV` defaults to non-local; never auto-enable `LLM_MODE=stub`, allow it only with explicit `APP_ENV=local`, refuse it whenever `K_SERVICE` is set, and refuse to start (and fail `/readyz`) if model credentials are missing outside local. Never use `hash()` or hold a DB transaction open during an LLM stream.
+7. **Once-per-turn two-tier emergency & medical-advice safety:** Run `screen_user_input` + Model Armor **once per user turn in `before_agent_callback`** (never in `before_model_callback`). Unambiguous acute crisis phrases short-circuit immediately to placeholder-approved 911/988 text (clinical sign-off gated at M11); ambiguous terms (e.g., `"chest pain"`, `"stroke"`) go to `gemini-3.5-flash-lite` and **fail closed to 911** on timeout/error.
 8. **Two GCP location settings:** `GOOGLE_CLOUD_LOCATION=us` for Gemini (`aiplatform.us.rep.googleapis.com`); `GCP_REGION` (e.g. `us-central1`) for Cloud Run, Cloud SQL, Model Armor, and Part 2 Live models.
 9. **OTel content capture off:** Always set `ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false` and `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=NO_CONTENT`, plus span-attribute allow-listing.
-10. **Immutable seed data:** Never modify `config/seed/riverbend-seed-data.json`; treat bare `"Medicaid"` as `ambiguous` (only Colorado Medicaid / Health First Colorado is accepted).
+10. **Immutable seed data & no guessing:** Never modify `config/seed/riverbend-seed-data.json`; treat bare `"Medicaid"`, bare `"BCBS"`, and bare `"Blue Cross"` as `ambiguous` (only Colorado Medicaid / Health First Colorado and Anthem / Anthem BCBS are accepted). Clinic capacity is confirmed at `N=1` resource for v1.
 
 ---
 

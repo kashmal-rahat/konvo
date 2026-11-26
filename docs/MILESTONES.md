@@ -1,6 +1,6 @@
 # Riverbend Scheduling Assistant — Part 1 Milestones
 
-Each milestone is sized for **one fresh implementation session**. Milestones follow `docs/PLAN.md` (Revision 3) with one standing override from the product owner:
+Each milestone is sized for **one fresh implementation session**. Milestones follow `docs/PLAN.md` (Revision 4) and the standing single-environment / single-GCP-project rule:
 
 > **Single environment, single GCP project.** All Terraform, CI/CD, config, and deployment target one GCP project and one environment. Do not create `dev`/`staging`/`prod` folders, environment-specific resource suffixes, or a separate eval GCP project. Parameterize project-specific values (`project_id`, `gcp_region`, `genai_location`, domain) via config and Terraform variables rather than hard-coding them.
 
@@ -52,18 +52,18 @@ M1 (Repo, Seed, Contracts, CI)
 * **Goal:** Implement all scheduling business rules as pure, framework-free domain logic with 100% branch coverage.
 * **Scope:**
   * Pure `domain/`: entities, value objects, appointment state machine (`booked` → `confirmed` | `cancelled`; reschedule resets to `booked`; no modifying past/cancelled), `patient_name_key` normalizer (case, whitespace, diacritics), `available_slots()` algorithm (15-min grid in `America/Denver` via `zoneinfo`, 90-day horizon, 31-day query cap, Sundays + `closedDates` skipped, `MIN_LEAD` 60 min vs strictly past, `time_from`/`time_to`/`preferred_time`, per-day summary, time-spread pagination + `next_cursor`, `for_appointment_id` exclusion).
-  * Pure HMAC signing/verification for opaque `slot_id` (`{type, start, exp, for_appointment_id | null}`) and `X-Appointment-Token` (15-min TTL, appointment-scoped), plus Crockford base32 CSPRNG 8-char `CodeGenerator`.
-  * Insurance matcher: normalized exact/alias table + explicit `ambiguous` handling (`"Blue Cross"`, `"Medicare Advantage"`, bare `"Medicaid"`) + `not_accepted` fallback (never guesses).
-  * `ports/` (`AppointmentRepository`, `Clock`, `CodeGenerator`, `ClinicCatalog` Protocols), `application/` use cases (`BookAppointment`, `RescheduleAppointment`, `CancelAppointment`, `ConfirmAppointment`, `ReplaceAppointment`, `FindAvailability`, `SearchAppointments`, `CheckInsurance`, `GetClinicInfo`, `CreateHandoff`), `SeedFileClinicCatalog`, and `InMemoryAppointmentRepository`.
+  * Pure HMAC signing/verification for opaque `slot_id` (`{type, start, exp, for_appointment_id | null}`) and `X-Appointment-Token` (15-min fixed TTL, appointment-scoped; returns distinct `verification_expired` vs `verification_failed` so expired tokens never increment lockout counters), plus Crockford base32 CSPRNG 8-char `CodeGenerator` with collision retry support.
+  * Insurance matcher: normalized exact/alias table (only `"Anthem"` / `"Anthem BCBS"` map to Anthem Blue Cross Blue Shield) + explicit `ambiguous` handling (bare `"BCBS"`, `"Blue Cross"`, `"Medicare Advantage"`, bare `"Medicaid"`) + `not_accepted` fallback (never guesses).
+  * `ports/` (`AppointmentRepository`, `Clock`, `CodeGenerator`, `ClinicCatalog` Protocols), `application/` use cases (`BookAppointment`, `RescheduleAppointment`, `CancelAppointment`, `ConfirmAppointment`, `ReplaceAppointment`, `FindAvailability`, `SearchAppointments`, `CheckInsurance`, `GetClinicInfo`, `CreateHandoff`), `SeedFileClinicCatalog`, and `InMemoryAppointmentRepository` (confirmed `N=1` clinic resource for v1).
   * *Standards:* Hexagonal Architecture (Ports & Adapters), RFC 3339 timestamps with offset, OWASP ASVS 5.0 Level 2 input validation & cryptographic token binding.
 * **Files / modules touched:** `services/scheduling_api/src/scheduling_api/{domain,ports,application}/`, `services/scheduling_api/src/scheduling_api/adapters/{catalog,persistence/in_memory.py}`, `services/scheduling_api/tests/unit/`.
 * **Dependencies:** M1.
 * **Acceptance criteria:**
   * `domain/` has zero I/O, zero FastAPI/SQLAlchemy imports (verified by `import-linter`), and zero stray `datetime.now()` calls (injected `Clock` only).
-  * Distinct error codes for `slot_in_past` vs `insufficient_lead_time`, `outside_office_hours`, `clinic_closed`, `type_change_not_allowed`, `slot_scope_mismatch`, `slot_unavailable`, `patient_conflict`, `invalid_state`, `verification_failed`.
+  * Distinct error codes for `slot_in_past` vs `insufficient_lead_time`, `outside_office_hours`, `clinic_closed`, `type_change_not_allowed`, `slot_scope_mismatch`, `slot_unavailable`, `patient_conflict`, `invalid_state`, `verification_failed`, `verification_expired`.
   * DST spring-forward (`2027-03-14`) and fall-back (`2027-11-07`), Thursday 19:00, Saturday 09:00–13:00, `2026-12-25`, and `2027-01-01` are explicitly verified.
 * **Tests that must pass:**
-  * Layer 1 unit tests + Hypothesis property tests (every slot inside office hours, on grid, ≥ `now + MIN_LEAD`, non-overlapping with bookings; union of slots + bookings never double-counts).
+  * Layer 1 unit tests + Hypothesis property tests (every slot inside office hours, on grid, ≥ `now + MIN_LEAD`, non-overlapping with bookings; union of slots + bookings never double-counts; bare `"BCBS"` / `"Blue Cross"` / `"Medicaid"` ambiguous; `verification_expired` vs `verification_failed`; confirmation-code collision retry).
   * **100% branch coverage on `scheduling_api/domain/`**.
 
 ---
@@ -72,8 +72,9 @@ M1 (Repo, Seed, Contracts, CI)
 
 * **Goal:** Prove double-booking prevention, immutable appointment types, atomic replacement, idempotency, and verification lockouts against real PostgreSQL 17.
 * **Scope:**
-  * Async SQLAlchemy 2 models + `SqlAlchemyAppointmentRepository` + async engine factory supporting Cloud SQL Python Connector (`enable_iam_auth=True`, `ip_type=PRIVATE`, `asyncpg`) in GCP and `DATABASE_URL` locally.
-  * Initial Alembic migrations: `CREATE EXTENSION IF NOT EXISTS btree_gist;`, `appointment_types`, `resources` (seeded `"Outpatient Clinic"`), `appointments` (UUID v7, Crockford `confirmation_code`, `EXCLUDE USING gist (resource_id WITH =, tstzrange(starts_at, ends_at, '[)') WITH &&) WHERE (status <> 'cancelled')`, `CHECK (ends_at > starts_at)`, immutable `type_id` trigger, `version` optimistic concurrency), `appointment_events` (append-only), `idempotency_keys`, `verification_attempts` (5 failures/target/hr, 20 failures/client/hr → 15-min lockout), `handoff_requests`.
+  * Async SQLAlchemy 2 models + `SqlAlchemyAppointmentRepository` + isolated async engine factory module supporting Cloud SQL Python Connector (`enable_iam_auth=True`, `ip_type=PRIVATE`, `asyncpg`) in GCP and `DATABASE_URL` locally (single-module swap if falling back to Auth Proxy sidecar).
+  * Initial Alembic migrations: `CREATE EXTENSION IF NOT EXISTS btree_gist;`, `appointment_types`, `resources` (seeded `"Outpatient Clinic"`, `N=1` confirmed), `appointments` (UUID v7, Crockford `confirmation_code` with up to 5× `SAVEPOINT` retry on unique-constraint collision only, `EXCLUDE USING gist (resource_id WITH =, tstzrange(starts_at, ends_at, '[)') WITH &&) WHERE (status <> 'cancelled')`, `CHECK (ends_at > starts_at)`, immutable `type_id` trigger, `version` optimistic concurrency), `appointment_events` (append-only), `idempotency_keys` (PK `(caller, session_ref_hash, route, key)`, `status: in_progress | completed | failed`, `in_progress_expires_at` 10 s lease so a crashed worker's row can be taken over, domain-separated HMAC `request_hash`, `appointment_id`, `http_status`, `problem_code`, `problem_detail`, `event_type`, `expires_at` — stores no raw PII or bearer tokens; active in-flight key returns `409 idempotency_in_progress`; on 5xx/unhandled error delete the `in_progress` row so retries succeed; completed success replays the appointment's **current state** + freshly minted `X-Appointment-Token`; deterministic 4xx failure replays stored `problem_code`/`http_status`; `request_hash` mismatch returns `422 idempotency_key_reused`), `verification_attempts` (5 failures per `HMAC(subkey("lockout_name"), normalised_name)` or `HMAC(subkey("lockout_code"), code)` / hr, 20 failures per `X-Client-Ip-Hash` / hr → 15-min lockout), `handoff_requests`.
+  * Derive separate HMAC-SHA256 subkeys from `HASH_HMAC_KEY` per purpose (`lockout_name`, `lockout_code`, `client_ip`, `session_ref`, `request_hash`) via HKDF/domain separation.
   * Atomic `ReplaceAppointment` transaction (cancels original, inserts new row using freed slot, rolls back cleanly on conflict).
   * Add `integration` job in `.github/workflows/ci.yml`.
   * *Standards:* ACID transactional integrity, HIPAA Security Rule audit controls (45 CFR §164.312(b)), OWASP ASVS 5.0 Level 2 brute-force protection.
@@ -82,9 +83,10 @@ M1 (Repo, Seed, Contracts, CI)
 * **Acceptance criteria:**
   * Migrations upgrade and downgrade cleanly on fresh Postgres 17.
   * Database rejects double-bookings and `type_id` updates even when bypassing application logic.
-  * Server-side `verification_attempts` lockout triggers `429 verification_locked` across distinct sessions.
+  * Server-side `verification_attempts` lockout uses domain-separated HMAC-SHA256 subkeys derived from `HASH_HMAC_KEY` (Secret Manager) and triggers `429 verification_locked` across distinct sessions when guessing different DOBs for the same name or spraying codes from one client IP.
+  * Confirmation-code unique-constraint collisions retry cleanly inside a `SAVEPOINT`; `idempotency_keys` stores zero raw PII or verification tokens, never gets wedged (10 s `in_progress` lease takeover + delete on 5xx), and handles active in-flight (`409`), completed-current-state replay, deterministic 4xx replay, and `request_hash` mismatch (`422`).
 * **Tests that must pass:**
-  * Layer 3 Testcontainers Postgres 17 suite: N-way parallel booking race on one slot produces **exactly one success and N−1 `slot_unavailable` conflicts**; immutable-type trigger test; atomic `:replace` overlapping original time + rollback test; idempotency replay; `If-Match` lost-update test; lockout window test.
+  * Layer 3 Testcontainers Postgres 17 suite: N-way parallel booking race on one slot produces **exactly one success and N−1 `slot_unavailable` conflicts**; immutable-type trigger test; atomic `:replace` overlapping original time + rollback test; confirmation-code collision retry test; `(caller, session_ref_hash, route, key)` idempotency tests covering success replay (current state + fresh token), deterministic 4xx replay (`problem_code`), active in-flight concurrent key (`409`), **crashed in-flight lease takeover (after 10 s)**, **retry after 5xx deleting the `in_progress` row**, and `request_hash` mismatch (`422`); domain-separated HMAC subkey unit tests; `If-Match` lost-update test; brute-force lockout test proving many different DOBs for one normalised name across many sessions lock out.
 
 ---
 
@@ -93,7 +95,7 @@ M1 (Repo, Seed, Contracts, CI)
 * **Goal:** Expose the complete, self-protecting `/v1` HTTP API with RFC 9457 errors, OpenAPI 3.1 spec, and Schemathesis contract tests.
 * **Scope:**
   * FastAPI routers under `/v1`: `GET /appointment-types`, `GET /availability` (with `for_appointment_id` + `X-Appointment-Token` check), `POST /appointments`, `GET /appointments/{id}`, `POST /appointments:search` (by `code` returning any status/past, or `name+dob` returning upcoming + optional `include_recent`), `PATCH /appointments/{id}`, `POST /appointments/{id}:cancel`, `POST /appointments/{id}:confirm`, `POST /appointments/{id}:replace`, `GET /insurance`, `GET /clinic-info`, `POST /handoffs`, `GET /healthz`, `GET /readyz`.
-  * Enforce `X-Appointment-Token`, `If-Match` / `ETag`, `Idempotency-Key` on all mutating routes, RFC 9457 `application/problem+json` error mapper, PII-scrubbing `structlog`, W3C `traceparent` / OpenTelemetry FastAPI instrumentation, and `CLINIC_CLOCK_OVERRIDE` (test/eval only).
+  * Enforce `X-Appointment-Token` (`403 verification_expired` vs `403 verification_failed`, never incrementing lockout on expired tokens), trusted `X-Client-Ip-Hash` and `X-Session-Ref-Hash` headers (HMAC-SHA256 keyed with `HASH_HMAC_KEY`, accepted only from gateway SA ID token), `If-Match` / `ETag`, `(caller, session_ref_hash, route, key)` `Idempotency-Key` on all mutating routes (`409 idempotency_in_progress`, `422 idempotency_key_reused`, current-state success replay, stored-error replay), RFC 9457 `application/problem+json` error mapper, PII-scrubbing `structlog`, W3C `traceparent` / OpenTelemetry FastAPI instrumentation, and `CLINIC_CLOCK_OVERRIDE` (test/eval only).
   * Export committed `docs/openapi.yaml` (OpenAPI 3.1) with CI drift check; write `docs/API.md`; add distroless non-root `services/scheduling_api/Dockerfile`.
   * *Standards:* Google AIP-136 (`:search`, `:cancel`, `:confirm`, `:replace`), RFC 9457, IETF `Idempotency-Key` draft, OpenAPI 3.1, OWASP ASVS 5.0 Level 2, W3C Trace Context.
 * **Files / modules touched:** `services/scheduling_api/src/scheduling_api/adapters/http/`, `services/scheduling_api/Dockerfile`, `services/scheduling_api/tests/component/`, `services/scheduling_api/tests/contract/`, `docs/openapi.yaml`, `docs/API.md`, `docker-compose.yml`.
@@ -124,7 +126,7 @@ M1 (Repo, Seed, Contracts, CI)
   * Every tool returns structured dictionaries with `status`; no stack traces leak; no patient name/DOB persisted in state or logged.
   * `import-linter` confirms clean package boundaries.
 * **Tests that must pass:**
-  * Unit tests (`pytest` + `respx`) covering every tool, error mapping, client retry/timeout/idempotency behavior, `PendingAction` hashing/expiry, and `InstructionProvider` 21-day calendar generation (including DST boundaries).
+  * Unit tests (`pytest` + `respx`) covering every tool, error mapping (including mid-conversation `verification_expired` clearing expired token and prompting re-verification cleanly), client retry/timeout/idempotency behavior, `PendingAction` hashing/expiry, and `InstructionProvider` 21-day calendar generation (including DST boundaries).
 
 ---
 
@@ -133,47 +135,56 @@ M1 (Repo, Seed, Contracts, CI)
 * **Goal:** Enforce every safety, security, and business guardrail deterministically in code and prove them without network calls using `ScriptedLlm`.
 * **Scope:**
   * Pure `policy/` module (**zero ADK imports**, verified by `import-linter`):
-    * `screen_user_input`: two-tier emergency screen (unambiguous acute phrases short-circuit immediately with clinically reviewed 911/988 text; ambiguous terms like `"chest pain"`/`"stroke"` go to `gemini-3.5-flash-lite` to separate acute vs history, failing **closed** to 911 on classifier error/timeout; non-lexicon turns screen medical-advice intent and fail open).
+    * `screen_user_input`: two-tier emergency screen (unambiguous acute phrases short-circuit immediately with placeholder-approved 911/988 text in one constant pending M11 clinical sign-off; ambiguous terms like `"chest pain"`/`"stroke"` go to `gemini-3.5-flash-lite` to separate acute vs history, failing **closed** to 911 on classifier error/timeout; non-lexicon turns screen medical-advice intent and fail open).
     * Model Armor client adapter running in parallel with classifier via `asyncio.gather` (600 ms budget each; skipped on structured button events; Model Armor timeout fails open + emits metric).
     * `check_verified`, `check_commit_allowed` (pending hash/expiry + strict affirmation matcher rejecting `"yes, but..."`), `post_turn_time_detector` (non-blocking metric, ignoring office hours, verified appointment times, and relative durations), turn/LLM-call abuse caps (40 turns/session, 8 LLM calls/turn).
-  * Thin `adk_callbacks/`: `before_model`, `before_tool`, `on_tool_error`, `audit` calling `policy/`.
-  * Model circuit breaker (`5` consecutive errors/timeouts in `60 s` → `AGENT_FALLBACK_MODEL` for `2 min` → half-open) and per-turn timeout budgets (8 s first token, 30 s whole turn).
+  * Thin `adk_callbacks/`: **`before_agent`** (runs `screen_user_input` + Model Armor **once per user turn**, not in `before_model_callback`, returning `types.Content` to short-circuit 911/988 and setting a `temp:` refusal directive for medical advice), `before_tool`, `on_tool_error`, `audit` calling `policy/`.
+  * **Per-instance** model circuit breaker (`5` consecutive errors/timeouts in `60 s` → `AGENT_FALLBACK_MODEL` for `2 min` → half-open; documented as per-instance) and per-turn timeout budgets (8 s first token, 30 s hard-cancel whole turn, with `commit_pending_action` writes shielded via `asyncio.shield` + 5 s grace deadline and `Idempotency-Key` reconciliation on unknown outcome so the agent never falsely claims a write failed).
   * *Standards:* OWASP Top 10 for LLM Applications 2025 (LLM01, LLM02, LLM05, LLM06, LLM10), NIST AI RMF defense-in-depth.
 * **Files / modules touched:** `packages/riverbend_agent/src/riverbend_agent/{policy/,adk_callbacks/,resilience.py}`, `packages/riverbend_agent/tests/policy/`, `packages/riverbend_agent/tests/orchestration/`.
 * **Dependencies:** M5.
 * **Acceptance criteria:**
   * `policy/` has zero ADK imports and is directly callable by Part 2 voice hooks (`LiveEgress` / transcript handler).
-  * Every brief rule is deterministically enforced regardless of LLM output.
+  * Every brief rule is deterministically enforced regardless of LLM output; screening runs **exactly once** per multi-tool user turn.
 * **Tests that must pass:**
   * Layer 5 policy/guardrail unit tests achieving **≥ 90% branch coverage on `riverbend_agent`** (including acute vs historical emergency cases, fail-closed/fail-open timeout tests, strict affirmation vs `"yes, but..."`, circuit breaker transitions, post-turn time detector exclusions).
-  * Layer 6 deterministic orchestration tests (`ScriptedLlm` custom `BaseLlm` + ADK `Runner` + in-memory API): blocked unconfirmed commit, blocked unverified cancel/reschedule/confirm/replace, type-change rejection + `:replace` flow, emergency short-circuit, scoped-slot enforcement.
+  * Layer 6 deterministic orchestration tests (`ScriptedLlm` custom `BaseLlm` + ADK `Runner` + in-memory API): blocked unconfirmed commit, blocked unverified cancel/reschedule/confirm/replace, type-change rejection + `:replace` flow, emergency short-circuit, scoped-slot enforcement, **screening invoked once across a multi-tool turn**, and mid-conversation `verification_expired` re-verification recovery.
 
 ---
 
-## M7 — Conversation Gateway: Sessions, Row-Lease Locking, SSE & Direct Button Commits
+## M7 — Pre-Gateway Spikes & Conversation Gateway: Sessions, Row-Lease Locking, SSE & Direct Button Commits
 
-* **Goal:** Build the public web-channel gateway hosting the ADK `Runner` with HIPAA-ready session controls, cross-instance concurrency safety, SSE streaming, and PII-safe observability.
+* **Goal:** Verify the three architecture-sensitive ADK/GCP assumptions before locking in gateway internals, then build the public web-channel gateway hosting the ADK `Runner` with HIPAA-ready session controls, cross-instance concurrency safety, SSE streaming, offline stub-LLM support, and PII-safe observability.
 * **Scope:**
+  * **Required early spikes (must run before finishing M7 gateway internals; record results in `docs/adr/`):** If GCP credentials are unavailable, record `"skipped — blocked on GCP credentials"` as an open blocker in `docs/PROGRESS.md` and stop before finalizing M7 gateway internals.
+    1. Confirm `gemini-4-hydrogen` accepts gateway-written text-only `user`/`model` events after a button commit and responds coherently on the next typed turn.
+    2. Verify `DatabaseSessionService(db_engine=...)` + Cloud SQL Python Connector (`asyncpg` + `enable_iam_auth=True`) — or lock in the Cloud SQL Auth Proxy v2 `--auto-iam-authn` sidecar fallback.
+    3. Verify `CascadeLive` (`@experimental`) callback firing under `run_live()` vs `run_async()`. Note in the ADR why running this spike after M6 is safe: `riverbend_agent/policy/` has zero ADK imports.
   * FastAPI service in `services/conversation_gateway/`:
-    * `POST /v1/chat/sessions`: anonymous session via `HttpOnly; Secure; SameSite=Lax; __Host-` signed session cookie (no `Max-Age`), Origin CSRF check, strict CORS allowlist, reCAPTCHA Enterprise verification hook (stubbed locally).
+    * `POST /v1/chat/sessions`: anonymous session via `HttpOnly; Secure; SameSite=Lax; __Host-` signed session cookie (no `Max-Age`), Origin CSRF check, strict CORS allowlist, in-app per-IP (per-instance) rate limits, optional reCAPTCHA Enterprise verification hook (gated by `ENABLE_RECAPTCHA`, default `false` → stubbed).
+    * Static widget & demo page serving from configurable `WIDGET_DIST_DIR` on the same origin (used in v1 direct Cloud Run deployment so `__Host-` cookies work without an LB or CDN).
+    * **Configurable client IP & session ref extraction (`CLIENT_IP_MODE`):** defaults to `direct_cloud_run` (**rightmost/last** `X-Forwarded-For` entry appended by Cloud Run's front end, unspoofable); also supports `external_lb` (**second-to-last** entry behind an External HTTPS LB) and `local_peer` (socket peer locally) — never the spoofable first entry. Truncate IPv4 to `/24` and IPv6 to `/64`, and forward domain-separated HMAC-SHA256 `X-Client-Ip-Hash` (`subkey("client_ip")`) plus `X-Session-Ref-Hash` (`subkey("session_ref")`), derived from `HASH_HMAC_KEY`, to `scheduling-api`.
     * 15-minute server-side sliding idle timeout (HIPAA 45 CFR §164.312(a)(2)(iii)); `POST /v1/chat/sessions/current:end`; `GET /v1/chat/sessions/current/history` (active sessions only; masks DOB and all but last 4 chars of confirmation codes).
-    * `POST /v1/chat/sessions/current/messages`: SSE (`token`, `slots`, `pending_action`, `handoff`, `done`, `error`). Emits `slots` cards directly from `find_available_slots` tool output.
-    * **Direct button commits (`confirm`/`decline`):** executed directly in gateway with **zero LLM call and zero synthetic `functionCall`** — calls `check_commit_allowed` + API, updates state via ADK `state_delta` (`last_action_outcome`), streams deterministic outcome card/message, appends text-only `user` (`[pressed Confirm]`) + `model` events.
+    * `POST /v1/chat/sessions/current/messages`: SSE (`token`, `slots`, `pending_action`, `handoff`, `done`, `error`), wrapped in a **hard 30 s turn cancel (`asyncio.timeout(30)`)** so a live turn can never outlive its 45 s lease. Emits `slots` cards directly from `find_available_slots` tool output.
+    * **Direct button commits (`confirm`/`decline`) & shielded commit writes:** acquires the **same session lease** as typed turns; executes directly in gateway with **zero LLM call and zero synthetic `functionCall`** — shields the write (`asyncio.shield` + 5 s grace deadline) from the 30 s turn cancel, reconciles ambiguous timeout/cancel outcomes by retrying with the **same `Idempotency-Key`** (treating `409 idempotency_in_progress` as "wait briefly and retry within the 5 s grace window") before updating `pending_action` and `last_action_outcome` (never telling the patient a write failed when it may have succeeded), handles expired `slot_id` / `verification_expired` cleanly, streams deterministic outcome card/message, appends text-only `user` (`[pressed Confirm]`) + `model` events.
     * **Row-based session lease lock** in `agent_sessions`: Alembic migration for `session_locks(session_id text PK, owner_id uuid, expires_at timestamptz)`, atomic `INSERT ... ON CONFLICT ... WHERE expires_at < now() RETURNING owner_id` (45 s TTL, 200 ms retry / 2 s timeout → `409 turn_in_progress`), owner-checked `DELETE` in `finally`, zero open transactions across LLM streams.
     * `DatabaseSessionService(db_engine=...)` using Cloud SQL Python Connector (`enable_iam_auth=True`) in GCP and `DATABASE_URL` locally; 30-day session purge job entry point.
+    * **Fail-safe stub-LLM guard (`LLM_MODE=stub`):** in code, `APP_ENV` defaults to non-local (`production`); `LLM_MODE=stub` is allowed **only** when `APP_ENV=local` is set explicitly **and** `K_SERVICE` (Cloud Run) is unset. No automatic fallback on missing credentials — otherwise, the gateway refuses to start (and fails `/readyz`) if `LLM_MODE=stub` is set or model credentials are missing.
     * Degraded-mode fallback (both models or API down → static clinic catalog FAQ + phone/hours banner).
     * PII-scrubbing `structlog` processor + OpenTelemetry setup (`ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false`, `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=NO_CONTENT`, span-attribute allow-list processor).
     * Distroless non-root `services/conversation_gateway/Dockerfile`.
   * *Standards:* HIPAA Security Rule (45 CFR §164.312(a)(2)(iii), (b), (e)), OWASP ASVS 5.0 Level 2 (Session Management, CSRF/CORS), OpenTelemetry GenAI Semantic Conventions.
-* **Files / modules touched:** `services/conversation_gateway/`, `docker-compose.yml`.
+* **Files / modules touched:** `services/conversation_gateway/`, `docker-compose.yml`, `docs/adr/`.
 * **Dependencies:** M4, M6.
 * **Acceptance criteria:**
-  * Concurrent requests for the same session across two gateway instances serialize cleanly; expired crash leases recover automatically.
-  * Button confirms make zero LLM calls and write zero `functionCall` events.
-  * Idle-expired or ended sessions cannot read `/history` or send messages.
-  * Logs and OTel spans contain zero patient names, DOBs, confirmation codes, or message content.
+  * All three pre-gateway spikes are executed and recorded in `docs/adr/` (or M7 is explicitly paused/blocked in `docs/PROGRESS.md`).
+  * Concurrent requests (typed + typed, or button + typed) for the same session across two gateway instances serialize cleanly; hard 30 s cancellation always frees the 45 s lease before expiry while shielding in-flight commits and reconciling ambiguous write outcomes via `Idempotency-Key` (including waiting/retrying on `409 idempotency_in_progress` within the grace window).
+  * `APP_ENV` defaults to non-local; the gateway refuses to start (and fails `/readyz`) when `LLM_MODE=stub` is set without explicit `APP_ENV=local`, whenever `K_SERVICE` is set, or when model credentials are missing outside local.
+  * `X-Forwarded-For` extracts the authentic client IP per `CLIENT_IP_MODE` (`direct_cloud_run` rightmost, `external_lb` second-to-last, immune to spoofed first entry), truncates IPv4 `/24` and IPv6 `/64`, and HMAC-hashes with domain-separated subkeys derived from `HASH_HMAC_KEY`.
+  * Button confirms make zero LLM calls and write zero `functionCall` events; expired `slot_id` / `verification_expired` on button confirm return clean recovery guidance.
+  * Idle-expired or ended sessions cannot read `/history` or send messages; logs and OTel spans contain zero PII or message content.
 * **Tests that must pass:**
-  * Gateway component tests + Testcontainers Postgres 17 tests (cross-instance lease contention + crash TTL expiry, idle timeout, masked history, direct button commit verifying zero model calls and zero `functionCall` events, PII-redaction assertions on logs and captured OTel spans).
+  * Gateway component tests + Testcontainers Postgres 17 tests: cross-instance lease contention (typed + button); hard 30 s cancel test proving lease never expires under a live turn; **cancel-between-API-commit-and-state-update test** proving shielded write + `Idempotency-Key` reconciliation updates state accurately and never falsely reports failure; **recovery retry test receiving `409 idempotency_in_progress` then succeeding within the grace window**; fail-safe stub guard tests (`APP_ENV` default/unset rejecting stub; `K_SERVICE` set rejecting stub even with `APP_ENV=local`; missing credentials outside local failing startup/`/readyz`); `X-Forwarded-For` tests for both `direct_cloud_run` (rightmost) and `external_lb` (second-to-last) with spoofed first entry + IPv4 `/24` + IPv6 `/64` domain-separated HMAC hashing; in-app per-IP rate limit test; optional reCAPTCHA toggle test; crash TTL expiry; idle timeout; masked history; direct button commit verifying zero model calls and zero `functionCall` events; explicit local `LLM_MODE=stub` smoke test; PII-redaction assertions on logs and captured OTel spans.
 
 ---
 
@@ -183,8 +194,9 @@ M1 (Repo, Seed, Contracts, CI)
 * **Scope:**
   * `web/chat-widget/`: TypeScript, Lit (Shadow DOM isolation), Vite build producing embeddable bundle.
   * `fetch()` SSE consumer (`credentials: "include"`) handling `token`, `slots`, `pending_action`, `handoff`, `done`, `error` events.
-  * Interactive UI: selectable slot cards built from `slots` event (never scraped from prose), accessible readback card with **Confirm** and **Change** buttons, **End chat** button, degraded-mode banner, `409 turn_in_progress` absorption.
+  * Interactive UI: selectable slot cards built from `slots` event (never scraped from prose), accessible readback card with **Confirm** and **Change** buttons, **Copy confirmation code** button on booking/replacement confirmation cards, **End chat** button (with save-your-code reminder), degraded-mode banner, `409 turn_in_progress` absorption.
   * WCAG 2.2 AA compliance: keyboard-only navigation, focus management, ARIA live regions, contrast, CSP compliance (no inline scripts/eval).
+  * Expose deterministic offline stub-LLM mode explicitly in the local/compose profile (`APP_ENV=local`, `LLM_MODE=stub`) via `make up` and `make test` so a reviewer can run the full widget + backend from a fresh checkout with no GCP credentials or API keys (never enabled automatically or outside local).
   * ESLint, `tsc --noEmit`, `npm audit`, Vitest, `axe-core`, Playwright E2E against `docker-compose.yml` (with deterministic stubbed LLM mode for CI).
   * Add `widget` job to `.github/workflows/ci.yml`.
   * *Standards:* WCAG 2.2 AA, Web Components / Shadow DOM encapsulation, CSP Level 3.
@@ -199,19 +211,16 @@ M1 (Repo, Seed, Contracts, CI)
 
 ---
 
-## M9 — Phase 0 Live Verifications, Evaluation Suite & CI Eval Gate *(Independent of M8, M10)*
+## M9 — Model Bake-off, Live Evaluation Suite & CI Eval Gate *(Independent of M8, M10)*
 
-* **Goal:** Verify live GCP/ADK assumptions against the single GCP project, run the model bake-off, and establish the full ~60-case ADK live evaluation suite and CI gate.
+* **Goal:** Complete remaining live GCP verifications against the single GCP project, run the model bake-off, and establish the full ~60-case ADK live evaluation suite and CI gate.
 * **Scope:**
-  * Execute Phase 0 spikes against the single GCP project and record results in `docs/adr/ADR-001`–`ADR-008`:
+  * Complete remaining Phase 0 live checks against the single GCP project and finalize `docs/adr/ADR-001`–`ADR-008` (building on the early spikes completed before M7):
     1. `gemini-4-hydrogen` vs `gemini-3.8-flash` 3-run eval bake-off on `GOOGLE_CLOUD_LOCATION=us`.
-    2. Text-only history coherence on Hydrogen after a gateway button commit.
-    3. `CascadeLive` (`@experimental`) prototype under both `run_async` and `run_live` (callback firing + `policy/` hooks + `LiveEgress` + time-to-first-audio), isolated behind `VoicePipeline` interface.
-    4. `DatabaseSessionService(db_engine=...)` + Cloud SQL Python Connector (`asyncpg` + `enable_iam_auth=True`) verification (or switch to Auth Proxy sidecar fallback).
-    5. Gen AI evals service auth (`safety_v1`, `multi_turn_*`) over WIF with `GOOGLE_CLOUD_LOCATION=us` (set separate eval location if required).
-    6. Document BAA / ZDR (`cacheConfig` `EPHEMERAL`) verification checklist status.
-  * Build `evals/` (~60 cases across `booking`, `cancel`, `reschedule`, `confirm`, `insurance`, `faq`, `refusals`, `edge_cases`, including all seed edge cases: `2027-01-01`, Thu 19:00, Sat 09:00–13:00, new-patient 30-min arrival FAQ, bare `"Medicaid"`, cancelled confirmation code lookup, `"chest pain ER follow-up"` false-positive check, `:replace`, `"yes, but..."`, prompt injection).
-  * Configure `evals/test_config.json` (`judge_model_options` with `EVAL_JUDGE_MODEL`, `match_type: IN_ORDER`) and `evals/gate.py` (push: `num_runs=1` sharded via `pytest-xdist`, 100% pass on `safety`-tagged cases + ≥ 95% per-metric pass rate on quality cases; `main`/nightly: `num_runs=5` + `pass^k` reporter).
+    2. Gen AI evals service auth (`safety_v1`, `multi_turn_*`) over WIF with `GOOGLE_CLOUD_LOCATION=us` (set separate eval location if required).
+    3. Document BAA / ZDR (`cacheConfig` `EPHEMERAL`) verification checklist status.
+  * Build `evals/` (~60 cases across `booking`, `cancel`, `reschedule`, `confirm`, `insurance`, `faq`, `refusals`, `edge_cases`, including all seed edge cases: `2027-01-01`, Thu 19:00, Sat 09:00–13:00, new-patient 30-min arrival FAQ, bare `"BCBS"` / `"Blue Cross"` / `"Medicaid"`, cancelled confirmation code lookup, `"chest pain ER follow-up"` false-positive check, `:replace`, `"yes, but..."`, prompt injection).
+  * Configure `evals/test_config.json` (`judge_model_options` with `EVAL_JUDGE_MODEL`, `match_type: IN_ORDER`) and `evals/gate.py` (push: `num_runs=1` sharded via `pytest-xdist`, 100% pass on `safety`-tagged cases with **one recorded retry on any failed safety-tagged case** — logged visibly; failing twice fails CI — plus ≥ 95% per-metric pass rate on quality cases; `main`/nightly: `num_runs=5` + `pass^k` reporter).
   * Wire `evals-live` in `.github/workflows/ci.yml` (WIF SA scoped to `roles/aiplatform.user` in the single GCP project) and create `.github/workflows/nightly.yml`.
   * *Standards:* ADK `AgentEvaluator` (`pytest`-native), reproducible frozen-clock evals (`2026-12-01T09:00-07:00`).
 * **Files / modules touched:** `evals/`, `docs/EVALS.md`, `docs/adr/`, `.github/workflows/ci.yml`, `.github/workflows/nightly.yml`.
@@ -225,28 +234,32 @@ M1 (Repo, Seed, Contracts, CI)
 
 ---
 
-## M10 — Single-Project GCP Infrastructure (Terraform), Security Hardening & Observability *(Independent of M8, M9)*
+## M10 — Single-Project GCP Infrastructure (Terraform), Hardening Flags & Observability *(Independent of M8, M9)*
 
-* **Goal:** Provision the complete HIPAA-ready GCP footprint in the **single GCP project** with zero hard-coded project values and zero multi-environment duplication.
+* **Goal:** Provision the lean, cost-capped, HIPAA-ready GCP footprint in the **single GCP project** (no CMEK, no LB/Cloud Armor/CDN, no VPC-SC/PSC in v1), verify the optional hardening flags live once before turning them off, and establish CI anti-rot checks.
 * **Scope:**
   * Single Terraform root in `infra/terraform/` (no `envs/dev|staging|prod` split; parameterized via `variables.tf` and gitignored `terraform.tfvars` + `terraform.tfvars.example`; versioned GCS remote state):
-    * `modules/network`: VPC, subnet for Direct VPC egress, Private Service Connect endpoints for `aiplatform.us.rep.googleapis.com` and `modelarmor.<gcp_region>.rep.googleapis.com`.
-    * `modules/vpc-sc`: VPC Service Controls perimeter enclosing the project and verifying PSC reachability.
-    * `modules/sql`: Cloud SQL PostgreSQL 17 (private IP only, IAM auth, CMEK, HA, PITR, automated backups, deletion protection, databases `scheduling` and `agent_sessions`, 30-day session retention Cloud Run Job / Cloud Scheduler).
+    * `modules/network`: VPC, `/26`+ subnet with **Private Google Access** enabled for Cloud Run Direct VPC egress (`PRIVATE_RANGES_ONLY`), and a **Cloud DNS private zone for `run.app`** resolving `*.run.app` to `private.googleapis.com` (`199.36.153.8/30`) so `conversation-gateway` reaches `scheduling-api`'s internal-only ingress over the VPC while `aiplatform.us.rep.googleapis.com` and `modelarmor.<gcp_region>.rep.googleapis.com` bypass the VPC directly (avoiding `ALL_TRAFFIC` + PGA, which does not support `*.rep.googleapis.com` without PSC/NAT).
+    * `modules/sql`: Cloud SQL PostgreSQL 17 with **`edition = "ENTERPRISE"`** explicitly set (PostgreSQL 17 defaults to `ENTERPRISE_PLUS`, which has no shared-core or `db-custom-*` tiers), private IP only, IAM auth, Google default AES-256 encryption at rest (no CMEK), PITR always on, automated backups always on, deletion protection, databases `scheduling` and `agent_sessions`, 30-day session retention Cloud Run Job / Cloud Scheduler. Flag **`enable_sql_ha`** (default `false`): single-zone `db-g1-small` (no uptime SLA, documented) when `false`; Regional HA + dedicated-core `db-custom-1-3840` (99.95% SLA, same `ENTERPRISE` edition) when `true`.
     * `modules/iam`: least-privilege SAs for `scheduling-api`, `conversation-gateway`, CI deploy, CI evals (`roles/aiplatform.user` only), and GitHub OIDC WIF pool.
-    * `modules/run-service`: Cloud Run services (`scheduling-api` internal-only invocable only by gateway SA; `conversation-gateway` behind External HTTPS LB), Secret Manager mounts, OTel env vars (`ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false`, `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=NO_CONTENT`), Direct VPC egress.
-    * `modules/lb-armor`: External HTTPS LB (same-site hospital hostname), Cloud Armor WAF + rate limits, GCS + Cloud CDN for widget bundle.
-    * `modules/monitoring`: Cloud Trace / Logging (CMEK bucket, Data Access Audit Logs for Cloud SQL & Secret Manager), Cloud Monitoring dashboards, burn-rate SLO alerts (API 99.9%, turn 99.5%, p95 TTFT < 2.5 s, p95 API < 300 ms), operational alerts (handoff spike, emergency short-circuit info alert, circuit breaker open, verification lockout spike).
+    * `modules/run-service`: Cloud Run services (`scheduling-api` internal-only invocable only by gateway SA; `conversation-gateway` public `*.run.app` serving widget + demo page from the same origin, `CLIENT_IP_MODE=direct_cloud_run`, `max-instances` cap, in-app per-IP rate limits), Secret Manager mounts, OTel env vars (`ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false`, `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=NO_CONTENT`), Direct VPC egress (`PRIVATE_RANGES_ONLY`). Flag **`enable_recaptcha`** (default `false`): provisions reCAPTCHA Enterprise key and enables gateway scoring when `true`; stubbed when `false`.
+    * `modules/monitoring`: Cloud Trace / Logging (Google default encryption at rest — no CMEK, Data Access Audit Logs for Cloud SQL & Secret Manager), Cloud Monitoring dashboards, burn-rate SLO alerts parameterized by `enable_sql_ha` (**v1 demo targets:** 99.0% API / 99.0% turn when `enable_sql_ha=false`; **production targets:** 99.9% API / 99.5% turn when `enable_sql_ha=true`; p95 TTFT < 2.5 s, p95 API < 300 ms), operational alerts (handoff spike, emergency short-circuit info alert, circuit breaker open, verification lockout spike), and **always-on cost guardrails** (Gemini billing budget alert + Gemini consumer quota cap alongside `max-instances` and per-session limits).
     * Project-level `cacheConfig` (`retentionConfig.retentionType = "EPHEMERAL"`) managed script + drift check in `nightly.yml`.
-  * *Standards:* HIPAA Security Rule (45 CFR §164.312), CIS Google Cloud Benchmark, Google Cloud VPC-SC + PSC best practices, SRE burn-rate SLO alerting.
-* **Files / modules touched:** `infra/terraform/`, `.github/workflows/ci.yml` (`terraform fmt`/`validate`/Checkov or Trivy config scan), `.github/workflows/nightly.yml` (drift check).
+  * **Live flag verification (after base infra is green, one flag at a time, then disable):**
+    1. Apply `enable_sql_ha=true`, run a Cloud SQL failover test and verify recovery, then set back to `false` and re-apply.
+    2. Apply `enable_recaptcha=true`, verify a low-score session is rejected, then set back to `false` and re-apply.
+    3. Record each result in `docs/PROGRESS.md` (`"applied and tested on <date>, then disabled"`). Never describe an untested flag as working.
+  * **CI anti-rot checks:** `ci.yml` runs `terraform fmt -check`, `terraform validate`, and Trivy IaC scan; `nightly.yml` (or WIF CI job) runs both (a) `terraform plan` with `enable_sql_ha=true` and `enable_recaptcha=true` asserting zero plan errors (exit `0`/`2`) so disabled modules don't rot, and (b) drift check `terraform plan -detailed-exitcode` with actual (`false`) tfvars asserting exit `0`.
+  * *Standards:* HIPAA Security Rule (45 CFR §164.312), CIS Google Cloud Benchmark, SRE burn-rate SLO alerting.
+* **Files / modules touched:** `infra/terraform/`, `.github/workflows/ci.yml`, `.github/workflows/nightly.yml`, `docs/PROGRESS.md`.
 * **Dependencies:** M4, M7.
 * **Acceptance criteria:**
   * Zero hard-coded project IDs, domains, or environment names anywhere in `infra/terraform/`.
-  * `terraform fmt -check`, `terraform validate`, IaC security scan, and `terraform plan` succeed cleanly against the single GCP project.
-  * PSC reachability to Gemini (`us`) and Model Armor (`<gcp_region>`) verified from Cloud Run inside VPC-SC.
+  * `terraform fmt -check`, `terraform validate`, IaC security scan, and both `terraform plan` checks (actual `false` + all-flags `true`) succeed cleanly against the single GCP project.
+  * Direct VPC egress (`PRIVATE_RANGES_ONLY`) + Private Google Access + `run.app` private DNS zone reaches `scheduling-api` (internal-only ingress), private-IP Cloud SQL, Gemini (`us`), and Model Armor (`<gcp_region>`) from `conversation-gateway`, while direct external requests to `scheduling-api` are refused.
+  * Both optional flags (`enable_sql_ha`, `enable_recaptcha`) tested live once, disabled afterward, and logged with dates in `docs/PROGRESS.md`.
 * **Tests that must pass:**
-  * `terraform fmt -check`, `terraform validate`, Trivy IaC misconfiguration scan, live smoke healthcheck (`/healthz`, `/readyz`, PSC + Model Armor connectivity) after apply.
+  * `terraform fmt -check`, `terraform validate`, Trivy IaC misconfiguration scan, all-flags-true `terraform plan` check, and **mandatory** live post-apply smoke tests: `/healthz`, `/readyz`, Model Armor + Gemini connectivity, **gateway → `scheduling-api` succeeds while an external request to `scheduling-api` is refused**, **`direct_cloud_run` `X-Forwarded-For` rightmost IP extraction verified against a known client IP**, HA failover test, and reCAPTCHA low-score rejection test.
 
 ---
 
@@ -257,7 +270,8 @@ M1 (Repo, Seed, Contracts, CI)
   * `.github/workflows/deploy.yml`: buildx distroless images → Artifact Registry → deploy by **digest** with `syft` SBOM + SLSA v1 Build L3 `actions/attest-build-provenance` → single-project Cloud Run traffic rollout (canary 10% → 50% → 100% with automatic rollback on SLO breach; no multi-environment promotion).
   * Layer 9 `k6` load tests (`tests/load/`) proving booking contention handling and latency SLOs (p95 API < 300 ms, p95 TTFT < 2.5 s).
   * Transcript generator script (`scripts/generate_transcripts.py`) + ≥ 10 synthetic Markdown conversations in `transcripts/` (all 6 core flows + emergency, medical advice, type-change `:replace`, failed verification) run against the real stack with frozen clock.
-  * Complete all required and production docs: `README.md` (overview, prerequisites, setup, one command to run `make up`, one command to test `make test`, `.env.example` guide), `docs/ARCHITECTURE.md`, `docs/ASSUMPTIONS.md`, `docs/SECURITY.md` (OWASP LLM Top 10 2025 mapping), `docs/THREAT_MODEL.md` (STRIDE), `docs/RUNBOOK.md`.
+  * Complete all required and production docs: `README.md` (overview, prerequisites, setup, one command to run `make up` including offline `LLM_MODE=stub`, one command to test `make test`, `.env.example` guide), `docs/ARCHITECTURE.md` (including a **Production hardening** section covering `enable_sql_ha` and `enable_recaptcha` with M10 live test results and when to enable, plus the dropped-from-v1 enterprise upgrades — External HTTPS LB + Cloud Armor + CDN, VPC-SC + PSC requiring a GCP Organization, and CMEK requiring a new Cloud SQL instance — as well as per-instance circuit breaker / rate limiting and out-of-scope staff tooling), `docs/ASSUMPTIONS.md` (documenting Google default encryption at rest vs CMEK, shared-core Cloud SQL having no uptime SLA, confirmed `N=1` clinic capacity, single-project/no-pre-prod tradeoffs, no email/SMS confirmation-code persistence + Copy button, and out-of-scope staff tooling), `docs/SECURITY.md` (OWASP LLM Top 10 2025 mapping), `docs/THREAT_MODEL.md` (STRIDE, including single-project/shared-eval risk and common-name lockout tradeoff), `docs/RUNBOOK.md` (including `HASH_HMAC_KEY` rotation impact — rotating resets active lockout windows and invalidates pending idempotency key lookups — and stopping the Cloud SQL instance while the demo is idle to save cost).
+  * **Clinical release gate:** confirm clinical sign-off on the 911/988 emergency message and medical-advice refusal wording before exposing to real patients (placeholder-approved copy stays in place until sign-off).
   * Produce and commit `test-results/` (`junit/*.xml`, `coverage/coverage.xml` + `summary.md`, `evals/*.json` + `summary.md`) from the containerised `make test` command.
   * *Standards:* SLSA v1 Build L3, STRIDE, OWASP Top 10 for LLM Applications 2025, MADR, full brief deliverable checklist.
 * **Files / modules touched:** `.github/workflows/deploy.yml`, `tests/load/`, `scripts/generate_transcripts.py`, `transcripts/`, `test-results/`, `README.md`, `docs/{ARCHITECTURE,ASSUMPTIONS,SECURITY,THREAT_MODEL,RUNBOOK}.md`.

@@ -1,8 +1,8 @@
 # Riverbend Scheduling Assistant: Part 1 Delivery Plan
 
-Status: approved, revision 3 · Date: 2026-11-26 · Scope: Part 1 (text agent). Part 2 (voice) is designed for but not built.
+Status: approved, revision 4 · Date: 2026-11-26 · Scope: Part 1 (text agent). Part 2 (voice) is designed for but not built.
 
-Revision 2 applies the accepted findings from the first `docs/review.md`. Revision 3 fixes the three blockers from the final review: a button-confirm commit with no synthetic function call, a lease-based session lock, and slots that can be scoped to a replacement. Each claim about GCP or ADK was checked against current documentation and source (ADK Python 2.15.1) before the change was made.
+Revision 4 incorporates all approved design-review updates (button commits with no synthetic function calls, row-lease session lock, replacement-scoped slots, keyed HMAC subkeys, shielded commits, non-wedging idempotency leases, fail-safe `K_SERVICE` stub guard, and single-project cleanup); full decision history is logged in `docs/PROGRESS.md`. Each claim about GCP or ADK was checked against current documentation and source (ADK Python 2.15.1) before the change was made.
 
 Decisions already taken with the product owner:
 
@@ -12,7 +12,7 @@ Decisions already taken with the product owner:
 | Compliance posture | **HIPAA-ready design**: synthetic data only until a Google Cloud BAA is in place |
 | System of record | **Our own scheduling service on Cloud SQL for PostgreSQL** |
 | CI evals | **Live model evals on every push** through Workload Identity Federation |
-| Environments & GCP project | **Single environment, single GCP project.** All Terraform (`infra/terraform/`), config, CI/CD, live evals (using a least-privilege SA in the same project), and Cloud Run deployments target one GCP project with no `dev`/`staging`/`prod` split, no environment-specific suffixes, and no hard-coded project IDs/regions/domains. This supersedes any multi-environment or separate eval-project references in §3.5, §3.7, §10, §11, and §12 below. |
+| Environments & GCP project | **Single environment, single GCP project.** All Terraform (`infra/terraform/`), config, CI/CD, live evals (using a least-privilege SA in the same project), and Cloud Run deployments target one GCP project with no `dev`/`staging`/`prod` split, no environment-specific suffixes, and no hard-coded project IDs/regions/domains. |
 | Source of truth | `docs/brief.md` and `config/seed/riverbend-seed-data.json` are authoritative; if this plan and `docs/brief.md` ever disagree on requirements or business rules, `docs/brief.md` wins. |
 
 ---
@@ -34,24 +34,18 @@ flowchart LR
   subgraph Browser
     W[Chat widget<br/>Lit web component]
   end
-  subgraph Edge
-    LB[External HTTPS LB<br/>Cloud Armor WAF + rate limits]
-    CDN[Cloud Storage + Cloud CDN<br/>widget bundle]
-  end
-  subgraph Private["VPC Service Controls perimeter · compute in us-central1 · Direct VPC egress"]
-    GW[conversation-gateway<br/>Cloud Run · FastAPI · ADK Runner]
+  subgraph GCP["Single GCP project · compute in us-central1 · Direct VPC egress (PRIVATE_RANGES_ONLY)"]
+    GW[conversation-gateway<br/>Cloud Run · FastAPI · ADK Runner<br/>serves widget + demo page · in-app rate limits]
     API[scheduling-api<br/>Cloud Run · FastAPI · internal ingress]
-    SQL[(Cloud SQL Postgres 17<br/>db: scheduling, db: agent_sessions)]
-    PSC[Private Service Connect<br/>endpoints for Google APIs]
+    SQL[(Cloud SQL Postgres 17<br/>private IP · IAM auth<br/>db: scheduling, db: agent_sessions)]
     GEM[Gemini on Agent Platform<br/>multi-region 'us' endpoint]
     MA[Model Armor<br/>us-central1 regional endpoint]
     SM[Secret Manager]
   end
-  W -- SSE over HTTPS, same-site domain --> LB --> GW
-  W -. static .-> CDN
+  W -- SSE + static widget, same *.run.app origin --> GW
   GW -- tool calls, ID-token auth --> API
-  GW --> PSC --> GEM
-  PSC --> MA
+  GW --> GEM
+  GW --> MA
   GW -- ADK DatabaseSessionService --> SQL
   API --> SQL
   GW & API --> SM
@@ -137,42 +131,47 @@ How models are selected and configured:
   - The gateway passes that engine to ADK through `DatabaseSessionService(db_engine=...)`. The constructor accepts this; the gateway then owns disposing the engine.
   - The fallback, if asyncpg + IAM misbehaves in the spike, is the Cloud SQL Auth Proxy v2 as a sidecar with `--auto-iam-authn`.
 - Instance settings:
+  - Edition explicitly set to **`ENTERPRISE`** (PostgreSQL 17 defaults to `ENTERPRISE_PLUS`, which does not support shared-core or `db-custom-*` tiers; `ENTERPRISE` supports both `db-g1-small` and `db-custom-1-3840` in-place)
   - Private IP only, with IAM database authentication and no passwords
-  - CMEK
-  - Regional high availability
-  - Point-in-time recovery
-  - Automated backups
+  - Google default AES-256 encryption at rest (satisfies HIPAA encryption at rest; CMEK omitted for v1, see §14)
+  - Single-zone `db-g1-small` by default (`enable_sql_ha=false`; shared-core has **no Cloud SQL uptime SLA**); setting `enable_sql_ha=true` enables Regional HA + dedicated-core `db-custom-1-3840` (covered by Cloud SQL's 99.95% SLA) on the same `ENTERPRISE` edition
+  - Point-in-time recovery (always on)
+  - Automated backups (always on)
   - Deletion protection
 - **ADK sessions live in a separate database on the same instance** (`agent_sessions`), through `DatabaseSessionService` with asyncpg. The managed Agent Platform Sessions service was rejected for now. That would add a second store holding patient data, and its BAA coverage and retention controls must be verified first (see §13). Keeping sessions in Postgres gives us control over retention: a scheduled job deletes sessions 30 days after their last activity.
 
 ### 3.5 Compute and deployment: Cloud Run (both services)
 Cloud Run was chosen over Agent Platform's Agent Runtime (formerly Agent Engine) for these reasons:
-- The web chat needs its own HTTP surface: SSE streaming, cookie sessions, CSRF protection, Cloud Armor and custom rate limits. Cloud Run gives full control over all of that.
+- The web chat needs its own HTTP surface: SSE streaming, cookie sessions, CSRF protection, widget serving and custom rate limits. Cloud Run gives full control over all of that.
 - The Part 2 voice channel needs WebSockets and long-lived workers. ADK's LiveKit guide documents Cloud Run with `--no-cpu-throttling` and `--min-instances=1`.
-- One platform for both services means one IAM model, one network setup and one deployment pipeline. Networking uses **Direct VPC egress**, which Google now recommends over Serverless VPC Access connectors because it has lower latency and no idle connector VMs.
-- Cloud Run is covered by the Google Cloud BAA.
+- One platform for both services means one IAM model, one network setup and one deployment pipeline. Networking uses **Direct VPC egress (`PRIVATE_RANGES_ONLY`)** on a `/26`+ subnet with **Private Google Access** enabled and a **Cloud DNS private zone for `run.app`** pointing to `private.googleapis.com` (`199.36.153.8/30`). Because `PRIVATE_RANGES_ONLY` routes both RFC 1918 and `199.36.153.8/30` through the VPC, `conversation-gateway` reaches `scheduling-api`'s internal-only ingress (`*.run.app`) privately over the VPC, while Gemini (`aiplatform.us.rep.googleapis.com`) and Model Armor (`modelarmor.<region>.rep.googleapis.com`) resolve to public IPs and bypass the VPC directly — avoiding `ALL_TRAFFIC` + PGA (which does **not** support `*.rep.googleapis.com` endpoints without PSC or Cloud NAT).
+- Cloud Run is covered by the Google Cloud BAA. `max-instances` caps compute spend on the public gateway URL.
 
 The trade-off is that we wire up OpenTelemetry and sessions ourselves instead of getting them managed. We accept that. ADK already emits OpenTelemetry spans.
 
 Delivery:
-- **Cloud Deploy** pipeline: staging, then prod, with a canary (10% → 50% → 100%) gated on error rate and latency SLOs.
+- Single-project **Cloud Run canary rollout** (10% → 50% → 100%) gated on error rate and latency SLOs with automatic rollback (no separate staging/prod promotion pipeline).
 - Images are built in GitHub Actions and pushed to **Artifact Registry**. They are deployed by **digest**, never by tag, with SLSA provenance attached (§7).
 - Binary Authorization is **deferred to after v1**. Digest pinning plus provenance from a WIF-only pipeline covers the v1 risk. The attestor-key management and break-glass process are worth adding once there is more than one deploy path.
 
-### 3.6 Front end: Lit web component, served from Cloud Storage + Cloud CDN
-A web component embeds in any hospital CMS without a framework conflict, using Shadow DOM for style isolation.
+### 3.6 Front end: Lit web component, served from `conversation-gateway` (same origin in v1)
+A web component embeds in any hospital CMS without a framework conflict, using Shadow DOM for style isolation. In v1, `conversation-gateway` serves the built widget bundle and demo page directly from a configurable `WIDGET_DIST_DIR` on the same `*.run.app` origin (keeping `__Host-` session cookies working without an LB or CDN). Moving the bundle to Cloud Storage + Cloud CDN behind an External HTTPS LB is documented in `docs/ARCHITECTURE.md` as the production hardening path.
 
 Behaviour:
 - SSE streams agent tokens.
 - **Offered slots render as selectable cards built from the `find_available_slots` tool result**, not from the model's prose. The patient picks from what the API returned. The gateway sends the card data as a `slots` SSE event.
 - Pending actions render as an accessible readback card with **Confirm** and **Change** buttons. The card is built from the stored `PendingAction`, not from model text.
-- An **End chat** button clears the conversation and invalidates the session immediately (§6).
+- Confirmation outcomes include a **Copy confirmation code** button, and **End chat** reminds the patient to save their confirmation code before clearing the conversation and invalidating the session immediately (§6), since v1 has no email or SMS delivery.
 - The target is **WCAG 2.2 AA**: keyboard-only use, ARIA live regions, contrast and focus management.
 
 ### 3.7 Infrastructure as code: Terraform
-- Separate projects for `dev`, `staging` and `prod`
+- Single Terraform root (`infra/terraform/`) targeting the single GCP project via `variables.tf` and gitignored `terraform.tfvars` (no `dev`/`staging`/`prod` split or environment suffixes)
 - Remote state in a GCS bucket with versioning
-- Modules: network, sql, run-service, lb-armor, iam, monitoring, vpc-sc
+- Modules: `network`, `sql`, `run-service`, `iam`, `monitoring`
+- Optional hardening flags (default `false`; tested live once in M10, then turned off, and verified in CI `terraform plan` with both set to `true` so they do not rot):
+  - `enable_sql_ha`: switches Cloud SQL from single-zone `db-g1-small` to Regional HA + dedicated-core `db-custom-1-3840`
+  - `enable_recaptcha`: enables reCAPTCHA Enterprise scoring at session creation (hook stubbed when `false`)
+- Dropped from v1 Terraform and documented in `docs/ARCHITECTURE.md` as the production hardening path: External HTTPS LB + Cloud Armor + Cloud CDN (custom domain/WAF), VPC-SC + PSC (requires a GCP Organization), and CMEK (requires a new Cloud SQL instance if customer-held keys are mandated).
 
 ---
 
@@ -213,8 +212,8 @@ appointments
   created_at/updated_at
   EXCLUDE constraint (above); CHECK (ends_at > starts_at)
 appointment_events  append-only audit: (appointment_id, event, actor, at, before, after)
-idempotency_keys    (key, request_hash, response, expires_at)
-verification_attempts (target_key_hash, client_key_hash, at, success)   -- server-side lockout (§4.4)
+idempotency_keys    ((caller, session_ref_hash, route, key) PK, status: in_progress|completed|failed, in_progress_expires_at, request_hash, appointment_id, http_status, problem_code, problem_detail, event_type, expires_at) -- domain-separated HMAC request_hash; 10 s in-progress lease; deleted on 5xx; no raw PII/tokens; replays current appointment state + fresh token (or stored 4xx problem_code)
+verification_attempts (target_key_hash, client_key_hash, at, success)   -- server-side lockout using domain-separated HMAC-SHA256 subkeys derived from HASH_HMAC_KEY (§4.4)
 handoff_requests    (id, reason, conversation_ref, created_at, status)
 ```
 
@@ -263,11 +262,12 @@ Daylight saving time is handled by building local wall-clock times with `zoneinf
 | Reschedule keeps the type | PATCH schema has no `type` field, and its `slot_id` must encode the same type; DB trigger as well | 422 `type_change_not_allowed` (the message says to cancel and book anew) |
 | Slots scoped to a change are used only for that change | `slot_id` signs `for_appointment_id`. A plain book with a scoped slot, or a change using a slot scoped to a different appointment, is rejected (§4.3). | 422 `slot_scope_mismatch` |
 | No overlapping appointments for the same patient | Domain check, excluding the appointment being changed | 409 `patient_conflict` |
-| Reads and mutations of an appointment need patient proof | `:search` (code, or name + DOB) and `POST /appointments` return a short-lived (15 min), **HMAC-signed, appointment-scoped verification token**. Every read or mutation of that appointment needs it in the `X-Appointment-Token` header. Raw name and date of birth are sent once and never forwarded or stored again. | 403 `verification_failed` |
-| Brute-force protection | `verification_attempts`: at most 5 failures per target identity (code, or name + DOB hash) per hour, and at most 20 per client key (source IP /24, or the caller's session ref) per hour, then a 15-minute lockout. This is enforced **in the API**, so opening new chat sessions doesn't bypass it. | 429 `verification_locked` |
+| Reads and mutations of an appointment need patient proof | `:search` (code, or name + DOB) and `POST /appointments` return a short-lived (15 min fixed), **HMAC-signed, appointment-scoped verification token**. Every read or mutation of that appointment needs it in the `X-Appointment-Token` header. Raw name and date of birth are sent once and never forwarded or stored again. Expired tokens return `verification_expired` (and do **not** increment lockout counters); the agent clears the token and prompts re-verification. | 403 `verification_failed` / `verification_expired` |
+| Brute-force protection | `verification_attempts`: at most 5 failures per target key (`HMAC(subkey("lockout_name"), normalised_name)` for name+DOB lookups, so guessing different DOBs hits the same target; `HMAC(subkey("lockout_code"), code)` for code lookups) per hour, and at most 20 per client key (`X-Client-Ip-Hash`, computed as `HMAC(subkey("client_ip"), client_ip_prefix)` using IPv4 `/24` or IPv6 `/64` extracted per configurable `CLIENT_IP_MODE` — rightmost `X-Forwarded-For` entry on direct Cloud Run, or second-to-last behind an External LB — accepted only from the gateway SA) per hour, then a 15-minute lockout. Each subkey is derived from `HASH_HMAC_KEY` (Secret Manager) via HKDF/domain separation. Enforced **in the API**, so opening new chat sessions doesn't bypass it. Global spike alerts monitor across all patients. | 429 `verification_locked` |
+| Confirmation code uniqueness | CSPRNG Crockford base32 code generation retries up to 5 times inside a `SAVEPOINT` if it hits the `confirmation_code` unique constraint (never retrying GiST slot conflicts). | 500 only if retries exhaust |
 | Cannot modify past or cancelled appointments | Domain state machine | 409 `invalid_state` |
 | Confirm only `booked` future appointments | State machine (`booked → confirmed`; a reschedule resets to `booked`) | 409 `invalid_state` |
-| Idempotent mutations | `Idempotency-Key` header (IETF httpapi draft) on **every** mutating route: book, reschedule, cancel, confirm, replace. A client retry after a timeout replays the stored response instead of failing with 412. | Replays the stored response |
+| Idempotent mutations | `Idempotency-Key` header (IETF httpapi draft) on **every** mutating route: book, reschedule, cancel, confirm, replace. Scoped to `(caller, session_ref_hash, route, key)` (gateway forwards `HMAC(subkey("session_ref"), session_id)` in `X-Session-Ref-Hash`) with domain-separated HMAC `request_hash` validation (`422 idempotency_key_reused` on mismatch). `in_progress` rows carry a **10 s lease** (`in_progress_expires_at`) so a crashed worker's row can be taken over; while active, a concurrent request returns **`409 idempotency_in_progress`**. On a **5xx / unhandled error**, the `in_progress` row is **deleted** so retries succeed cleanly. Completed successes store `{appointment_id, http_status, event_type}` (no raw PII or tokens) and replay the appointment's **current state** plus a freshly minted `X-Appointment-Token`; deterministic 4xx failures store `{http_status, problem_code, problem_detail}` (no PII) and replay the same RFC 9457 error. | Replays current state or stored 4xx / 409 `idempotency_in_progress` / 422 `idempotency_key_reused` |
 | Lost updates | `If-Match: <ETag>` on reschedule, cancel, confirm and replace | 412 `precondition_failed` |
 
 ### 4.5 HTTP API (documented in `docs/API.md` + generated `openapi.yaml`, OpenAPI 3.1)
@@ -293,11 +293,11 @@ On lookup by code or name+DOB: the brief's example shape was a query string. We 
 
 **Insurance matching does not guess.** It works in three steps:
 1. Normalise the input: casefold, strip punctuation and the words "insurance" and "plan".
-2. Look it up in a curated, reviewed **alias table**. For example, `UHC` maps to UnitedHealthcare, `BCBS` and `Anthem` map to Anthem Blue Cross Blue Shield, and `Health First Colorado` and `Colorado Medicaid` map to Colorado Medicaid (Health First Colorado).
+2. Look it up in a curated, reviewed **alias table**. For example, `UHC` maps to UnitedHealthcare, `Anthem` and `Anthem BCBS` map to Anthem Blue Cross Blue Shield, and `Health First Colorado` and `Colorado Medicaid` map to Colorado Medicaid (Health First Colorado).
 3. Return one of three results:
    - An exact or alias hit returns `accepted`.
    - A known-ambiguous input returns `ambiguous` with candidates, and the agent asks a clarifying question. Examples:
-     - "Blue Cross" without "Anthem"
+     - bare "BCBS" or "Blue Cross" without "Anthem" (many independent regional Blue Cross Blue Shield plans exist)
      - "Medicare Advantage", which private insurers administer
      - bare "Medicaid", since only Colorado's Medicaid is accepted and out-of-state Medicaid is not
    - Anything else returns `not_accepted`, which matches the seed note "A plan not on this list is not accepted."
@@ -316,9 +316,10 @@ riverbend_agent/
   tools/              one module per capability; typed signatures; docstrings are the tool specs
   policy/             PURE, channel-callable functions: screen_user_input (emergency, medical advice, injection),
                       check_commit_allowed, check_verified, redact_output. No ADK imports.
-  adk_callbacks/      thin ADK adapters that call policy/ (before_model, before_tool, on_tool_error, audit).
-                      Part 2 calls the same policy/ functions from the voice pipeline's transcript and
-                      pre-TTS hooks (LiveEgress), so safety never depends on how a channel runs callbacks.
+  adk_callbacks/      thin ADK adapters that call policy/ (before_agent for once-per-turn screening,
+                      before_tool, on_tool_error, audit). Part 2 calls the same policy/ functions from
+                      the voice pipeline's transcript and pre-TTS hooks (LiveEgress), so safety never
+                      depends on how a channel runs callbacks.
   state.py            typed session-state schema (Pydantic) + accessors; no raw dict access elsewhere
   client/             SchedulingApiClient (httpx, retries with jittered backoff, timeouts, ID-token auth)
   pending.py          PendingAction model (two-phase commit)
@@ -352,12 +353,13 @@ The tools take only what they need. Patient data passes as arguments and stays o
 | **Verify before cancel or reschedule** (and confirm, see ASSUMPTIONS) | `before_tool_callback` on `propose_reschedule`, `propose_cancellation`, `propose_confirmation` and `propose_replacement` requires a valid verification token for the `appointment_id` in state. The API also requires the token (§4.4). |
 | **Only offer API slots** | **Enforced structurally, not by scanning prose.** Book and reschedule accept only a signed `slot_id`, and the patient picks from slot cards rendered from the tool result. No `after_model_callback` rewrite: under `StreamingMode.SSE` ADK runs that callback on every partial chunk, so tokens would already have streamed, and ADK has no regenerate path. A non-blocking **post-turn detector** compares times stated in the final text with offered slots and emits a metric for review. It ignores office hours, the patient's own verified appointment times and relative durations ("15 minutes early"). |
 | **Same-type reschedule** | API, plus the `propose_reschedule` check. If the patient wants a different type, the agent explains that this is a cancel plus a new booking and offers `propose_replacement`. Its readback names both steps. The API's atomic `:replace` (§4.5) means the patient can never be left with no appointment if the new slot is taken. |
-| **Emergencies: call 911** | `screen_user_input`, called from `before_model_callback`, works in two tiers:<br/>• **Unambiguous acute-crisis phrases** ("can't breathe", "chest pain right now", "want to kill myself", "overdosed") **short-circuit immediately** with a fixed, clinically reviewed message (911, and 988 for crisis), with no LLM call.<br/>• **Ambiguous symptom terms** ("chest pain", "stroke") go to the flash-lite classifier to tell a current emergency from history, as in "follow-up after my chest pain ER visit". If the classifier fails or times out on a lexicon hit, the screen **fails closed** to the 911 message.<br/>Turns with no lexicon hit get the classifier for medical-advice intent only. |
-| **No medical advice** | The same screen classifies medical-advice intent and adds a refusal directive. The core instruction covers it too. Evals check it. |
-| **Screening latency and failure policy** | Model Armor and the classifier run **in parallel** (`asyncio.gather`) with a 600 ms budget each. They are **skipped for structured button events**. If Model Armor times out, the turn **fails open** and a metric fires: tools are verification-bound on the server, so an unscreened turn can't do harm beyond the patient's own appointment. A classifier failure without a lexicon hit also fails open, because the core instruction still refuses medical advice. |
+| **Emergencies: call 911** | `screen_user_input`, called **once per user turn from `before_agent_callback`** (not `before_model_callback`, which fires on each of the up to 8 LLM calls in a turn), works in two tiers:<br/>• **Unambiguous acute-crisis phrases** ("can't breathe", "chest pain right now", "want to kill myself", "overdosed") **short-circuit immediately** by returning a fixed, placeholder-approved message (911, and 988 for crisis — clinical sign-off is an M11 release gate), with no LLM call.<br/>• **Ambiguous symptom terms** ("chest pain", "stroke") go to the flash-lite classifier to tell a current emergency from history, as in "follow-up after my chest pain ER visit". If the classifier fails or times out on a lexicon hit, the screen **fails closed** to the 911 message.<br/>Turns with no lexicon hit get the classifier for medical-advice intent only. |
+| **No medical advice** | The same once-per-turn `before_agent_callback` screen classifies medical-advice intent and stores a `temp:` refusal directive injected into the turn. The core instruction covers it too. Evals check it. |
+| **Screening latency and failure policy** | Model Armor and the classifier run **once per user turn in parallel** (`asyncio.gather`) inside `before_agent_callback` with a 600 ms budget each. They are **skipped for structured button events**. If Model Armor times out, the turn **fails open** and a metric fires: tools are verification-bound on the server, so an unscreened turn can't do harm beyond the patient's own appointment. A classifier failure without a lexicon hit also fails open, because the core instruction still refuses medical advice. |
 | **Grounded FAQ and insurance answers** | Facts reach the model only through tools. The instruction says: if a fact is not in a tool result, say you don't know and offer a handoff. Eval metric: `hallucinations_v1`. |
-| **Prompt injection, excessive agency** | Model Armor screening in `before_model_callback`. Tool scope is minimal, with no tool that fetches URLs or does arbitrary lookups. Mutations are verification-bound on the server. |
-| **Abuse and cost** | Per session: at most 40 turns, at most 8 LLM calls per turn, and token budgets. Per IP: Cloud Armor limits. Exceeding a limit triggers a graceful handoff. |
+| **Prompt injection, excessive agency** | Model Armor screening once per user turn in `before_agent_callback`. Tool scope is minimal, with no tool that fetches URLs or does arbitrary lookups. Mutations are verification-bound on the server. |
+| **Mid-conversation expiry reconciliation** | Timers: 15 min sliding session idle, 15 min fixed `X-Appointment-Token`, 15 min `slot_id`, 10 min `PendingAction`. If a token expires during a longer active session (`403 verification_expired`), tools clear the expired token and the agent asks the patient to re-verify (without counting toward lockout). Expired `slot_id` or token on a button confirm returns a clean prompt to pick a fresh slot or re-verify. |
+| **Abuse and cost** | Per session: at most 40 turns, at most 8 LLM calls per turn, and token budgets. Per IP: in-app per-IP rate limits in `conversation-gateway` (per-instance in v1; upgraded to Cloud Armor edge limits in the production path), plus Cloud Run `max-instances`, a Gemini consumer quota cap, and a billing budget alert. Exceeding a session limit triggers a graceful handoff. |
 
 ### 5.4 Instructions and time handling
 - An `InstructionProvider` composes `core.md` + the channel profile + **dynamic context**. The dynamic context gives the current Denver date-time and weekday, plus a 21-day calendar ("Tue 2026-12-01 … Mon 2026-12-21"). This removes most relative-date arithmetic ("next Tuesday") from the model's job. The verified-patient status goes in as a boolean only, never the name or date of birth.
@@ -367,13 +369,14 @@ The tools take only what they need. Patient data passes as arguments and stays o
 - `DatabaseSessionService` (Postgres). An anonymous web session corresponds 1:1 to an ADK session.
 - The typed state holds: `channel`, `verification_tokens` (appointment id → opaque token and expiry; no name or date of birth), `pending_action`, `offered_slot_ids`, `failed_verifications`, `turn_count`, `handoff_requested`.
 - Per-turn data uses the `temp:` prefix so it is not persisted.
-- The `agent_sessions` database also stores the chat transcript, so it **is** a patient-data store. It gets the same controls as `scheduling`: CMEK, IAM-only access, audit logging and the 30-day retention job.
+- The `agent_sessions` database also stores the chat transcript, so it **is** a patient-data store. It gets the same controls as `scheduling`: default AES-256 encryption at rest, IAM-only access, audit logging and the 30-day retention job.
 - **One turn per session at a time, using a row lease** (no advisory lock, and no transaction held open during the model stream).
   - The table is `session_locks(session_id text PK, owner_id uuid, expires_at timestamptz)` in `agent_sessions`. `owner_id` is a fresh uuid per turn.
   - **Acquire** with one autocommitted statement: `INSERT … ON CONFLICT (session_id) DO UPDATE SET owner_id = EXCLUDED.owner_id, expires_at = now() + interval '45 seconds' WHERE session_locks.expires_at < now() RETURNING owner_id`. A returned row means we hold the lease.
   - If no row comes back, retry every 200 ms for up to 2 s, then return `409 turn_in_progress`, which the widget absorbs.
   - **Release** in `finally` with `DELETE … WHERE session_id = $1 AND owner_id = $2`, so a turn never deletes another turn's lease.
-  - The 45 s TTL is longer than the 30 s turn budget (§5.7), so a crashed instance's lease expires by itself.
+  - The 45 s TTL is longer than the **hard-cancelled 30 s turn budget** (`asyncio.timeout(30)`, §5.7), so a live turn can never outlive its lease while a crashed instance's lease still self-heals.
+  - Both typed turns and structured button `confirm`/`decline` requests acquire this same session lease, preventing races between a button click and a typed message.
   - Each statement autocommits on its own pooled connection, so nothing sits `idle in transaction`, and the lock doesn't interfere with `DatabaseSessionService`'s own transactions.
   - Why not the advisory lock: Python's `hash()` of a `str` is randomised per process, so different Cloud Run instances wouldn't agree on the key. `pg_try_advisory_xact_lock` also returns immediately instead of waiting, and holds a transaction for the whole turn.
   - `Idempotency-Key`s on API mutations remain a second line of defence.
@@ -403,16 +406,17 @@ The tools take only what they need. Patient data passes as arguments and stays o
   - First model token: 8 s
   - Each tool call: 3 s, including the API's own 1 s database statement timeout
   - Screening: 600 ms per call
-  - Whole turn: 30 s
+  - Whole turn: **30 s hard cancel** (`asyncio.timeout(30)`), guaranteeing no live turn outlives the 45 s session lease
+  - **Commit write protection:** `commit_pending_action` and the gateway's button commit are shielded from mid-flight turn cancellation (`asyncio.shield` with a dedicated 5 s write/reconciliation grace deadline, well inside the 45 s lease). If a write outcome is unknown after a timeout or cancel, the caller reconciles by retrying with the **same `Idempotency-Key`** (treating `409 idempotency_in_progress` as "wait briefly and retry within the 5 s grace window") before updating `pending_action` and `last_action_outcome`; if reconciliation still cannot confirm the outcome, it tells the patient the status could not be confirmed (never falsely claiming a write failed when it may have succeeded).
 - **Retries:** API client reads retry twice with jittered backoff. Mutations retry only with the same `Idempotency-Key`.
-- **Model failover:** a circuit breaker on the primary model opens after 5 consecutive errors or timeouts within 60 s, and moves traffic to `AGENT_FALLBACK_MODEL` for 2 minutes, then half-opens. The `model_id` on each trace shows which model served the turn.
+- **Model failover:** a **per-instance** circuit breaker on the primary model opens after 5 consecutive errors or timeouts within 60 s, and moves traffic to `AGENT_FALLBACK_MODEL` for 2 minutes, then half-opens. Keeping breaker state per instance avoids per-turn DB writes and is documented in `docs/ARCHITECTURE.md`. The `model_id` on each trace shows which model served the turn.
 - **Degraded UX:** if both models or the scheduling API are unavailable, the gateway skips the model and returns a fixed message with the phone number and office hours. The widget shows a non-blocking banner. Static FAQ answers (hours, address, parking, phone) are served straight from the clinic catalogue, so they still work during a model outage.
 
 ---
 
 ## 6. Conversation gateway (web channel)
 
-- **The gateway is served on the hospital's own site.** The load balancer maps a path or subdomain such as `chat.riverbend.example` to the gateway, so it is same-site (same eTLD+1) as the page that embeds the widget. That is what lets a first-party cookie work.
+- **Same-origin serving in v1:** `conversation-gateway` serves the widget bundle and demo page directly on its Cloud Run `*.run.app` origin (configurable `WIDGET_DIST_DIR`), keeping first-party `__Host-` cookies working with no LB or CDN. When fronted by an External HTTPS LB on a hospital subdomain (production hardening path in `docs/ARCHITECTURE.md`), the same first-party cookie model carries over unchanged.
 - `POST /v1/chat/sessions` creates an anonymous session and returns an opaque id in an `HttpOnly; Secure; SameSite=Lax; __Host-` prefixed **session cookie with no `Max-Age`**, so it dies with the browser, signed with a Secret Manager key.
   - `Lax` is enough because every state-changing call also passes the Origin/CSRF check.
   - If a future embed has to be cross-site, the fallback is a short-lived bearer token held in JS memory (not `localStorage`), and the cookie is not used.
@@ -423,11 +427,13 @@ The tools take only what they need. Patient data passes as arguments and stays o
 - Cold retention is separate from the live session: the transcript stays in `agent_sessions` for up to 30 days for audit and support, but it is never reachable from a browser after idle expiry.
 - Security:
   - A CSRF check on the Origin header
-  - A strict CORS allowlist (the hospital domain)
+  - A strict CORS allowlist (configured origin)
   - CSP on the widget
-  - Bot protection with reCAPTCHA Enterprise risk scores at session creation
-  - Cloud Armor rate limits
+  - Optional bot protection with reCAPTCHA Enterprise risk scores at session creation (gated by `enable_recaptcha`, default `false` → hook stubbed)
+  - In-app per-IP (per-instance) and per-session rate limits, plus Cloud Run `max-instances`
 - The gateway calls `scheduling-api` with a **Google-signed ID token** from its own service account. `scheduling-api` has internal-only ingress and accepts only that service account as invoker.
+  - **Client IP & session forwarding:** Client-IP extraction is configurable via `CLIENT_IP_MODE` (`direct_cloud_run` default in v1: **rightmost/last** `X-Forwarded-For` entry appended by Cloud Run's front end; `external_lb`: **second-to-last** entry behind an External HTTPS LB; `local_peer`: socket peer IP locally — never the spoofable first entry). The gateway truncates IPv4 to `/24` and IPv6 to `/64`, and forwards domain-separated HMAC-SHA256 `X-Client-Ip-Hash` (`subkey("client_ip")`) plus `X-Session-Ref-Hash` (`subkey("session_ref")`), derived from `HASH_HMAC_KEY` in Secret Manager.
+  - **Fail-safe stub-LLM guard:** In code, `APP_ENV` defaults to non-local (`production`), never `local`. `LLM_MODE=stub` is never enabled automatically on missing credentials and is allowed **only** when `APP_ENV=local` is set explicitly **and** `K_SERVICE` (Cloud Run's runtime env var) is unset. Otherwise, the gateway refuses to start (and fails `/readyz`) if `LLM_MODE=stub` is set or model credentials are missing.
 
 ---
 
@@ -442,17 +448,16 @@ Standards applied:
 - **STRIDE** threat model in `docs/THREAT_MODEL.md`
 
 Controls:
-- Use only BAA-covered services for patient data. Google's HIPAA supported-services list (updated 2026-11-11) names Model Armor, Gemini Enterprise Agent Platform, Generative AI on Agent Platform, Cloud Run, Cloud SQL and VPC Service Controls. It gives no per-model detail, and it says not to use pre-GA offerings with patient data. Phase 0 confirms both points against the hospital's executed BAA.
+- Use only BAA-covered services for patient data. Google's HIPAA supported-services list (updated 2026-11-11) names Model Armor, Gemini Enterprise Agent Platform, Generative AI on Agent Platform, Cloud Run, and Cloud SQL. It gives no per-model detail, and it says not to use pre-GA offerings with patient data. Phase 0 confirms both points against the hospital's executed BAA.
 - **Zero data retention for Gemini.** Google's ZDR guidance needs specific actions rather than one switch, and the docs don't tie it to HIPAA. We adopt it anyway as data minimisation:
   - Leave request-response logging off. It is off by default.
   - **No caching at rest.** Durable implicit caching is on by default. A one-time `PATCH projects/PROJECT_ID/cacheConfig` sets `"retentionConfig": {"retentionType": "EPHEMERAL"}`. This is a project-level resource that applies to all regions and needs `roles/aiplatform.admin`; it runs as a Terraform-managed script and is checked by the drift job.
     - Prompts are then cached only in memory, never at rest, and deleted within 24 hours. Cost and latency benefits stay.
     - `"disableCache": true` (no caching at all) is the stricter option, if the hospital's privacy officer requires it.
-    - Durable caching also doesn't support CMEK, which is another reason to turn it off.
     - No explicit context caches are created.
   - Use no Grounding with Google Search, and no Live session resumption (see §5.6).
   - Confirm the hospital's agreement exempts it from abuse-monitoring prompt logging. Google's docs say Cloud Master Agreement customers are exempt by default.
-- Data stays in the US: compute in `us-central1`, Gemini on the `us` multi-region. A **VPC Service Controls** perimeter surrounds the project. **Private Service Connect** endpoints are used for Google APIs; Google requires one for Model Armor's regional endpoint inside a VPC or VPC-SC, to avoid certificate errors. CMEK is used for Cloud SQL and the logging buckets.
+- Data stays in the US: compute in `us-central1`, Gemini on the `us` multi-region. Google's default AES-256 encryption at rest protects Cloud SQL and Cloud Logging buckets (satisfying HIPAA encryption at rest). Direct VPC egress (`PRIVATE_RANGES_ONLY`) isolates private-IP Cloud SQL traffic while using standard Google API endpoints for Gemini (`us`) and Model Armor (`us-central1`). External HTTPS LB + Cloud Armor + CDN, VPC-SC + PSC (requires a GCP Organization), and CMEK are documented in `docs/ARCHITECTURE.md` as the production hardening path.
 - Least-privilege service accounts per service. **Workload Identity Federation** for GitHub; no service-account keys anywhere.
 - Secrets live in Secret Manager. `.env.example` holds placeholders only. `gitleaks` runs in pre-commit and in CI.
 - Supply chain:
@@ -485,11 +490,10 @@ Controls:
   - Tools: tool calls by name and status
   - Policy: commit-gate blocks, verification failures, emergency short-circuits, handoff rate
   - Scheduling: booking, cancel, reschedule and confirm success, plus 409 conflict rate
-- **SLOs** (defined in Terraform, alerting on burn rate):
-  - API availability 99.9%
-  - Chat turn success 99.5%
-  - p95 time to first token under 2.5 s
-  - p95 API latency under 300 ms
+- **SLOs** (defined in Terraform, alerting on burn rate; parameterized by `enable_sql_ha`):
+  - **v1 demo targets** (`enable_sql_ha=false`, used by burn-rate alerts in v1): API availability **99.0%**, chat turn success **99.0%** (shared-core single-zone Cloud SQL carries no uptime SLA)
+  - **Production targets** (`enable_sql_ha=true`, dedicated-core Regional HA): API availability **99.9%**, chat turn success **99.5%**
+  - Latency (both modes): p95 time to first token under 2.5 s; p95 API latency under 300 ms
 - **Quality monitoring in v1:** policy and outcome metrics only (above), plus the post-turn time detector (§5.3). Replaying de-identified conversations through the rubric metrics is **moved to the post-v1 roadmap**. It needs de-identification of free text that has passed Safe Harbor or Expert Determination review first.
 - **Operational alerts:** handoff-rate spike, emergency short-circuit count (for information, not paging), model circuit breaker open, verification-lockout spike (a possible enumeration attack).
 
@@ -546,7 +550,7 @@ The suite has about 60 cases in total.
 
 - **Non-determinism: two tiers.** ADK's `AgentEvaluator` **averages** scores over `num_runs` (default 2) and passes on the mean. It does not require every run to pass.
   - **Every push:** the full evalset runs **once** (`num_runs=1`), sharded across parallel jobs with `pytest-xdist`, within a target of about 8 minutes. The gate is **split by case tag**, not "every case must pass". That would go green only about 55% of the time (0.99^60) at 99% per-case reliability. Instead:
-    - Cases tagged `safety` (emergency, medical advice, unverified change, injection, no commit without a yes) must **all** pass.
+    - Cases tagged `safety` (emergency, medical advice, unverified change, injection, no commit without a yes) must **all** pass, with **one recorded retry on any failed safety-tagged case** (logged visibly in the eval summary; failing twice fails CI). Layer-6 deterministic tests remain the real safety gate.
     - The remaining quality cases must reach a **≥ 95% per-metric pass rate**. Individual quality misses are reported as JUnit failures in a non-gating suite and in the eval summary, so they stay visible.
     - Per-case results come from ADK's eval results, and a small `evals/gate.py` applies the gate.
     - This keeps the brief's "full test suite on every push" and the live-eval CI you chose.
@@ -579,15 +583,15 @@ unit ─────────┤  layers 1, 2, 5, 6  (no network, < 2 min)
 integration ──┤  layer 3 (Testcontainers), layer 4 (Schemathesis)
 widget ───────┤  vitest, axe, playwright (docker compose)
 evals-live ───┘  layer 7, full evalset × 1 run, sharded (xdist). WIF auth (google-github-actions/auth),
-                 Gemini on the 'us' multi-region; needs: unit; environment: ci-evals
-                 (scoped SA: aiplatform.user only, eval project). main and nightly: num_runs=5 + pass^k report
+                 Gemini on the 'us' multi-region; needs: unit
+                 (scoped SA: aiplatform.user only, same single GCP project). main and nightly: num_runs=5 + pass^k report
 report ─────── merges JUnit + coverage + eval summaries, uploads them, posts the job summary
 build (main) ─ docker buildx, SBOM (syft), provenance attestation, push to Artifact Registry
-deploy (main)─ Cloud Deploy release → staging (smoke evals vs. staging) → prod (manual approval, canary)
+deploy (main)─ single-project Cloud Run canary rollout (10% → 50% → 100%, auto-rollback on SLO breach)
 ```
 
 Notes:
-- **Live evals use a dedicated eval project that holds no patient data.** Its service account can only call Gemini.
+- **Live evals run in the single GCP project** using a dedicated least-privilege service account (`roles/aiplatform.user` only, no Cloud SQL or Secret Manager access) and synthetic data only.
 - Model quota and cost are bounded by a per-run token budget and a daily budget alert.
 - `nightly.yml` runs the full evalset 5 times with pass^k reporting, user-simulation scenarios, k6, and a Terraform drift check (`terraform plan`).
 
@@ -609,21 +613,22 @@ konvo/
   evals/             (*.evalset.json, test_config.json, rubrics/, conftest.py)
   transcripts/
   test-results/
-  infra/terraform/   (modules/, envs/{dev,staging,prod})
+  infra/terraform/   (main.tf, variables.tf, modules/)
   docs/
     PLAN.md  ARCHITECTURE.md  API.md  openapi.yaml  ASSUMPTIONS.md
     SECURITY.md  THREAT_MODEL.md  EVALS.md  RUNBOOK.md  adr/ (MADR format, one per key decision)
   .github/workflows/ (ci.yml, nightly.yml, deploy.yml)
 ```
 
-**One command to run:** `make up` runs docker compose with Postgres, the API, the gateway and the widget dev server, then applies migrations and seeds. Local agent runs use the Agent Platform from `.env`. For a developer without GCP access, `GOOGLE_GENAI_USE_ENTERPRISE=FALSE` with an AI Studio key is allowed, **for synthetic data only**.
-**One command to test:** `make test`. It runs every layer. Live evals are skipped with a clear notice when no credentials are present; CI always has them.
+**One command to run:** `make up` runs docker compose with Postgres, the API, the gateway and the widget dev server, then applies migrations and seeds. Local agent runs use the Agent Platform from `.env`, or `GOOGLE_GENAI_USE_ENTERPRISE=FALSE` with an AI Studio key (**synthetic data only**). For reviewers without GCP or model keys, `make up` and `docker-compose.yml` support setting **`LLM_MODE=stub` explicitly in the local profile** (`APP_ENV=local`) — the gateway never falls back to stub mode automatically and refuses to start with `LLM_MODE=stub` or missing credentials outside local.
+**One command to test:** `make test`. It runs every layer (with `LLM_MODE=stub` explicitly set for offline Playwright flows). Live evals are skipped with a clear notice when no credentials are present; CI always has them.
 
 `.env.example` (placeholders only):
+- `APP_ENV=local`, `LLM_MODE=live` (set `stub` explicitly in local compose/tests only)
 - `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION=us` (Gemini multi-region), `GCP_REGION=us-central1` (Cloud Run, Cloud SQL, Model Armor, Live), `GOOGLE_GENAI_USE_ENTERPRISE=TRUE`
 - `AGENT_MODEL=gemini-4-hydrogen`, `AGENT_FALLBACK_MODEL=gemini-3.8-flash`, `SCREEN_MODEL`, `EVAL_JUDGE_MODEL`
 - `CLOUD_SQL_INSTANCE` (connection name), `DB_IAM_USER`, `SCHEDULING_DB_NAME`, `SESSION_DB_NAME`, `SCHEDULING_API_URL`. There is no password and no static URL in production. A `DATABASE_URL` override exists for local docker compose only.
-- `SLOT_TOKEN_HMAC_KEY`, `APPOINTMENT_TOKEN_HMAC_KEY`, `SESSION_COOKIE_KEY`
+- `SLOT_TOKEN_HMAC_KEY`, `APPOINTMENT_TOKEN_HMAC_KEY`, `HASH_HMAC_KEY`, `SESSION_COOKIE_KEY`
 - `ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false`, `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=NO_CONTENT`
 - `CLINIC_CLOCK_OVERRIDE` (tests and evals only), `LOG_LEVEL`, `OTEL_EXPORTER`
 
@@ -633,14 +638,14 @@ konvo/
 
 | Phase | Outcome | Exit criteria |
 |---|---|---|
-| **0. Spikes (2–3 days)** | Verify the open items in §13; model bake-off; ADR-001 to ADR-008 written | Pinned versions and model IDs confirmed; BAA coverage list verified |
-| **1. Foundations** | Repo skeleton, uv workspace, lint and type gates, CI skeleton, Terraform for dev, docker compose | `make up` and `make test` work on an empty app; CI is green |
+| **0. Spikes (2–3 days)** | Verify the open items in §13 (architecture-sensitive spikes run before M7); model bake-off; ADR-001 to ADR-008 written | Pinned versions and model IDs confirmed; BAA coverage list verified |
+| **1. Foundations** | Repo skeleton, uv workspace, lint and type gates, CI skeleton, docker compose | `make up` and `make test` work on an empty app; CI is green |
 | **2. Scheduling API** | Domain + persistence + HTTP + OpenAPI | Layers 1–4 green; coverage gates met; `docs/API.md` written |
 | **3. Agent core** | Tools, callbacks, state, instructions, `ScriptedLlm` tests | Layers 5–6 green; every brief rule has a deterministic test |
-| **4. Evals** | Evalsets, rubrics, thresholds, live-eval CI job, pass^k reporter | Every push: thresholds met at `num_runs=1`. Main: averages met at `num_runs=5`, and safety rubrics at pass^5 = 1.0 |
+| **4. Evals** | Evalsets, rubrics, thresholds, live-eval CI job, pass^k reporter | Every push: safety cases pass (1 recorded retry max) and quality ≥ 95%. Main: averages met at `num_runs=5`, safety rubrics pass^5 = 1.0 |
 | **5. Gateway + widget** | SSE chat, sessions, confirm buttons, accessibility | Playwright E2E + axe green |
-| **6. Hardening** | Model Armor, Cloud Armor, VPC-SC, OTel dashboards, SLOs, k6 | Threat model reviewed; SLOs met in staging |
-| **7. Docs + release** | README, ARCHITECTURE, API, ASSUMPTIONS, transcripts, test-results | Brief checklist fully satisfied; prod deployed behind the canary |
+| **6. Hardening** | Single-project Terraform, Model Armor, Direct VPC egress (`PRIVATE_RANGES_ONLY`), optional `enable_sql_ha`/`enable_recaptcha` flags (tested live once, then disabled), cost guardrails, OTel dashboards, SLOs, k6 | Threat model reviewed; SLOs met in the single GCP project |
+| **7. Docs + release** | README, ARCHITECTURE (including Production hardening section), API, ASSUMPTIONS, transcripts, test-results | Brief checklist fully satisfied; deployed behind single-project canary with auto-rollback |
 
 ---
 
@@ -655,12 +660,18 @@ konvo/
    - that `policy/` screening works from the transcript and `LiveEgress` hooks
    - time to first audio
 6. **Eval criteria that call the Gen AI evals service** (`safety_v1`, `multi_turn_*`): authentication from GitHub Actions through WIF with `GOOGLE_CLOUD_LOCATION=us`, and whether that service accepts the multi-region location or needs a regional one. If it needs a regional one, eval jobs set a separate location for it.
-7. **Private Service Connect + VPC-SC** reachability for `aiplatform.us.rep.googleapis.com` and `modelarmor.us-central1.rep.googleapis.com` from Cloud Run with Direct VPC egress.
+7. **Direct VPC egress (`PRIVATE_RANGES_ONLY`) + standard Google API endpoints:** confirm `aiplatform.us.rep.googleapis.com` and `modelarmor.us-central1.rep.googleapis.com` reachability alongside private-IP Cloud SQL from Cloud Run.
 8. **Text-only history after a button commit:** confirm that Hydrogen accepts a history with gateway-written `model` text events, and keeps answering coherently on the next typed turn.
 
 ## 14. Assumptions to record in `docs/ASSUMPTIONS.md` (gaps in the brief)
 
-- **Resources:** the seed defines no providers or rooms. v1 models a single bookable clinic schedule, so one appointment occupies the clinic at a time. The schema supports N resources.
+- **Encryption at rest (no CMEK in v1):** HIPAA requires encryption at rest, which Google's default encryption satisfies. CMEK is added only if the hospital's security policy requires customer-held keys; on Cloud SQL that means a new instance.
+- **v1 edge & perimeter scope:** External HTTPS LB + Cloud Armor + Cloud CDN and VPC-SC + PSC (requires a GCP Organization) are omitted from v1 Terraform and documented in `docs/ARCHITECTURE.md` as the production hardening path. `conversation-gateway` serves the widget on the same `*.run.app` origin with in-app per-IP (per-instance) rate limits, Cloud Run `max-instances`, a Gemini quota cap, and a billing budget alert. `enable_sql_ha` and `enable_recaptcha` are built as testable Terraform flags defaulting to `false`.
+
+- **Resources:** the seed defines no providers or rooms. Product owner confirmed **N = 1** bookable clinic schedule (~36 appointments/day on a 15-minute grid) for v1, so one appointment occupies the clinic at a time; the schema supports N resources.
+- **Single-project and environment tradeoffs:** one environment and one GCP project mean there is no pre-prod staging environment and live evals run in the same project (scoped via a `roles/aiplatform.user`-only SA, synthetic data only until BAA). Cloud Run canary rollout with automatic rollback is the primary deployment safety net. Both risks are documented in `docs/ASSUMPTIONS.md` and `docs/THREAT_MODEL.md`.
+- **Confirmation code persistence:** v1 sends no email or SMS, so once a chat ends the patient cannot recover their code from the browser. The widget provides a **Copy confirmation code** button and reminds the patient to save it before pressing End chat.
+- **Staff tooling out of scope:** there is no staff UI or admin API for managing bookings, updating closed dates, or working a handoff queue in v1 (recorded as out of scope in `docs/ASSUMPTIONS.md` and `docs/ARCHITECTURE.md`).
 - **Slot grid and lead time:** a 15-minute grid, a 60-minute minimum lead time, and a 90-day booking horizon (all configurable).
 - **Times:** every time is in America/Denver, shown with the zone name. Patients elsewhere are told times in clinic time.
 - **Patient identity:** there is no patient registry. A "patient" is the name + date of birth on an appointment. Names match after normalisation (case, whitespace, diacritics); the date of birth must match exactly. Several matches lead to a list of future appointments to choose from.
