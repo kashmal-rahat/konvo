@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import os
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from riverbend_agent.config import AgentSettings, ThinkingLevelName
 
@@ -90,7 +91,7 @@ class GatewaySettings(BaseSettings):
 
     # Session, lease, timeout & rate-limit settings
     client_ip_mode: ClientIpMode = Field(default=ClientIpMode.DIRECT_CLOUD_RUN)
-    cors_allowed_origins: list[str] = Field(default_factory=list)
+    cors_allowed_origins: Annotated[list[str], NoDecode] = Field(default_factory=list)
     cookie_secure: bool = Field(default=True)
     idle_timeout_seconds: int = Field(default=900, ge=60, le=3600)
     session_retention_days: int = Field(default=30, ge=1, le=365)
@@ -165,8 +166,14 @@ class GatewaySettings(BaseSettings):
             if not stripped:
                 return []
             if stripped.startswith("["):
-                return stripped
-            parsed = [item.strip().rstrip("/") for item in stripped.split(",") if item.strip()]
+                try:
+                    decoded = json.loads(stripped)
+                except json.JSONDecodeError as exc:
+                    msg = "CORS_ALLOWED_ORIGINS must be a valid JSON array or comma-separated list."
+                    raise ValueError(msg) from exc
+                parsed = [str(item).strip().rstrip("/") for item in decoded if str(item).strip()]
+            else:
+                parsed = [item.strip().rstrip("/") for item in stripped.split(",") if item.strip()]
             if any(item == "*" for item in parsed):
                 msg = "Wildcard '*' is forbidden in CORS_ALLOWED_ORIGINS with credentials."
                 raise ValueError(msg)

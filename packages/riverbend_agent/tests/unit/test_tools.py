@@ -1391,3 +1391,107 @@ async def test_m6_forward_notes_handoff_pii_redaction_response_error_and_cross_t
         assert fallback_err["handoff_recorded"] is False
         assert fallback_err["clinic_phone"] == "(303) 555-0142"
         assert "office_hours_summary" in fallback_err
+
+
+async def test_execute_pending_action_post_send_unexpected_error_returns_unknown_with_action_type(
+    frozen_clock: FixedClock,
+    sealer: PendingActionSealer,
+    local_settings: AgentSettings,
+    fake_ctx: FakeContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Post-send unexpected error returns unknown with true action_type and keeps pending."""
+    import structlog.testing
+
+    from riverbend_agent.pending import create_cancel_pending_action
+    from riverbend_agent.state import set_pending_action
+    from riverbend_agent.tools._common import AgentToolCode, ToolDependencies
+    from riverbend_agent.tools.commit import execute_pending_action
+    from riverbend_contracts import AppointmentTypeId, PendingActionType
+
+    store_verification_token(fake_ctx.state, APPT_ID_1, "tok-1", FROZEN_NOW + timedelta(minutes=15))
+    pending = create_cancel_pending_action(
+        appointment_id=APPT_ID_1,
+        expected_version=1,
+        type_id=AppointmentTypeId.FOLLOW_UP,
+        type_name="Follow-up Visit",
+        starts_at=FROZEN_NOW + timedelta(days=2),
+        display_time="Thu Dec 3, 2026, 10:00 AM MST",
+        advisory_note=None,
+        now=FROZEN_NOW,
+        proposed_at_turn=1,
+    )
+    set_pending_action(fake_ctx.state, pending)
+
+    async def _raise_post_send(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("boom: secret patient detail")
+
+    async with SchedulingApiClient(
+        base_url=BASE_URL, id_token_provider=NoopIdTokenProvider(), mutation_max_retries=0
+    ) as client:
+        monkeypatch.setattr(client, "cancel_appointment", _raise_post_send)
+        deps = ToolDependencies(
+            client=client, clock=frozen_clock, sealer=sealer, settings=local_settings
+        )
+        with structlog.testing.capture_logs() as captured:
+            res = await execute_pending_action(pending, deps=deps, state=fake_ctx.state)
+
+    assert res["status"] == "unknown"
+    assert res["action_type"] == PendingActionType.CANCEL.value
+    assert res["code"] == AgentToolCode.OUTCOME_UNKNOWN.value
+    assert res["retryable"] is True
+    assert get_pending_action(fake_ctx.state) == pending
+
+    err_logs = [
+        entry for entry in captured if entry.get("event") == "commit_post_send_unexpected_error"
+    ]
+    assert len(err_logs) == 1
+    assert err_logs[0].get("error_type") == "RuntimeError"
+    assert "boom" not in str(err_logs[0])
+    assert "secret patient detail" not in str(err_logs[0])
+
+
+async def test_execute_pending_action_pre_send_unexpected_error_maps_to_error_not_unknown(
+    frozen_clock: FixedClock,
+    sealer: PendingActionSealer,
+    local_settings: AgentSettings,
+    fake_ctx: FakeContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pre-send unexpected exception goes through map_api_error and must not return unknown."""
+    from riverbend_agent.pending import create_cancel_pending_action
+    from riverbend_agent.state import set_pending_action
+    from riverbend_agent.tools import commit as commit_mod
+    from riverbend_agent.tools._common import ToolDependencies
+    from riverbend_agent.tools.commit import execute_pending_action
+    from riverbend_contracts import AppointmentTypeId, ErrorCode
+
+    pending = create_cancel_pending_action(
+        appointment_id=APPT_ID_1,
+        expected_version=1,
+        type_id=AppointmentTypeId.FOLLOW_UP,
+        type_name="Follow-up Visit",
+        starts_at=FROZEN_NOW + timedelta(days=2),
+        display_time="Thu Dec 3, 2026, 10:00 AM MST",
+        advisory_note=None,
+        now=FROZEN_NOW,
+        proposed_at_turn=1,
+    )
+    set_pending_action(fake_ctx.state, pending)
+
+    def _raise_pre_send(*_args: object, **_kwargs: object) -> str:
+        raise RuntimeError("pre-send unexpected failure")
+
+    monkeypatch.setattr(commit_mod, "resolve_verification_token", _raise_pre_send)
+
+    async with SchedulingApiClient(
+        base_url=BASE_URL, id_token_provider=NoopIdTokenProvider(), mutation_max_retries=0
+    ) as client:
+        deps = ToolDependencies(
+            client=client, clock=frozen_clock, sealer=sealer, settings=local_settings
+        )
+        res = await execute_pending_action(pending, deps=deps, state=fake_ctx.state)
+
+    assert res["status"] == "error"
+    assert res["code"] == ErrorCode.INTERNAL_ERROR.value
+    assert res["retryable"] is False

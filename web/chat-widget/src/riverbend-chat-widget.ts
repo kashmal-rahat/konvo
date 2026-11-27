@@ -1,0 +1,875 @@
+import { LitElement, html, nothing, type PropertyValues, type TemplateResult } from "lit";
+import { ChatApiClient, ChatApiError } from "./sse-client.js";
+import { widgetStyles } from "./styles.js";
+import type {
+  ActionOutcomePayload,
+  AppointmentSlot,
+  ChatMessage,
+  PendingActionSummary,
+  SseEvent,
+} from "./types.js";
+
+function nextId(prefix: string): string {
+  return `${prefix}-${String(Date.now())}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export class RiverbendChatWidget extends LitElement {
+  static override styles = widgetStyles;
+
+  static override properties = {
+    apiBase: { type: String, attribute: "api-base" },
+    widgetTitle: { type: String, attribute: "widget-title" },
+    messages: { state: true },
+    pendingAction: { state: true },
+    degradedBanner: { state: true },
+    errorMessage: { state: true },
+    draftText: { state: true },
+    isInitializing: { state: true },
+    isStreaming: { state: true },
+    sessionEnded: { state: true },
+    sessionExpired: { state: true },
+    showEndDialog: { state: true },
+    copiedCode: { state: true },
+    srAnnouncement: { state: true },
+  };
+
+  apiBase = "";
+  widgetTitle = "Riverbend Scheduling Assistant";
+
+  private messages: ChatMessage[] = [];
+  private pendingAction: PendingActionSummary | null = null;
+  private degradedBanner: string | null = null;
+  private errorMessage: string | null = null;
+  private draftText = "";
+  private isInitializing = true;
+  private isStreaming = false;
+  private sessionEnded = false;
+  private sessionExpired = false;
+  private showEndDialog = false;
+  private copiedCode: string | null = null;
+  private srAnnouncement = "";
+
+  private client: ChatApiClient = new ChatApiClient("");
+  private abortController: AbortController | null = null;
+  private copyResetTimer: ReturnType<typeof setTimeout> | null = null;
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    this.client = new ChatApiClient(this.apiBase);
+    void this.initializeSession();
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.abortController?.abort();
+    if (this.copyResetTimer !== null) {
+      clearTimeout(this.copyResetTimer);
+      this.copyResetTimer = null;
+    }
+  }
+
+  protected override willUpdate(changed: PropertyValues<this>): void {
+    if (changed.has("apiBase")) {
+      this.client = new ChatApiClient(this.apiBase);
+    }
+  }
+
+  private announce(message: string): void {
+    this.srAnnouncement = "";
+    queueMicrotask(() => {
+      this.srAnnouncement = message;
+    });
+  }
+
+  private scrollLogToBottom(): void {
+    const log = this.shadowRoot?.querySelector<HTMLElement>(".chat-log");
+    if (log) {
+      log.scrollTop = log.scrollHeight;
+    }
+  }
+
+  private async initializeSession(): Promise<void> {
+    this.isInitializing = true;
+    this.errorMessage = null;
+    this.sessionEnded = false;
+    this.sessionExpired = false;
+
+    try {
+      const history = await this.client.getHistory();
+      if (history !== null) {
+        this.messages = history.messages.map((item) => ({
+          id: nextId("hist"),
+          role: item.role,
+          text: item.text,
+          timestamp: item.timestamp,
+        }));
+        this.pendingAction = history.pending_action;
+      } else {
+        await this.client.createSession();
+        this.messages = [];
+        this.pendingAction = null;
+      }
+    } catch (err) {
+      this.handleApiFailure(err);
+    } finally {
+      this.isInitializing = false;
+      await this.updateComplete;
+      this.scrollLogToBottom();
+    }
+  }
+
+  private async startNewChat(): Promise<void> {
+    this.messages = [];
+    this.pendingAction = null;
+    this.degradedBanner = null;
+    this.errorMessage = null;
+    this.draftText = "";
+    this.sessionEnded = false;
+    this.sessionExpired = false;
+    this.copiedCode = null;
+    this.isInitializing = true;
+
+    try {
+      await this.client.createSession();
+      this.announce("Started a new scheduling chat session.");
+    } catch (err) {
+      this.handleApiFailure(err);
+    } finally {
+      this.isInitializing = false;
+      await this.updateComplete;
+      this.shadowRoot?.querySelector<HTMLTextAreaElement>('[data-testid="chat-input"]')?.focus();
+    }
+  }
+
+  private handleApiFailure(err: unknown): void {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      return;
+    }
+    if (err instanceof ChatApiError) {
+      if (err.code === "session_expired" || err.status === 401) {
+        this.sessionExpired = true;
+        this.pendingAction = null;
+        this.errorMessage = null;
+        this.announce("Your session has expired. Start a new chat to continue.");
+        void this.updateComplete.then(() => {
+          this.shadowRoot
+            ?.querySelector<HTMLButtonElement>('[data-testid="start-new-chat-btn"]')
+            ?.focus();
+        });
+        return;
+      }
+      if (err.code === "rate_limited" || err.status === 429) {
+        const waitText = err.retryAfterSeconds
+          ? ` Please wait ${String(err.retryAfterSeconds)} seconds and try again.`
+          : " Please wait a moment and try again.";
+        this.errorMessage = `Too many requests right now.${waitText}`;
+        return;
+      }
+      this.errorMessage = err.message;
+      return;
+    }
+    this.errorMessage =
+      "We could not reach Riverbend scheduling right now. Please try again or call (303) 555-0142.";
+  }
+
+  private async sendText(rawText: string): Promise<void> {
+    const trimmed = rawText.trim();
+    if (!trimmed || this.isStreaming || this.isInitializing || this.sessionEnded || this.sessionExpired) {
+      return;
+    }
+
+    this.errorMessage = null;
+    this.draftText = "";
+    const userMessage: ChatMessage = {
+      id: nextId("usr"),
+      role: "user",
+      text: trimmed,
+      timestamp: new Date().toISOString(),
+    };
+    const assistantId = nextId("ast");
+    const assistantMessage: ChatMessage = {
+      id: assistantId,
+      role: "assistant",
+      text: "",
+      timestamp: new Date().toISOString(),
+    };
+
+    this.messages = [...this.messages, userMessage, assistantMessage];
+    this.isStreaming = true;
+    await this.updateComplete;
+    this.scrollLogToBottom();
+
+    this.abortController = new AbortController();
+    const turnState = { pendingReceived: false };
+
+    try {
+      const outcome = await this.client.streamTextMessage(
+        trimmed,
+        (sseEvent) => {
+          if (sseEvent.event === "pending_action") {
+            turnState.pendingReceived = true;
+          }
+          this.applySseEvent(assistantId, sseEvent);
+        },
+        this.abortController.signal
+      );
+
+      if (outcome.turnInProgress) {
+        // Absorb 409 turn_in_progress cleanly: remove unprocessed turn bubbles, restore draft, avoid scary alerts
+        this.messages = this.messages.filter(
+          (m) => m.id !== assistantId && m.id !== userMessage.id
+        );
+        this.draftText = trimmed;
+        this.announce("Previous request is still finishing. Please wait a moment.");
+      } else {
+        this.pruneEmptyAssistantBubble(assistantId);
+      }
+    } catch (err) {
+      this.pruneEmptyAssistantBubble(assistantId);
+      this.handleApiFailure(err);
+    } finally {
+      this.isStreaming = false;
+      this.abortController = null;
+      await this.updateComplete;
+      this.scrollLogToBottom();
+      if (turnState.pendingReceived) {
+        this.focusPendingCard();
+      }
+    }
+  }
+
+  private async handleActionButton(eventType: "confirm" | "decline"): Promise<void> {
+    const currentPending = this.pendingAction;
+    if (!currentPending || this.isStreaming || this.sessionEnded || this.sessionExpired) {
+      return;
+    }
+
+    this.errorMessage = null;
+    const userLabel = eventType === "confirm" ? "Confirmed" : "Requested a change";
+    const userMessage: ChatMessage = {
+      id: nextId("usr"),
+      role: "user",
+      text: userLabel,
+      timestamp: new Date().toISOString(),
+    };
+    const assistantId = nextId("ast");
+    const assistantMessage: ChatMessage = {
+      id: assistantId,
+      role: "assistant",
+      text: "",
+      timestamp: new Date().toISOString(),
+    };
+
+    this.messages = [...this.messages, userMessage, assistantMessage];
+    this.isStreaming = true;
+    await this.updateComplete;
+    this.scrollLogToBottom();
+
+    this.abortController = new AbortController();
+    try {
+      const outcome = await this.client.streamActionEvent(
+        eventType,
+        currentPending.pending_action_id,
+        (sseEvent) => {
+          this.applySseEvent(assistantId, sseEvent);
+        },
+        this.abortController.signal
+      );
+
+      if (outcome.turnInProgress) {
+        this.messages = this.messages.filter((m) => m.id !== assistantId && m.id !== userMessage.id);
+        this.announce("Previous action is still processing. Please wait a moment.");
+      } else {
+        this.pruneEmptyAssistantBubble(assistantId);
+      }
+    } catch (err) {
+      this.pruneEmptyAssistantBubble(assistantId);
+      this.handleApiFailure(err);
+    } finally {
+      this.isStreaming = false;
+      this.abortController = null;
+      await this.updateComplete;
+      this.scrollLogToBottom();
+      if (eventType === "decline") {
+        this.shadowRoot?.querySelector<HTMLTextAreaElement>('[data-testid="chat-input"]')?.focus();
+      }
+    }
+  }
+
+  private applySseEvent(assistantId: string, sseEvent: SseEvent): void {
+    switch (sseEvent.event) {
+      case "token":
+        this.updateAssistantMessage(assistantId, (msg) => ({
+          ...msg,
+          text: msg.text + sseEvent.data.text,
+        }));
+        break;
+      case "slots":
+        this.updateAssistantMessage(assistantId, (msg) => ({
+          ...msg,
+          slots: sseEvent.data.slots,
+        }));
+        this.announce(
+          `${String(sseEvent.data.slots.length)} available appointment times shown.`
+        );
+        break;
+      case "pending_action":
+        this.pendingAction = sseEvent.data;
+        this.announce("Action confirmation required. Review the readback card below.");
+        break;
+      case "handoff":
+        this.updateAssistantMessage(assistantId, (msg) => ({
+          ...msg,
+          handoff: sseEvent.data,
+        }));
+        break;
+      case "error":
+        if (sseEvent.data.code === "session_expired") {
+          this.sessionExpired = true;
+          this.pendingAction = null;
+        } else {
+          this.errorMessage = sseEvent.data.message;
+        }
+        break;
+      case "done": {
+        if (sseEvent.data.degraded) {
+          this.degradedBanner =
+            sseEvent.data.banner ??
+            "Online scheduling is temporarily unavailable. Please call (303) 555-0142 during office hours.";
+        }
+        const outcome = sseEvent.data.outcome;
+        if (outcome) {
+          this.updateAssistantMessage(assistantId, (msg) => ({
+            ...msg,
+            outcome,
+          }));
+          if (outcome.status !== "unknown") {
+            this.pendingAction = null;
+          }
+          if (outcome.status === "succeeded" && outcome.confirmation_code) {
+            this.announce(
+              `Appointment confirmed. Your confirmation code is ${outcome.confirmation_code}.`
+            );
+          }
+        }
+        break;
+      }
+    }
+  }
+
+  private updateAssistantMessage(
+    assistantId: string,
+    updater: (msg: ChatMessage) => ChatMessage
+  ): void {
+    this.messages = this.messages.map((m) => (m.id === assistantId ? updater(m) : m));
+    void this.updateComplete.then(() => {
+      this.scrollLogToBottom();
+    });
+  }
+
+  private pruneEmptyAssistantBubble(assistantId: string): void {
+    this.messages = this.messages.filter((m) => {
+      if (m.id !== assistantId) {
+        return true;
+      }
+      return (
+        m.text.trim().length > 0 ||
+        Boolean(m.slots?.length) ||
+        Boolean(m.handoff) ||
+        Boolean(m.outcome)
+      );
+    });
+  }
+
+  private focusPendingCard(): void {
+    const heading = this.shadowRoot?.querySelector<HTMLElement>('[data-testid="pending-heading"]');
+    heading?.focus();
+  }
+
+  private handleSelectSlot(messageId: string, slot: AppointmentSlot): void {
+    if (this.isStreaming || this.sessionEnded || this.sessionExpired) {
+      return;
+    }
+    this.messages = this.messages.map((m) =>
+      m.id === messageId ? { ...m, selectedSlotId: slot.slot_id } : m
+    );
+    // Send clean human-readable label (never expose opaque HMAC slot_id in patient bubbles)
+    void this.sendText(`I'd like to select ${slot.display_label}`);
+  }
+
+  private async handleCopyCode(code: string): Promise<void> {
+    try {
+      const clipboard = navigator.clipboard as Clipboard | undefined;
+      if (clipboard && typeof clipboard.writeText === "function") {
+        await clipboard.writeText(code);
+      } else {
+        throw new Error("Clipboard API unavailable");
+      }
+      this.copiedCode = code;
+      this.announce("Confirmation code copied to clipboard.");
+      if (this.copyResetTimer !== null) {
+        clearTimeout(this.copyResetTimer);
+      }
+      this.copyResetTimer = setTimeout(() => {
+        this.copiedCode = null;
+      }, 3000);
+    } catch {
+      this.announce(`Unable to access clipboard. Please write down code ${code}.`);
+    }
+  }
+
+  private openEndDialog(): void {
+    this.showEndDialog = true;
+    void this.updateComplete.then(() => {
+      this.shadowRoot
+        ?.querySelector<HTMLButtonElement>('[data-testid="cancel-end-chat-btn"]')
+        ?.focus();
+    });
+  }
+
+  private closeEndDialog(): void {
+    this.showEndDialog = false;
+    void this.updateComplete.then(() => {
+      this.shadowRoot?.querySelector<HTMLButtonElement>('[data-testid="end-chat-btn"]')?.focus();
+    });
+  }
+
+  private handleDialogKeydown(event: KeyboardEvent): void {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      this.closeEndDialog();
+      return;
+    }
+    if (event.key === "Tab") {
+      const focusables = Array.from(
+        this.shadowRoot?.querySelectorAll<HTMLElement>('[role="dialog"] button') ?? []
+      );
+      if (focusables.length < 2) {
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = this.shadowRoot?.activeElement;
+      if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first?.focus();
+      }
+    }
+  }
+
+  private async confirmEndChat(): Promise<void> {
+    this.showEndDialog = false;
+    this.abortController?.abort();
+    try {
+      await this.client.endSession();
+    } catch {
+      // Clear local state regardless so patient privacy is protected immediately
+    }
+    this.messages = [];
+    this.pendingAction = null;
+    this.degradedBanner = null;
+    this.errorMessage = null;
+    this.draftText = "";
+    this.copiedCode = null;
+    this.isStreaming = false;
+    this.sessionEnded = true;
+    this.sessionExpired = false;
+    this.announce("Chat ended and conversation cleared.");
+    await this.updateComplete;
+    this.shadowRoot
+      ?.querySelector<HTMLButtonElement>('[data-testid="start-new-chat-btn"]')
+      ?.focus();
+  }
+
+  private handleInput(event: Event): void {
+    const target = event.target as HTMLTextAreaElement;
+    this.draftText = target.value;
+  }
+
+  private handleInputKeydown(event: KeyboardEvent): void {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      void this.sendText(this.draftText);
+    }
+  }
+
+  private handleSubmit(event: Event): void {
+    event.preventDefault();
+    void this.sendText(this.draftText);
+  }
+
+  private renderOutcomeCard(outcome: ActionOutcomePayload): TemplateResult | typeof nothing {
+    if (outcome.status !== "succeeded" || !outcome.confirmation_code) {
+      return nothing;
+    }
+    const code = outcome.confirmation_code;
+    const isCopied = this.copiedCode === code;
+    return html`
+      <div
+        class="outcome-card"
+        data-testid="outcome-card"
+        role="region"
+        aria-label="Appointment confirmation code"
+      >
+        <div><strong>Confirmation Code</strong></div>
+        <div class="outcome-code-row">
+          <span class="confirmation-code" data-testid="confirmation-code">${code}</span>
+          <button
+            type="button"
+            class="copy-code-btn"
+            data-testid="copy-code-btn"
+            @click=${() => {
+              void this.handleCopyCode(code);
+            }}
+          >
+            ${isCopied ? "Copied!" : "Copy confirmation code"}
+          </button>
+        </div>
+        <p class="outcome-hint">
+          Save or copy this code before ending chat — we do not send email or text copies.
+        </p>
+      </div>
+    `;
+  }
+
+  private renderMessage(message: ChatMessage): TemplateResult {
+    const senderLabel = message.role === "user" ? "You" : "Scheduling Assistant";
+    return html`
+      <div class="message-row ${message.role}" data-testid="message-${message.role}">
+        <span class="message-sender">${senderLabel}</span>
+        ${message.text
+          ? html`<div class="message-bubble">${message.text}</div>`
+          : nothing}
+        ${message.slots && message.slots.length > 0
+          ? html`
+              <div
+                class="slots-group"
+                role="group"
+                aria-label="Available appointment times"
+                data-testid="slots-group"
+              >
+                ${message.slots.map(
+                  (slot) => html`
+                    <button
+                      type="button"
+                      class="slot-card"
+                      data-testid="slot-card"
+                      aria-pressed=${message.selectedSlotId === slot.slot_id ? "true" : "false"}
+                      ?disabled=${this.isStreaming || this.sessionEnded || this.sessionExpired}
+                      @click=${() => {
+                        this.handleSelectSlot(message.id, slot);
+                      }}
+                    >
+                      <span class="slot-label">${slot.display_label}</span>
+                      <span class="slot-meta">${slot.duration_minutes} min</span>
+                    </button>
+                  `
+                )}
+              </div>
+            `
+          : nothing}
+        ${message.handoff
+          ? html`
+              <div
+                class="handoff-card"
+                data-testid="handoff-card"
+                role="region"
+                aria-label="Clinic staff contact details"
+              >
+                <p>Contact Riverbend Outpatient Scheduling</p>
+                <p><strong>Phone:</strong> ${message.handoff.clinic_phone}</p>
+                <p><strong>Hours:</strong> ${message.handoff.office_hours_summary}</p>
+                <p>
+                  No outbound callback queue is active — please call our scheduling desk during
+                  office hours.
+                </p>
+              </div>
+            `
+          : nothing}
+        ${message.outcome ? this.renderOutcomeCard(message.outcome) : nothing}
+      </div>
+    `;
+  }
+
+  private renderPendingAction(): TemplateResult | typeof nothing {
+    if (!this.pendingAction || this.sessionEnded || this.sessionExpired) {
+      return nothing;
+    }
+    return html`
+      <section
+        class="pending-card"
+        data-testid="pending-action-card"
+        aria-labelledby="pending-action-heading"
+      >
+        <h3
+          id="pending-action-heading"
+          class="pending-heading"
+          data-testid="pending-heading"
+          tabindex="-1"
+        >
+          Please Confirm This Change
+        </h3>
+        <p class="pending-readback" data-testid="pending-readback">
+          ${this.pendingAction.readback}
+        </p>
+        ${this.pendingAction.advisory_note
+          ? html`<p class="pending-advisory" data-testid="pending-advisory">
+              ${this.pendingAction.advisory_note}
+            </p>`
+          : nothing}
+        <div class="pending-actions">
+          <button
+            type="button"
+            class="primary-btn"
+            data-testid="confirm-action-btn"
+            ?disabled=${this.isStreaming}
+            @click=${() => {
+              void this.handleActionButton("confirm");
+            }}
+          >
+            Confirm
+          </button>
+          <button
+            type="button"
+            class="secondary-btn"
+            data-testid="decline-action-btn"
+            ?disabled=${this.isStreaming}
+            @click=${() => {
+              void this.handleActionButton("decline");
+            }}
+          >
+            Change
+          </button>
+        </div>
+      </section>
+    `;
+  }
+
+  private renderEndDialog(): TemplateResult | typeof nothing {
+    if (!this.showEndDialog) {
+      return nothing;
+    }
+    return html`
+      <div
+        class="dialog-backdrop"
+        @keydown=${(e: KeyboardEvent) => {
+          this.handleDialogKeydown(e);
+        }}
+      >
+        <div
+          class="dialog-panel"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="end-chat-dialog-title"
+          aria-describedby="end-chat-dialog-desc"
+          data-testid="end-chat-dialog"
+        >
+          <h3 id="end-chat-dialog-title" class="dialog-title">End this chat?</h3>
+          <p id="end-chat-dialog-desc" class="dialog-body">
+            Before ending your chat, please make sure you have saved or copied your confirmation code.
+            Riverbend does not send email or text copies, and ending chat clears this conversation
+            immediately.
+          </p>
+          <div class="dialog-actions">
+            <button
+              type="button"
+              class="secondary-btn"
+              data-testid="cancel-end-chat-btn"
+              @click=${() => {
+                this.closeEndDialog();
+              }}
+            >
+              Keep chatting
+            </button>
+            <button
+              type="button"
+              class="danger-btn"
+              data-testid="confirm-end-chat-btn"
+              @click=${() => {
+                void this.confirmEndChat();
+              }}
+            >
+              End chat now
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  override render(): TemplateResult {
+    const canEndChat = !this.sessionEnded && !this.sessionExpired && !this.isInitializing;
+    const composerDisabled =
+      this.isInitializing || this.isStreaming || this.sessionEnded || this.sessionExpired;
+
+    return html`
+      <section class="widget-shell" aria-label=${this.widgetTitle}>
+        <div
+          class="sr-only"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid="sr-announcements"
+        >
+          ${this.srAnnouncement}
+        </div>
+
+        <header class="widget-header">
+          <div class="header-title-group">
+            <h2 class="widget-heading">${this.widgetTitle}</h2>
+            <p class="widget-subtext">All times shown in Mountain Time (America/Denver)</p>
+          </div>
+          <div class="header-actions">
+            ${canEndChat
+              ? html`
+                  <button
+                    type="button"
+                    class="end-chat-btn"
+                    data-testid="end-chat-btn"
+                    @click=${() => {
+                      this.openEndDialog();
+                    }}
+                  >
+                    End chat
+                  </button>
+                `
+              : nothing}
+          </div>
+        </header>
+
+        ${this.degradedBanner
+          ? html`
+              <div
+                class="degraded-banner"
+                role="status"
+                aria-live="polite"
+                data-testid="degraded-banner"
+              >
+                ${this.degradedBanner}
+              </div>
+            `
+          : nothing}
+
+        ${this.errorMessage
+          ? html`
+              <div class="error-banner" role="alert" data-testid="error-banner">
+                <span>${this.errorMessage}</span>
+                <button
+                  type="button"
+                  class="secondary-btn"
+                  aria-label="Dismiss error message"
+                  @click=${() => {
+                    this.errorMessage = null;
+                  }}
+                >
+                  Dismiss
+                </button>
+              </div>
+            `
+          : nothing}
+
+        ${this.sessionEnded || this.sessionExpired
+          ? html`
+              <div class="state-card" data-testid="session-closed-card">
+                <h3>${this.sessionExpired ? "Session Timed Out" : "Chat Ended"}</h3>
+                <p>
+                  ${this.sessionExpired
+                    ? "Your scheduling session timed out after 15 minutes of inactivity to protect your privacy."
+                    : "Your chat session has ended and your conversation has been cleared from this browser."}
+                </p>
+                <button
+                  type="button"
+                  class="primary-btn"
+                  data-testid="start-new-chat-btn"
+                  @click=${() => {
+                    void this.startNewChat();
+                  }}
+                >
+                  Start new chat
+                </button>
+              </div>
+            `
+          : html`
+              <div
+                class="chat-log"
+                role="log"
+                aria-live="polite"
+                aria-relevant="additions text"
+                aria-label="Chat conversation"
+                data-testid="chat-log"
+              >
+                ${this.messages.length === 0 && !this.isInitializing
+                  ? html`
+                      <div class="welcome-card" data-testid="welcome-card">
+                        <p>
+                          Welcome to Riverbend General Hospital Outpatient Scheduling. I can help
+                          you book, confirm, reschedule, or cancel an appointment, check accepted
+                          insurance plans, or answer clinic FAQs.
+                        </p>
+                        <p>
+                          For a medical emergency, call <strong>911</strong> immediately.
+                        </p>
+                      </div>
+                    `
+                  : nothing}
+                ${this.messages.map((msg) => this.renderMessage(msg))}
+              </div>
+
+              ${this.isStreaming
+                ? html`
+                    <div class="typing-indicator" role="status" aria-live="polite">
+                      Scheduling assistant is responding&hellip;
+                    </div>
+                  `
+                : nothing}
+              ${this.renderPendingAction()}
+
+              <form
+                class="composer"
+                @submit=${(e: Event) => {
+                  this.handleSubmit(e);
+                }}
+              >
+                <label class="composer-label" for="riverbend-chat-input">
+                  <span class="sr-only">Message Riverbend Scheduling Assistant</span>
+                  <textarea
+                    id="riverbend-chat-input"
+                    class="composer-input"
+                    data-testid="chat-input"
+                    rows="1"
+                    maxlength="2000"
+                    placeholder="Ask to book, confirm, reschedule, cancel, or check insurance..."
+                    .value=${this.draftText}
+                    ?disabled=${composerDisabled}
+                    @input=${(e: Event) => {
+                      this.handleInput(e);
+                    }}
+                    @keydown=${(e: KeyboardEvent) => {
+                      this.handleInputKeydown(e);
+                    }}
+                  ></textarea>
+                </label>
+                <button
+                  type="submit"
+                  class="primary-btn"
+                  data-testid="send-btn"
+                  ?disabled=${composerDisabled || this.draftText.trim().length === 0}
+                >
+                  Send
+                </button>
+              </form>
+            `}
+        ${this.renderEndDialog()}
+      </section>
+    `;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "riverbend-chat-widget": RiverbendChatWidget;
+  }
+}

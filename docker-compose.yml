@@ -104,7 +104,8 @@ services:
       HASH_HMAC_KEY: ${HASH_HMAC_KEY:-replace-with-local-dev-hash-hmac-key}
       SESSION_COOKIE_KEY: ${SESSION_COOKIE_KEY:-replace-with-local-dev-session-cookie-key}
       CLIENT_IP_MODE: local_peer
-      CORS_ALLOWED_ORIGINS: http://localhost:8000,http://127.0.0.1:8000,http://localhost:5173
+      WIDGET_DIST_DIR: /app/widget-dist
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:8000,http://127.0.0.1:8000,http://localhost:5173}
       CLINIC_CLOCK_OVERRIDE: ${CLINIC_CLOCK_OVERRIDE:-}
       GOOGLE_CLOUD_PROJECT: ${GOOGLE_CLOUD_PROJECT:-}
       GOOGLE_CLOUD_LOCATION: ${GOOGLE_CLOUD_LOCATION:-us}

@@ -1,0 +1,540 @@
+import axe from "axe-core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RiverbendChatWidget } from "../../src/riverbend-chat-widget.js";
+import "../../src/index.js";
+
+function sseResponse(frames: { event: string; data: unknown }[]): Response {
+  const body = frames
+    .map((f) => `event: ${f.event}\ndata: ${JSON.stringify(f.data)}\n\n`)
+    .join("");
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(body));
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream" },
+  });
+}
+
+function jsonResponse(
+  data: unknown,
+  status = 200,
+  extraHeaders: Record<string, string> = {}
+): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json", ...extraHeaders },
+  });
+}
+
+function requestBodyJson(call: Parameters<typeof fetch>): Record<string, unknown> {
+  const body = call[1]?.body;
+  if (typeof body !== "string") {
+    throw new Error("Expected JSON string request body");
+  }
+  return JSON.parse(body) as Record<string, unknown>;
+}
+
+async function flush(widget: RiverbendChatWidget): Promise<void> {
+  await new Promise((r) => setTimeout(r, 0));
+  await widget.updateComplete;
+  await new Promise((r) => setTimeout(r, 0));
+  await widget.updateComplete;
+}
+
+async function typeAndSend(
+  widget: RiverbendChatWidget,
+  text: string,
+  viaEnter = false
+): Promise<void> {
+  const input = widget.shadowRoot!.querySelector<HTMLTextAreaElement>(
+    '[data-testid="chat-input"]'
+  )!;
+  input.value = text;
+  input.dispatchEvent(new Event("input"));
+  await widget.updateComplete;
+  if (viaEnter) {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  } else {
+    widget.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="send-btn"]')!.click();
+  }
+  await flush(widget);
+}
+
+describe("RiverbendChatWidget", () => {
+  let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
+  let widget: RiverbendChatWidget | null = null;
+
+  beforeEach(() => {
+    fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    widget?.remove();
+    widget = null;
+    document.body.innerHTML = "";
+    vi.unstubAllGlobals();
+  });
+
+  async function mountFreshWidget(): Promise<RiverbendChatWidget> {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({ code: "session_expired", detail: "No session" }, 401)
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ session_active: true, idle_timeout_seconds: 900 }, 201)
+      );
+
+    widget = document.createElement("riverbend-chat-widget");
+    document.body.appendChild(widget);
+    await flush(widget);
+    return widget;
+  }
+
+  it("renders inside Shadow DOM with :host all:initial CSS isolation", async () => {
+    const w = await mountFreshWidget();
+    expect(w.shadowRoot).not.toBeNull();
+    const cssText = RiverbendChatWidget.styles.toString();
+    expect(cssText).toContain("all: initial");
+    expect(w.shadowRoot!.querySelector('[role="log"]')).not.toBeNull();
+  });
+
+  it("restores active masked history and pending action on reload without creating a new session", async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        messages: [
+          {
+            role: "user",
+            text: "My DOB is [DOB redacted]",
+            timestamp: "2026-12-01T16:00:00Z",
+          },
+          {
+            role: "assistant",
+            text: "Booked code ****M2XD",
+            timestamp: "2026-12-01T16:00:05Z",
+          },
+        ],
+        pending_action: {
+          pending_action_id: "pa-restore",
+          action_type: "cancel",
+          readback: "Cancel Follow-up Visit on Tue Dec 1, 10:00 AM MST",
+          expires_at: "2026-12-01T16:15:00Z",
+          advisory_note:
+            "Please cancel or reschedule at least 24 hours before your appointment.",
+        },
+      })
+    );
+
+    widget = document.createElement("riverbend-chat-widget");
+    document.body.appendChild(widget);
+    await flush(widget);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const text = widget.shadowRoot!.textContent;
+    expect(text).toContain("****M2XD");
+    expect(text).toContain("Cancel Follow-up Visit");
+    expect(text).toContain("24 hours before your appointment");
+    expect(
+      widget.shadowRoot!.querySelector('[data-testid="confirm-action-btn"]')
+    ).not.toBeNull();
+  });
+
+  it("renders slot cards ONLY from slots SSE events, never scraped from prose, and hides raw slot_id", async () => {
+    const w = await mountFreshWidget();
+
+    // Turn 1: prose mentioning times but NO slots SSE event -> zero slot cards
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        { event: "token", data: { text: "Office hours are 8:00 AM to 5:00 PM." } },
+        { event: "done", data: { degraded: false } },
+      ])
+    );
+
+    await typeAndSend(w, "What are your hours?");
+
+    expect(w.shadowRoot!.querySelectorAll('[data-testid="slot-card"]').length).toBe(0);
+
+    // Turn 2: real slots SSE event -> renders selectable slot cards
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        {
+          event: "slots",
+          data: {
+            type_id: "follow-up",
+            time_zone: "America/Denver",
+            days: [],
+            slots: [
+              {
+                slot_id: "slot:v1:signed-opaque-token-1",
+                type_id: "follow-up",
+                starts_at: "2026-12-01T10:00:00-07:00",
+                ends_at: "2026-12-01T10:30:00-07:00",
+                duration_minutes: 30,
+                display_label: "Tue Dec 1, 2026, 10:00 AM MST",
+              },
+            ],
+          },
+        },
+        { event: "token", data: { text: "Pick a slot below." } },
+        { event: "done", data: { degraded: false } },
+      ])
+    );
+
+    await typeAndSend(w, "Book a follow-up", true);
+
+    const cards = w.shadowRoot!.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="slot-card"]'
+    );
+    expect(cards.length).toBe(1);
+    expect(cards[0]!.textContent).toContain("Tue Dec 1, 2026, 10:00 AM MST");
+    expect(cards[0]!.textContent).not.toContain("slot:v1:");
+
+    // Selecting the slot sends clean human-readable text (no raw slot_id in UI)
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        { event: "token", data: { text: "Please provide your name and DOB." } },
+        { event: "done", data: { degraded: false } },
+      ])
+    );
+    cards[0]!.click();
+    await flush(w);
+
+    const sentBody = requestBodyJson(fetchMock.mock.calls.at(-1)!);
+    expect(String(sentBody.text)).toContain("Tue Dec 1, 2026, 10:00 AM MST");
+    expect(String(sentBody.text)).not.toContain("slot:v1:");
+  });
+
+  it("handles pending_action Change/Confirm buttons and Copy confirmation code button", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const w = await mountFreshWidget();
+
+    // First proposal -> click Change (decline)
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        { event: "token", data: { text: "Please confirm your booking." } },
+        {
+          event: "pending_action",
+          data: {
+            pending_action_id: "pa-book-1",
+            action_type: "book",
+            readback: "Book Follow-up Visit on Tue Dec 1, 2026, 10:00 AM MST",
+            expires_at: "2026-12-01T16:15:00Z",
+          },
+        },
+        { event: "done", data: { degraded: false } },
+      ])
+    );
+
+    await typeAndSend(w, "Jane Doe, 1990-05-15");
+
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        { event: "token", data: { text: "No problem—nothing was changed." } },
+        { event: "done", data: { degraded: false, outcome: { status: "declined" } } },
+      ])
+    );
+    w.shadowRoot!
+      .querySelector<HTMLButtonElement>('[data-testid="decline-action-btn"]')!
+      .click();
+    await flush(w);
+
+    expect(requestBodyJson(fetchMock.mock.calls.at(-1)!)).toEqual({
+      event: "decline",
+      pending_action_id: "pa-book-1",
+    });
+    expect(w.shadowRoot!.querySelector('[data-testid="pending-action-card"]')).toBeNull();
+
+    // Second proposal -> click Confirm -> outcome card with Copy button
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        { event: "token", data: { text: "Please confirm your booking." } },
+        {
+          event: "pending_action",
+          data: {
+            pending_action_id: "pa-book-2",
+            action_type: "book",
+            readback: "Book Follow-up Visit on Tue Dec 1, 2026, 10:30 AM MST",
+            expires_at: "2026-12-01T16:15:00Z",
+          },
+        },
+        { event: "done", data: { degraded: false } },
+      ])
+    );
+    await typeAndSend(w, "Jane Doe, 1990-05-15");
+
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        {
+          event: "token",
+          data: { text: "Booked: Follow-up Visit. Confirmation code 7KQ4M2XD." },
+        },
+        {
+          event: "done",
+          data: {
+            degraded: false,
+            outcome: {
+              status: "succeeded",
+              action_type: "book",
+              confirmation_code: "7KQ4M2XD",
+            },
+          },
+        },
+      ])
+    );
+
+    w.shadowRoot!
+      .querySelector<HTMLButtonElement>('[data-testid="confirm-action-btn"]')!
+      .click();
+    await flush(w);
+
+    expect(requestBodyJson(fetchMock.mock.calls.at(-1)!)).toEqual({
+      event: "confirm",
+      pending_action_id: "pa-book-2",
+    });
+
+    const copyBtn = w.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-testid="copy-code-btn"]'
+    )!;
+    expect(copyBtn).not.toBeNull();
+    copyBtn.click();
+    await flush(w);
+
+    expect(writeText).toHaveBeenCalledWith("7KQ4M2XD");
+    expect(
+      w.shadowRoot!.querySelector('[data-testid="sr-announcements"]')?.textContent
+    ).toContain("copied");
+  });
+
+  it("shows save-your-code reminder dialog before End chat and clears conversation on confirm", async () => {
+    const w = await mountFreshWidget();
+
+    const endBtn = w.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-testid="end-chat-btn"]'
+    )!;
+    endBtn.click();
+    await flush(w);
+
+    const dialog = w.shadowRoot!.querySelector('[role="dialog"]')!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent.toLowerCase()).toContain("confirmation code");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Pressing Escape dismisses dialog without ending session
+    dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flush(w);
+    expect(w.shadowRoot!.querySelector('[role="dialog"]')).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Re-open and confirm End chat
+    endBtn.click();
+    await flush(w);
+    fetchMock.mockResolvedValueOnce(jsonResponse({ session_active: false }, 200));
+    w.shadowRoot!
+      .querySelector<HTMLButtonElement>('[data-testid="confirm-end-chat-btn"]')!
+      .click();
+    await flush(w);
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/v1/chat/sessions/current:end",
+      expect.objectContaining({ method: "POST", credentials: "include" })
+    );
+    const startBtn = w.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-testid="start-new-chat-btn"]'
+    )!;
+    expect(startBtn).not.toBeNull();
+
+    // Start new chat creates a fresh session
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ session_active: true, idle_timeout_seconds: 900 }, 201)
+    );
+    startBtn.click();
+    await flush(w);
+    expect(w.shadowRoot!.querySelector('[data-testid="chat-input"]')).not.toBeNull();
+  });
+
+  it("displays degraded-mode banner, handoff card, absorbs 409 turn_in_progress, and recovers on 401/429", async () => {
+    const w = await mountFreshWidget();
+
+    // 1. Degraded mode + handoff event
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        {
+          event: "handoff",
+          data: {
+            clinic_phone: "(303) 555-0142",
+            office_hours_summary: "Mon-Wed & Fri 08:00-17:00",
+            callback_available: false,
+          },
+        },
+        { event: "token", data: { text: "Please call (303) 555-0142." } },
+        {
+          event: "done",
+          data: {
+            degraded: true,
+            banner: "Online scheduling is temporarily unavailable. Call (303) 555-0142.",
+          },
+        },
+      ])
+    );
+
+    await typeAndSend(w, "Help");
+
+    const banner = w.shadowRoot!.querySelector('[data-testid="degraded-banner"]')!;
+    expect(banner.textContent).toContain("(303) 555-0142");
+    expect(w.shadowRoot!.querySelector('[data-testid="handoff-card"]')).not.toBeNull();
+
+    // 2. 409 turn_in_progress is absorbed without rendering an error alert, removes unprocessed bubble, restores draft
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(
+        { code: "turn_in_progress", detail: "Turn already in progress." },
+        409
+      )
+    );
+    await typeAndSend(w, "Double tap");
+    expect(w.shadowRoot!.querySelector('[role="alert"]')).toBeNull();
+    expect(w.shadowRoot!.querySelector('[data-testid="chat-log"]')?.textContent).not.toContain(
+      "Double tap"
+    );
+    expect(
+      w.shadowRoot!.querySelector<HTMLTextAreaElement>('[data-testid="chat-input"]')?.value
+    ).toBe("Double tap");
+
+    // 3. 429 rate_limited renders retry notice
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ code: "rate_limited", detail: "Slow down" }, 429, {
+        "Retry-After": "15",
+      })
+    );
+    await typeAndSend(w, "Another message");
+    expect(w.shadowRoot!.querySelector('[role="alert"]')?.textContent).toContain("15 seconds");
+
+    // 4. 401 session_expired shows timeout recovery card
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ code: "session_expired", detail: "Timed out" }, 401)
+    );
+    await typeAndSend(w, "After timeout");
+    expect(w.shadowRoot!.querySelector('[data-testid="session-closed-card"]')?.textContent).toContain(
+      "Session Timed Out"
+    );
+  });
+
+  it("renders Copy confirmation code button on replacement outcome cards", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const w = await mountFreshWidget();
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        {
+          event: "token",
+          data: {
+            text: "Replaced: cancelled previous visit and booked Annual Physical. New confirmation code 9P2R7WXZ.",
+          },
+        },
+        {
+          event: "done",
+          data: {
+            degraded: false,
+            outcome: {
+              status: "succeeded",
+              action_type: "replace",
+              confirmation_code: "9P2R7WXZ",
+            },
+          },
+        },
+      ])
+    );
+
+    await typeAndSend(w, "Yes, replace it");
+    expect(w.shadowRoot!.querySelector('[data-testid="confirmation-code"]')?.textContent).toBe(
+      "9P2R7WXZ"
+    );
+    w.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="copy-code-btn"]')!.click();
+    await flush(w);
+    expect(writeText).toHaveBeenCalledWith("9P2R7WXZ");
+  });
+
+  it("avoids hard-coded phone numbers on network/degraded fallbacks and sets aria-busy while streaming", async () => {
+    const w = await mountFreshWidget();
+    const chatLog = w.shadowRoot!.querySelector('[data-testid="chat-log"]')!;
+    expect(chatLog.getAttribute("aria-busy")).toBe("false");
+
+    // Hold stream open to inspect aria-busy="true" during streaming
+    let finishStream!: () => void;
+    const heldStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const enc = new TextEncoder();
+        controller.enqueue(enc.encode('event: token\ndata: {"text":"Working..."}\n\n'));
+        finishStream = () => {
+          controller.enqueue(enc.encode('event: done\ndata: {"degraded":true}\n\n'));
+          controller.close();
+        };
+      },
+    });
+    fetchMock.mockResolvedValueOnce(
+      new Response(heldStream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      })
+    );
+
+    const input = w.shadowRoot!.querySelector<HTMLTextAreaElement>(
+      '[data-testid="chat-input"]'
+    )!;
+    input.value = "Check status";
+    input.dispatchEvent(new Event("input"));
+    await w.updateComplete;
+    w.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="send-btn"]')!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    await w.updateComplete;
+
+    expect(chatLog.getAttribute("aria-busy")).toBe("true");
+    finishStream();
+    await flush(w);
+    expect(chatLog.getAttribute("aria-busy")).toBe("false");
+
+    // Degraded fallback without server banner must NOT hard-code seed phone number
+    const banner = w.shadowRoot!.querySelector('[data-testid="degraded-banner"]')!;
+    expect(banner.textContent).not.toContain("(303) 555-0142");
+
+    // Network failure without fallback-contact must NOT hard-code seed phone number
+    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await typeAndSend(w, "Ping");
+    const errText = w.shadowRoot!.querySelector('[role="alert"]')?.textContent ?? "";
+    expect(errText).not.toContain("(303) 555-0142");
+
+    // Host-supplied fallback-contact attribute IS surfaced on network failure
+    w.setAttribute("fallback-contact", "the outpatient desk");
+    await w.updateComplete;
+    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await typeAndSend(w, "Ping again");
+    expect(w.shadowRoot!.querySelector('[role="alert"]')?.textContent).toContain(
+      "the outpatient desk"
+    );
+  });
+
+  it("has zero axe-core accessibility violations in shadow DOM", async () => {
+    const w = await mountFreshWidget();
+
+    // Disable color-contrast rule in jsdom (no layout engine); real contrast is audited by @axe-core/playwright in Chromium.
+    const results = await axe.run(w.shadowRoot as unknown as Element, {
+      rules: {
+        "color-contrast": { enabled: false },
+      },
+    });
+    expect(results.violations).toEqual([]);
+  });
+});

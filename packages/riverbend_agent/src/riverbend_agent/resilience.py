@@ -348,6 +348,7 @@ def _record_unknown_outcome(
     )
     return {
         "status": "unknown",
+        "action_type": pending.action_type.value,
         "code": AgentToolCode.OUTCOME_UNKNOWN.value,
         "retryable": True,
         "message": (

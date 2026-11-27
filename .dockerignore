@@ -13,7 +13,10 @@ test-results
 .env.*
 !.env.example
 node_modules
+**/node_modules
 web/chat-widget/dist
+web/chat-widget/playwright-report
+web/chat-widget/test-results
 docs
 evals
 transcripts

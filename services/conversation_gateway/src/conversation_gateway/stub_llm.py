@@ -22,7 +22,11 @@ from riverbend_contracts import AppointmentTypeId, ClinicInfoTopic
 
 _DATE_RE = re.compile(r"\b((?:19|20)\d{2}-\d{2}-\d{2})\b")
 _CODE_RE = re.compile(r"\b([0-9A-HJKMNP-TV-Z]{4}-?[0-9A-HJKMNP-TV-Z]{4})\b", re.IGNORECASE)
-_NAME_RE = re.compile(r"\b(?:for|name is|i am|i'm)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b")
+_SLOT_ID_RE = re.compile(r"(slot:v\d+:[A-Za-z0-9_.\-+/=]+)")
+_NAME_PREFIX_RE = re.compile(
+    r"\b(?:for|name is|i am|i'm|patient(?: is|:)?)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b"
+)
+_BARE_NAME_RE = re.compile(r"^\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b")
 
 
 def _latest_user_text(llm_request: LlmRequest) -> str:
@@ -32,6 +36,17 @@ def _latest_user_text(llm_request: LlmRequest) -> str:
             if texts:
                 return " ".join(texts).strip()
     return ""
+
+
+def _recent_user_texts(llm_request: LlmRequest) -> list[str]:
+    """Return user text messages across the session in reverse chronological order."""
+    out: list[str] = []
+    for content in reversed(llm_request.contents):
+        if content.role == "user" and content.parts:
+            texts = [p.text for p in content.parts if p.text]
+            if texts:
+                out.append(" ".join(texts).strip())
+    return out
 
 
 def _latest_turn_tool_responses(llm_request: LlmRequest) -> list[tuple[str, dict[str, Any]]]:
@@ -54,6 +69,124 @@ def _latest_turn_tool_responses(llm_request: LlmRequest) -> list[tuple[str, dict
                     )
     responses.reverse()
     return responses
+
+
+def _latest_offered_slots_context(
+    llm_request: LlmRequest,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Return the most recent offered slots list and optional for_appointment_id."""
+    call_for_appt: dict[str, str | None] = {}
+    latest_slots: list[dict[str, Any]] = []
+    latest_for_appt: str | None = None
+
+    for content in llm_request.contents:
+        if not content.parts:
+            continue
+        for part in content.parts:
+            if part.function_call is not None and part.function_call.name == "find_available_slots":
+                args = dict(part.function_call.args or {})
+                call_id = part.function_call.id or ""
+                raw_for = args.get("for_appointment_id")
+                call_for_appt[call_id] = str(raw_for) if raw_for else None
+            elif (
+                part.function_response is not None
+                and part.function_response.name == "find_available_slots"
+            ):
+                resp = part.function_response.response
+                if isinstance(resp, dict) and resp.get("status") == "ok":
+                    slots = resp.get("slots")
+                    if isinstance(slots, list):
+                        latest_slots = [s for s in slots if isinstance(s, dict)]
+                        call_id = part.function_response.id or ""
+                        latest_for_appt = call_for_appt.get(call_id)
+    return latest_slots, latest_for_appt
+
+
+def _latest_verified_appointment(llm_request: LlmRequest) -> dict[str, Any] | None:
+    """Return the most recent non-cancelled appointment returned by verify_patient."""
+    latest: dict[str, Any] | None = None
+    for content in llm_request.contents:
+        if not content.parts:
+            continue
+        for part in content.parts:
+            if (
+                part.function_response is not None
+                and part.function_response.name == "verify_patient"
+            ):
+                resp = part.function_response.response
+                if isinstance(resp, dict) and resp.get("status") == "ok":
+                    appts = resp.get("appointments")
+                    if isinstance(appts, list) and appts:
+                        first = appts[0]
+                        if isinstance(first, dict) and (
+                            first.get("appointment_id") or first.get("id")
+                        ):
+                            latest = first
+    return latest
+
+
+def _latest_pending_action_id(llm_request: LlmRequest) -> str | None:
+    """Return the active pending_action_id from the most recent propose_* tool response."""
+    active_id: str | None = None
+    for content in llm_request.contents:
+        if not content.parts:
+            continue
+        for part in content.parts:
+            if part.function_response is None:
+                continue
+            fname = part.function_response.name or ""
+            resp = part.function_response.response
+            if not isinstance(resp, dict):
+                continue
+            if fname.startswith("propose_") and resp.get("status") == "pending_confirmation":
+                raw_id = resp.get("pending_action_id")
+                active_id = str(raw_id) if raw_id else None
+            elif fname == "commit_pending_action" and resp.get("status") in ("ok", "blocked"):
+                active_id = None
+        if content.role == "user" and content.parts:
+            user_txt = " ".join(p.text for p in content.parts if p.text).strip()
+            if user_txt in ("[pressed Confirm]", "[pressed Change]"):
+                active_id = None
+    return active_id
+
+
+_AFFIRM_PREFIX_RE = re.compile(
+    r"^\s*(?:yes|yeah|yep|sure|ok|okay|confirm|go ahead|"
+    r"book it|cancel it|reschedule it|replace it)\b",
+    re.IGNORECASE,
+)
+
+
+def _match_offered_slot(
+    text: str,
+    offered_slots: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Match an explicit slot_id or a human-readable display_label from offered slots."""
+    slot_id_match = _SLOT_ID_RE.search(text)
+    if slot_id_match:
+        target_id = slot_id_match.group(1)
+        for slot in offered_slots:
+            if slot.get("slot_id") == target_id:
+                return slot
+        return None
+
+    lower = text.lower()
+    for slot in offered_slots:
+        label = str(slot.get("display_label", "")).strip()
+        if label and label.lower() in lower:
+            return slot
+    return None
+
+
+def _extract_name_and_dob(text: str) -> tuple[str | None, str | None]:
+    dob_match = _DATE_RE.search(text)
+    if not dob_match:
+        return None, None
+    dob = dob_match.group(1)
+    name_match = _NAME_PREFIX_RE.search(text) or _BARE_NAME_RE.search(text)
+    if not name_match:
+        return None, dob
+    return name_match.group(1).strip(), dob
 
 
 def _detect_type_id(text: str) -> str:
@@ -112,7 +245,21 @@ class StubChatLlm(BaseLlm):
 
         if tool_responses:
             last_name, last_resp = tool_responses[-1]
+            chained = self._maybe_chain_after_verify(last_name, last_resp, lower)
+            if chained is not None:
+                yield chained
+                return
             yield self._render_after_tool(last_name, last_resp, user_text)
+            return
+
+        # 0. Typed affirmation when a pending proposal exists -> route through real commit guard
+        pending_id = _latest_pending_action_id(llm_request)
+        if pending_id is not None and _AFFIRM_PREFIX_RE.search(user_text):
+            yield _tool_call_response(
+                "commit_pending_action",
+                {"pending_action_id": pending_id},
+                "stub-commit-1",
+            )
             return
 
         # 1. Clinic info / FAQ
@@ -212,24 +359,94 @@ class StubChatLlm(BaseLlm):
             )
             return
 
-        # 5. Propose booking directly if a slot_id was selected from slot card
-        slot_id_match = re.search(r"(slot:v\d+:[A-Za-z0-9_.\-+/=]+)", user_text)
-        if slot_id_match:
-            dob_match = _DATE_RE.search(user_text)
-            name_match = _NAME_RE.search(user_text)
-            if dob_match and name_match:
+        # 5. Slot selection (by explicit slot_id or display_label) or booking details after pick
+        offered_slots, slots_for_appt_id = _latest_offered_slots_context(llm_request)
+        matched_slot = _match_offered_slot(user_text, offered_slots)
+        patient_name, patient_dob = _extract_name_and_dob(user_text)
+
+        if matched_slot is not None:
+            slot_id = str(matched_slot["slot_id"])
+            if slots_for_appt_id:
+                yield _tool_call_response(
+                    "propose_reschedule",
+                    {"appointment_id": slots_for_appt_id, "slot_id": slot_id},
+                    "stub-propose-resched-1",
+                )
+                return
+            if patient_name and patient_dob:
                 yield _tool_call_response(
                     "propose_booking",
                     {
-                        "slot_id": slot_id_match.group(1),
-                        "patient_name": name_match.group(1),
-                        "patient_dob": dob_match.group(1),
+                        "slot_id": slot_id,
+                        "patient_name": patient_name,
+                        "patient_dob": patient_dob,
                     },
                     "stub-propose-book-1",
                 )
                 return
+            label = str(matched_slot.get("display_label", "that time"))
+            yield _text_response(
+                f"Great choice! To prepare your booking for {label}, please share the "
+                "patient's full name and date of birth (YYYY-MM-DD)."
+            )
+            return
 
-        # 6. Availability search
+        if patient_name and patient_dob and offered_slots and not slots_for_appt_id:
+            prior_slot: dict[str, Any] | None = None
+            for past_msg in _recent_user_texts(llm_request)[1:4]:
+                prior_slot = _match_offered_slot(past_msg, offered_slots)
+                if prior_slot is not None:
+                    break
+            if prior_slot is not None:
+                yield _tool_call_response(
+                    "propose_booking",
+                    {
+                        "slot_id": str(prior_slot["slot_id"]),
+                        "patient_name": patient_name,
+                        "patient_dob": patient_dob,
+                    },
+                    "stub-propose-book-2",
+                )
+                return
+
+        # 6. Cancel / Reschedule / Confirm attendance (requires verified appointment)
+        if any(k in lower for k in ("cancel", "reschedule", "confirm")):
+            verified = _latest_verified_appointment(llm_request)
+            if verified is None:
+                yield _text_response(
+                    "Before I can look up or change an appointment, please verify with your "
+                    "8-character confirmation code (or your full name and date of birth)."
+                )
+                return
+            appt_id = str(verified.get("appointment_id") or verified.get("id") or "")
+            if "cancel" in lower:
+                yield _tool_call_response(
+                    "propose_cancellation",
+                    {"appointment_id": appt_id},
+                    "stub-propose-cancel-2",
+                )
+                return
+            if "reschedule" in lower:
+                today = self._clock.now().date()
+                yield _tool_call_response(
+                    "find_available_slots",
+                    {
+                        "type_id": str(verified.get("type_id", AppointmentTypeId.FOLLOW_UP.value)),
+                        "date_from": today.isoformat(),
+                        "date_to": (today + timedelta(days=7)).isoformat(),
+                        "for_appointment_id": appt_id,
+                    },
+                    "stub-resched-avail-2",
+                )
+                return
+            yield _tool_call_response(
+                "propose_confirmation",
+                {"appointment_id": appt_id},
+                "stub-propose-confirm-2",
+            )
+            return
+
+        # 7. Availability search
         if any(
             k in lower
             for k in (
@@ -263,6 +480,47 @@ class StubChatLlm(BaseLlm):
             "check accepted insurance plans, or answer clinic questions."
         )
 
+    def _maybe_chain_after_verify(
+        self,
+        tool_name: str,
+        resp: dict[str, Any],
+        lower_user_text: str,
+    ) -> LlmResponse | None:
+        if tool_name != "verify_patient" or resp.get("status") != "ok":
+            return None
+        appts = resp.get("appointments") or []
+        if not appts or not isinstance(appts[0], dict):
+            return None
+        first = appts[0]
+        appt_id = str(first.get("appointment_id") or first.get("id") or "")
+        if not appt_id or first.get("status") == "cancelled" or first.get("is_past"):
+            return None
+        if "cancel" in lower_user_text:
+            return _tool_call_response(
+                "propose_cancellation",
+                {"appointment_id": appt_id},
+                "stub-propose-cancel-1",
+            )
+        if "reschedule" in lower_user_text:
+            today = self._clock.now().date()
+            return _tool_call_response(
+                "find_available_slots",
+                {
+                    "type_id": str(first.get("type_id", AppointmentTypeId.FOLLOW_UP.value)),
+                    "date_from": today.isoformat(),
+                    "date_to": (today + timedelta(days=7)).isoformat(),
+                    "for_appointment_id": appt_id,
+                },
+                "stub-resched-avail-1",
+            )
+        if "confirm" in lower_user_text and "verify" not in lower_user_text:
+            return _tool_call_response(
+                "propose_confirmation",
+                {"appointment_id": appt_id},
+                "stub-propose-confirm-1",
+            )
+        return None
+
     def _render_after_tool(
         self,
         tool_name: str,
@@ -279,18 +537,24 @@ class StubChatLlm(BaseLlm):
             labels = ", ".join(str(s.get("display_label", "")) for s in slots[:4])
             return _text_response(
                 f"Here are upcoming available times in America/Denver: {labels}. "
-                "Select a slot card or let me know your preferred time, full name, and DOB."
+                "Select a slot card below to continue."
             )
 
-        if tool_name == "propose_booking":
-            readback = str(resp.get("readback", "Please confirm your booking."))
+        if tool_name in (
+            "propose_booking",
+            "propose_reschedule",
+            "propose_cancellation",
+            "propose_confirmation",
+            "propose_replacement",
+        ):
+            readback = str(resp.get("readback", "Please confirm your appointment change."))
             patient_rb = resp.get("patient_readback")
-            if patient_rb:
-                return _text_response(
-                    f"Please confirm: {readback} Patient: {patient_rb}. "
-                    "Click Confirm or reply yes to book."
-                )
-            return _text_response(f"Please confirm: {readback}")
+            advisory = resp.get("advisory_note")
+            extra = f" Patient: {patient_rb}." if patient_rb else ""
+            adv = f" Note: {advisory}" if advisory else ""
+            return _text_response(
+                f"Please review and confirm: {readback}{extra}{adv} Select Confirm or Change below."
+            )
 
         if tool_name == "check_insurance":
             ins_status = resp.get("insurance_status") or resp.get("status")
@@ -319,6 +583,22 @@ class StubChatLlm(BaseLlm):
                 f"{resp.get('clinic_phone', '(303) 555-0142')} during office hours "
                 f"({resp.get('office_hours_summary', '')})."
             )
+
+        if tool_name == "commit_pending_action":
+            if resp.get("status") == "blocked":
+                default_blocked = (
+                    "Please confirm explicitly with a plain yes before I complete this change."
+                )
+                return _text_response(str(resp.get("message", default_blocked)))
+            if resp.get("status") == "ok":
+                code = resp.get("confirmation_code")
+                if code:
+                    return _text_response(
+                        f"All set! Your confirmation code is {code}. "
+                        "Please save or copy it before ending chat."
+                    )
+                return _text_response("All set! Your appointment change has been completed.")
+            return _text_response(str(resp.get("message", "Your request is being verified.")))
 
         if tool_name == "verify_patient":
             appts = resp.get("appointments") or []

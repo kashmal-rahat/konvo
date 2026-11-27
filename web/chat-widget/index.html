@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Riverbend General Hospital — Outpatient Scheduling</title>
+    <link rel="stylesheet" href="/demo.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="site-header-inner">
+        <h1 class="site-title">Riverbend General Hospital</h1>
+        <p class="site-subtitle">Outpatient Scheduling Desk &middot; (303) 555-0142</p>
+      </div>
+    </header>
+    <main class="page-main">
+      <section aria-label="Scheduling assistant">
+        <riverbend-chat-widget></riverbend-chat-widget>
+      </section>
+      <aside class="info-card" aria-label="Clinic information">
+        <h2>Outpatient Clinic Details</h2>
+        <p>
+          <strong>Location:</strong> 400 Harbor Mill Road, Suite 210, Riverbend, CO 80000
+        </p>
+        <p>
+          <strong>Hours (Mountain Time):</strong>
+        </p>
+        <ul>
+          <li>Mon&ndash;Wed &amp; Fri: 8:00 AM &ndash; 5:00 PM</li>
+          <li>Thursday: 8:00 AM &ndash; 7:00 PM</li>
+          <li>Saturday: 9:00 AM &ndash; 1:00 PM</li>
+          <li>Sunday: Closed</li>
+        </ul>
+        <div class="emergency-note">
+          <strong>Medical Emergency?</strong> Call <strong>911</strong> immediately or go to the
+          nearest emergency room. For mental health crisis support, call or text
+          <strong>988</strong>.
+        </div>
+      </aside>
+    </main>
+    <script type="module" src="/src/index.ts"></script>
+  </body>
+</html>

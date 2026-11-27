@@ -672,7 +672,7 @@ class ChatService:
                                         )
                                     elif (
                                         fname in _PROPOSE_TOOL_NAMES
-                                        and resp.get("status") == "proposed"
+                                        and resp.get("status") == "pending_confirmation"
                                     ):
                                         proposed_in_turn = True
                                     elif fname == "request_staff_handoff":
@@ -848,7 +848,13 @@ class ChatService:
                             pending.to_summary().model_dump(mode="json"),
                         )
 
-            yield format_sse_event(ChatSseEventType.DONE, {"degraded": False})
+            done_payload: dict[str, Any] = {"degraded": False}
+            if last_commit_result is not None:
+                action_type = _resolve_action_type(last_commit_result)
+                _, outcome_meta = _format_button_outcome_message(action_type, last_commit_result)
+                done_payload["outcome"] = outcome_meta
+
+            yield format_sse_event(ChatSseEventType.DONE, done_payload)
         finally:
             with contextlib.suppress(Exception):
                 await self.release_turn_lease(lease)

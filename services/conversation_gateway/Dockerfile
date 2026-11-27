@@ -1,6 +1,20 @@
-# Multi-stage distroless non-root image for conversation-gateway (Python 3.13 + uv workspace).
+# Multi-stage distroless non-root image for conversation-gateway (Python 3.13 + uv workspace + Lit widget).
 # Build from the repository root:
 #   docker build -f services/conversation_gateway/Dockerfile -t conversation-gateway .
+
+FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS widget-builder
+
+WORKDIR /widget
+
+COPY web/chat-widget/package.json web/chat-widget/package-lock.json ./
+RUN npm ci
+
+COPY web/chat-widget/tsconfig.json web/chat-widget/vite.config.ts ./
+COPY web/chat-widget/index.html web/chat-widget/embed-test.html ./
+COPY web/chat-widget/demo.css web/chat-widget/embed-test.css ./
+COPY web/chat-widget/src ./src
+RUN npm run build && rm -f /widget/dist/*.map
+
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS builder
 
@@ -54,10 +68,12 @@ COPY --from=builder --chown=nonroot:nonroot /app/.venv /app/.venv
 COPY --from=builder --chown=nonroot:nonroot /app/config/seed/riverbend-seed-data.json /app/config/seed/riverbend-seed-data.json
 COPY --from=builder --chown=nonroot:nonroot /app/services/conversation_gateway/alembic /app/services/conversation_gateway/alembic
 COPY --from=builder --chown=nonroot:nonroot /app/services/conversation_gateway/alembic.ini /app/services/conversation_gateway/alembic.ini
+COPY --from=widget-builder --chown=nonroot:nonroot /widget/dist /app/widget-dist
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     SEED_DATA_PATH="/app/config/seed/riverbend-seed-data.json" \
+    WIDGET_DIST_DIR="/app/widget-dist" \
     ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false \
     OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=NO_CONTENT \
     PORT=8080

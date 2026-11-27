@@ -164,3 +164,25 @@ def test_validate_startup_guards_allows_local_stub_without_gcp_credentials() -> 
     )
     assert ok is True
     assert reason is None
+
+
+@pytest.mark.unit
+def test_cors_allowed_origins_env_parses_csv_and_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_ENV", "local")
+    monkeypatch.setenv("LLM_MODE", "stub")
+    monkeypatch.setenv("HASH_HMAC_KEY", "test-hash-key")
+    monkeypatch.setenv("SESSION_COOKIE_KEY", "test-cookie-key")
+    monkeypatch.setenv(
+        "CORS_ALLOWED_ORIGINS",
+        "http://localhost:8000, http://127.0.0.1:8000/",
+    )
+    s_csv = GatewaySettings()
+    assert s_csv.cors_allowed_origins == ["http://localhost:8000", "http://127.0.0.1:8000"]
+
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", '["http://localhost:5173/"]')
+    s_json = GatewaySettings()
+    assert s_json.cors_allowed_origins == ["http://localhost:5173"]
+
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "[not-valid-json")
+    with pytest.raises(ValidationError, match="CORS_ALLOWED_ORIGINS"):
+        GatewaySettings()

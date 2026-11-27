@@ -63,9 +63,10 @@ _TERMINAL_COMMIT_ERROR_CODES = frozenset(
 )
 
 
-def _unknown_outcome_response() -> dict[str, Any]:
+def _unknown_outcome_response(action_type: PendingActionType) -> dict[str, Any]:
     return {
         "status": "unknown",
+        "action_type": action_type.value,
         "code": AgentToolCode.OUTCOME_UNKNOWN.value,
         "retryable": True,
         "message": (
@@ -342,6 +343,7 @@ async def execute_pending_action(
         if exc.code == ErrorCode.IDEMPOTENCY_IN_PROGRESS:
             return {
                 "status": "unknown",
+                "action_type": pending.action_type.value,
                 "code": ErrorCode.IDEMPOTENCY_IN_PROGRESS.value,
                 "retryable": True,
                 "message": (
@@ -355,11 +357,11 @@ async def execute_pending_action(
     except SchedulingApiTransportError:
         # Never claim a write failed when timeout/transport/malformed-2xx leaves outcome unknown;
         # keep pending_action intact so reconciliation reuses the exact same Idempotency-Key.
-        return _unknown_outcome_response()
+        return _unknown_outcome_response(pending.action_type)
     except Exception as exc:
         if request_sent:
             logger.error("commit_post_send_unexpected_error", error_type=type(exc).__name__)
-            return _unknown_outcome_response()
+            return _unknown_outcome_response(pending.action_type)
         return map_api_error(exc, state=target_state, appointment_id=appt_id)
 
 

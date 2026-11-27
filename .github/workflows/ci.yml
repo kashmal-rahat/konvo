@@ -50,6 +50,25 @@ jobs:
       - name: Import-linter architectural boundaries
         run: uv run lint-imports
 
+      - name: Setup Node.js for chat widget
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/chat-widget/package-lock.json
+
+      - name: Install chat widget dependencies
+        run: npm --prefix web/chat-widget ci
+
+      - name: Chat widget ESLint
+        run: npm --prefix web/chat-widget run lint
+
+      - name: Chat widget TypeScript typecheck
+        run: npm --prefix web/chat-widget run typecheck
+
+      - name: Chat widget production bundle check
+        run: npm --prefix web/chat-widget run build
+
       - name: Install and run actionlint (checksum-verified)
         run: |
           ACTIONLINT_VERSION="1.7.12"
@@ -78,7 +97,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   security-deps-and-fs:
-    name: Security — pip-audit & Trivy FS
+    name: Security — pip-audit, npm audit & Trivy FS
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -97,6 +116,16 @@ jobs:
 
       - name: Audit Python dependencies (pip-audit)
         run: uv run pip-audit --skip-editable
+
+      - name: Setup Node.js for npm audit
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/chat-widget/package-lock.json
+
+      - name: Audit chat widget dependencies (npm audit)
+        run: npm --prefix web/chat-widget audit
 
       - name: Trivy filesystem scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -123,7 +152,7 @@ jobs:
       - name: Initialize CodeQL
         uses: github/codeql-action/init@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # codeql-bundle-v2.27.6
         with:
-          languages: python
+          languages: python, javascript-typescript
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # codeql-bundle-v2.27.6
@@ -254,3 +283,62 @@ jobs:
         with:
           name: integration-test-results
           path: test-results/
+
+  widget:
+    name: Chat Widget (Vitest, axe-core & Playwright E2E)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/chat-widget/package-lock.json
+
+      - name: Install chat widget dependencies
+        run: npm --prefix web/chat-widget ci
+
+      - name: Run widget lint, typecheck, audit, build, and Vitest + axe-core
+        run: |
+          mkdir -p test-results/junit
+          npm --prefix web/chat-widget run lint
+          npm --prefix web/chat-widget run typecheck
+          npm --prefix web/chat-widget audit
+          npm --prefix web/chat-widget run build
+          npm --prefix web/chat-widget run test:ci
+
+      - name: Install Playwright Chromium browser
+        run: npx --prefix web/chat-widget playwright install --with-deps chromium
+
+      - name: Start isolated E2E stack via docker compose (explicit local stub LLM)
+        env:
+          APP_ENV: local
+          LLM_MODE: stub
+          POSTGRES_PORT: "55432"
+          SCHEDULING_API_PORT: "18001"
+          CONVERSATION_GATEWAY_PORT: "18000"
+          CORS_ALLOWED_ORIGINS: "http://localhost:18000,http://127.0.0.1:18000"
+          CLINIC_CLOCK_OVERRIDE: "2026-12-01T09:00:00-07:00"
+        run: docker compose -p riverbend-e2e up -d --build --wait
+
+      - name: Run Playwright E2E & WCAG 2.2 AA axe-core suite
+        env:
+          E2E_BASE_URL: http://localhost:18000
+        run: npm --prefix web/chat-widget run test:e2e
+
+      - name: Tear down isolated E2E docker compose stack
+        if: always()
+        run: docker compose -p riverbend-e2e down -v
+
+      - name: Upload widget test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: widget-test-results
+          path: test-results/junit/widget-*.xml
