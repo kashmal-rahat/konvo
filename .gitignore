@@ -38,3 +38,7 @@ web/chat-widget/test-results/
 .vscode/
 *.swp
 
+
+# Local test reports (JUnit/coverage). Committed only in M11 from the containerised `make test`:
+# remove this entry or use `git add -f test-results/` at that point (docs/PLAN.md §9.3).
+test-results/
