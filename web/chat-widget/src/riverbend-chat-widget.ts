@@ -19,6 +19,7 @@ export class RiverbendChatWidget extends LitElement {
   static override properties = {
     apiBase: { type: String, attribute: "api-base" },
     widgetTitle: { type: String, attribute: "widget-title" },
+    fallbackContact: { type: String, attribute: "fallback-contact" },
     messages: { state: true },
     pendingAction: { state: true },
     degradedBanner: { state: true },
@@ -35,6 +36,7 @@ export class RiverbendChatWidget extends LitElement {
 
   apiBase = "";
   widgetTitle = "Riverbend Scheduling Assistant";
+  fallbackContact = "";
 
   private messages: ChatMessage[] = [];
   private pendingAction: PendingActionSummary | null = null;
@@ -168,8 +170,10 @@ export class RiverbendChatWidget extends LitElement {
       this.errorMessage = err.message;
       return;
     }
-    this.errorMessage =
-      "We could not reach Riverbend scheduling right now. Please try again or call (303) 555-0142.";
+    const contactSuffix = this.fallbackContact.trim()
+      ? ` or contact ${this.fallbackContact.trim()}`
+      : " or contact the outpatient scheduling desk";
+    this.errorMessage = `We could not reach online scheduling right now. Please try again shortly${contactSuffix}.`;
   }
 
   private async sendText(rawText: string): Promise<void> {
@@ -333,9 +337,12 @@ export class RiverbendChatWidget extends LitElement {
         break;
       case "done": {
         if (sseEvent.data.degraded) {
+          const contactSuffix = this.fallbackContact.trim()
+            ? ` Please contact ${this.fallbackContact.trim()}.`
+            : " Please try again shortly or contact the outpatient scheduling desk.";
           this.degradedBanner =
             sseEvent.data.banner ??
-            "Online scheduling is temporarily unavailable. Please call (303) 555-0142 during office hours.";
+            `Online scheduling is temporarily unavailable.${contactSuffix}`;
         }
         const outcome = sseEvent.data.outcome;
         if (outcome) {
@@ -798,6 +805,7 @@ export class RiverbendChatWidget extends LitElement {
                 role="log"
                 aria-live="polite"
                 aria-relevant="additions text"
+                aria-busy=${this.isStreaming ? "true" : "false"}
                 aria-label="Chat conversation"
                 data-testid="chat-log"
               >
