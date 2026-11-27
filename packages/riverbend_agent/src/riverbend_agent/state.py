@@ -546,3 +546,39 @@ def increment_temp_llm_call_count(state: WritableState) -> int:
     updated = get_temp_llm_call_count(state) + 1
     state[_TEMP_LLM_CALL_COUNT] = updated
     return updated
+
+
+def build_temp_request_context_delta(
+    *,
+    client_ip_hash: str | None = None,
+    session_ref_hash: str | None = None,
+) -> dict[str, Any]:
+    """Build a typed temp: state_delta dict for Runner.run_async without raw key access."""
+    delta: dict[str, Any] = {}
+    if client_ip_hash is not None:
+        delta[_TEMP_CLIENT_IP_HASH] = client_ip_hash
+    if session_ref_hash is not None:
+        delta[_TEMP_SESSION_REF_HASH] = session_ref_hash
+    return delta
+
+
+def extract_commit_state_delta(state: ReadableState) -> dict[str, Any]:
+    """Extract persistent non-PII commit state keys for ADK EventActions(state_delta=...)."""
+    delta: dict[str, Any] = {}
+    for key in (_KEY_PENDING_ACTION, _KEY_LAST_ACTION_OUTCOME, _KEY_VERIFICATION_TOKENS):
+        if key in state:
+            delta[key] = state[key]
+    return delta
+
+
+def build_decline_state_delta(*, outcome: LastActionOutcome) -> dict[str, Any]:
+    """Build a state_delta clearing pending_action and recording a declined LastActionOutcome."""
+    return {
+        _KEY_PENDING_ACTION: None,
+        _KEY_LAST_ACTION_OUTCOME: outcome.model_dump(mode="json"),
+    }
+
+
+def build_clear_pending_state_delta() -> dict[str, Any]:
+    """Build a state_delta clearing pending_action."""
+    return {_KEY_PENDING_ACTION: None}

@@ -125,7 +125,7 @@ uv run pytest evals/ -n auto --num-runs=1   # requires GCP WIF/ADC credentials
 
 ### Definition of Done (Per Milestone)
 * All acceptance criteria in `docs/MILESTONES.md` for that milestone are met.
-* Every test listed for that milestone (and all prior milestones' regression tests) passes with required coverage (`100%` branch on `scheduling_api/domain/`, `≥ 90%` branch on `scheduling_api` and `riverbend_agent`).
+* Every test listed for that milestone (and all prior milestones' regression tests) passes with required coverage (`100%` branch on `scheduling_api/domain/`, `≥ 90%` branch on `scheduling_api` and `riverbend_agent`, and `≥ 80%` branch on `conversation_gateway`, rising to `≥ 90%` in M10).
 * `make lint` and `make typecheck` pass with zero warnings/errors; `import-linter` passes; `gitleaks` finds zero secrets.
 * No hard-coded GCP project IDs, regions, or multi-environment artifacts.
 * `docs/PROGRESS.md` is updated and the milestone is committed cleanly.
@@ -146,4 +146,10 @@ uv run pytest evals/ -n auto --num-runs=1   # requires GCP WIF/ADC credentials
 * Commit gates must bind the affirmation to the user turn immediately after the proposal, and to the same action. Never accept polite words like "thanks" as a yes.
 * The default production factory must wire every resilience wrapper. Test the default path, not only the injected one.
 * Never apply negation or context demotion to suicide, self-harm or overdose phrases. Those short-circuit to 988/911 unconditionally.
+* Leases and TTLs shared across instances must compare against the database's `now()`, never the injected (possibly frozen) `Clock`.
+* Every `BaseSettings` that holds secrets sets `hide_input_in_errors=True`, and startup errors log field names only.
+* If a turn fails after a write tool returned, show the write's deterministic outcome before any degraded or error message.
+* Test regex masking against realistic assistant messages (dates, weekdays, all-letter codes), not just the target pattern.
+* Record spike results by pasting the committed script's actual output, and mark anything the script doesn't show as unverified.
+* Any masking or redaction that relies on known values must collect them from every write path, typed and button, and be tested through the real endpoint.
 

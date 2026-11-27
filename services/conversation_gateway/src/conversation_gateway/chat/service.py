@@ -1,0 +1,915 @@
+"""Chat turn orchestration: direct zero-LLM button commits, SSE streaming, and shielded writes."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import secrets
+from collections.abc import AsyncGenerator
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+import structlog
+from google.adk.agents import LlmAgent, RunConfig
+from google.adk.agents.run_config import StreamingMode  # type: ignore[attr-defined]
+from google.adk.events import Event, EventActions
+from google.adk.runners import Runner
+from google.adk.sessions import BaseSessionService
+from google.genai import types
+from opentelemetry import trace
+
+from conversation_gateway.chat.sse import format_sse_event
+from conversation_gateway.config import GatewaySettings
+from conversation_gateway.degraded import DegradedResponder
+from conversation_gateway.persistence.session_lock import SessionLease, SessionLockStore
+from conversation_gateway.security.masking import mask_history_text
+from riverbend_agent.client import SchedulingApiClient
+from riverbend_agent.clock import Clock
+from riverbend_agent.pending import PendingAction, PendingActionSealer
+from riverbend_agent.policy.guards import ConfirmationSignal, check_commit_allowed
+from riverbend_agent.policy.redaction import redact_output
+from riverbend_agent.resilience import (
+    capture_reconciled_commit,
+    shielded_execute_pending_action,
+)
+from riverbend_agent.state import (
+    LastActionOutcome,
+    build_clear_pending_state_delta,
+    build_decline_state_delta,
+    build_temp_request_context_delta,
+    extract_commit_state_delta,
+    get_last_action_outcome,
+    get_pending_action,
+    set_last_action_outcome,
+    set_temp_request_context,
+)
+from riverbend_agent.tools._common import ToolDependencies
+from riverbend_contracts import (
+    ChatActionEventInput,
+    ChatActionEventType,
+    ChatHistoryItem,
+    ChatHistoryResponse,
+    ChatSseEventType,
+    ErrorCode,
+    PendingActionType,
+)
+
+logger = structlog.get_logger(__name__)
+
+_PROPOSE_TOOL_NAMES = frozenset(
+    {
+        "propose_booking",
+        "propose_reschedule",
+        "propose_cancellation",
+        "propose_confirmation",
+        "propose_replacement",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class TurnRequestContext:
+    """Per-request hashed metadata forwarded from gateway HTTP layer into a turn."""
+
+    session_id: str
+    session_ref_hash: str
+    client_ip_hash: str
+
+
+def _format_button_outcome_message(
+    action_type: PendingActionType,
+    result: dict[str, Any],
+) -> tuple[str, dict[str, Any]]:
+    """Build a deterministic patient-facing message and structured outcome metadata."""
+    status = str(result.get("status", "error"))
+    if status == "ok":
+        if action_type == PendingActionType.BOOK:
+            appt = result.get("appointment") or {}
+            code = str(result.get("confirmation_code") or appt.get("confirmation_code") or "")
+            type_name = str(appt.get("type_name") or "Appointment")
+            display_time = str(appt.get("display_time") or "")
+            msg = f"Booked: {type_name}, {display_time}. Confirmation code {code}."
+            return msg, {
+                "status": "succeeded",
+                "action_type": action_type.value,
+                "confirmation_code": code,
+                "appointment_id": appt.get("id"),
+            }
+        if action_type == PendingActionType.RESCHEDULE:
+            appt = result.get("appointment") or {}
+            code = str(result.get("confirmation_code") or appt.get("confirmation_code") or "")
+            type_name = str(appt.get("type_name") or "Appointment")
+            display_time = str(appt.get("display_time") or "")
+            msg = (
+                f"Rescheduled: {type_name} to {display_time}. "
+                f"Your confirmation code remains {code}."
+            )
+            return msg, {
+                "status": "succeeded",
+                "action_type": action_type.value,
+                "confirmation_code": code,
+                "appointment_id": appt.get("id"),
+            }
+        if action_type == PendingActionType.CANCEL:
+            appt = result.get("appointment") or {}
+            type_name = str(appt.get("type_name") or "Appointment")
+            display_time = str(appt.get("display_time") or "")
+            msg = f"Cancelled: {type_name} on {display_time}."
+            return msg, {
+                "status": "succeeded",
+                "action_type": action_type.value,
+                "appointment_id": appt.get("id"),
+            }
+        if action_type == PendingActionType.CONFIRM:
+            appt = result.get("appointment") or {}
+            type_name = str(appt.get("type_name") or "Appointment")
+            display_time = str(appt.get("display_time") or "")
+            msg = f"Confirmed attendance: {type_name} on {display_time}."
+            return msg, {
+                "status": "succeeded",
+                "action_type": action_type.value,
+                "appointment_id": appt.get("id"),
+            }
+        # REPLACE
+        new_appt = result.get("new_appointment") or {}
+        code = str(result.get("confirmation_code") or new_appt.get("confirmation_code") or "")
+        type_name = str(new_appt.get("type_name") or "Appointment")
+        display_time = str(new_appt.get("display_time") or "")
+        msg = (
+            f"Replaced: cancelled your previous appointment and booked {type_name}, "
+            f"{display_time}. New confirmation code {code}."
+        )
+        return msg, {
+            "status": "succeeded",
+            "action_type": action_type.value,
+            "confirmation_code": code,
+            "appointment_id": new_appt.get("id"),
+        }
+
+    if status == "unknown":
+        msg = (
+            "Your scheduling request was submitted, but its final confirmation could not be "
+            "verified right away. Please wait a moment and check your appointment status, "
+            "or try confirming again—we will not double-book your request."
+        )
+        return msg, {
+            "status": "unknown",
+            "action_type": action_type.value,
+            "code": str(result.get("code", "outcome_unknown")),
+        }
+
+    err_code = str(result.get("code", "error"))
+    if err_code == ErrorCode.VERIFICATION_EXPIRED.value:
+        msg = (
+            "Your appointment verification has expired after 15 minutes. "
+            "Please share your confirmation code (or full name and date of birth) "
+            "to verify again and complete this change."
+        )
+    elif err_code in (ErrorCode.SLOT_EXPIRED.value, ErrorCode.SLOT_UNAVAILABLE.value):
+        msg = (
+            "That time slot is no longer available or has expired. "
+            "Let me know what day or time works for you so we can pick a fresh open slot."
+        )
+    elif err_code == ErrorCode.PRECONDITION_FAILED.value:
+        msg = (
+            "Your appointment was updated since this change was prepared. "
+            "Please ask me to look it up again so we can prepare a fresh confirmation."
+        )
+    else:
+        msg = str(
+            result.get(
+                "message",
+                "We could not complete that request. Please review the details and try again.",
+            )
+        )
+    return msg, {
+        "status": "failed",
+        "action_type": action_type.value,
+        "code": err_code,
+    }
+
+
+def _event_timestamp(raw_ts: float | None, fallback: datetime) -> datetime:
+    if raw_ts is None:
+        return fallback
+    return datetime.fromtimestamp(raw_ts, tz=UTC)
+
+
+def _collect_confirmation_codes_from_obj(obj: object, out: set[str]) -> None:
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            if key == "confirmation_code" and isinstance(value, str) and value.strip():
+                out.add(value.strip())
+            else:
+                _collect_confirmation_codes_from_obj(value, out)
+    elif isinstance(obj, list):
+        for item in obj:
+            _collect_confirmation_codes_from_obj(item, out)
+
+
+def _outcome_custom_metadata(outcome_meta: dict[str, Any]) -> dict[str, Any] | None:
+    """Attach confirmation code metadata to gateway-written outcome events for /history masking."""
+    code = outcome_meta.get("confirmation_code")
+    if isinstance(code, str) and code.strip():
+        return {"confirmation_codes": [code.strip()]}
+    return None
+
+
+def _extract_session_confirmation_codes(events: list[Event]) -> set[str]:
+    codes: set[str] = set()
+    for event in events:
+        if isinstance(event.custom_metadata, dict):
+            raw_codes = event.custom_metadata.get("confirmation_codes")
+            if isinstance(raw_codes, list):
+                for item in raw_codes:
+                    if isinstance(item, str) and item.strip():
+                        codes.add(item.strip())
+        if not event.content or not event.content.parts:
+            continue
+        for part in event.content.parts:
+            if part.function_call is not None and part.function_call.args:
+                _collect_confirmation_codes_from_obj(part.function_call.args, codes)
+            if part.function_response is not None and part.function_response.response:
+                _collect_confirmation_codes_from_obj(part.function_response.response, codes)
+    return codes
+
+
+def _resolve_action_type(
+    result: dict[str, Any],
+    state_delta: dict[str, Any] | None = None,
+    fallback: PendingActionType = PendingActionType.BOOK,
+) -> PendingActionType:
+    valid_values = {t.value for t in PendingActionType}
+    raw = result.get("action_type")
+    if isinstance(raw, str) and raw in valid_values:
+        return PendingActionType(raw)
+    if state_delta is not None:
+        last_out = state_delta.get("last_action_outcome")
+        if isinstance(last_out, dict):
+            raw_out = last_out.get("action_type")
+            if isinstance(raw_out, str) and raw_out in valid_values:
+                return PendingActionType(raw_out)
+    return fallback
+
+
+class ChatService:
+    """Coordinates ADK Runner turns, direct zero-LLM button commits, and masked history."""
+
+    def __init__(
+        self,
+        *,
+        settings: GatewaySettings,
+        agent: LlmAgent,
+        session_service: BaseSessionService,
+        lock_store: SessionLockStore,
+        api_client: SchedulingApiClient,
+        clock: Clock,
+        sealer: PendingActionSealer,
+        degraded_responder: DegradedResponder,
+    ) -> None:
+        self._settings = settings
+        self._agent = agent
+        self._session_service = session_service
+        self._lock_store = lock_store
+        self._api_client = api_client
+        self._clock = clock
+        self._sealer = sealer
+        self._degraded = degraded_responder
+        self._agent_settings = settings.to_agent_settings()
+        self._runner = Runner(
+            agent=agent,
+            app_name=settings.adk_app_name,
+            session_service=session_service,
+        )
+        self._tool_deps = ToolDependencies(
+            client=api_client,
+            clock=clock,
+            sealer=sealer,
+            settings=self._agent_settings,
+        )
+
+    async def acquire_turn_lease(self, session_id: str) -> SessionLease:
+        """Acquire the per-session row lease before streaming a typed or button turn."""
+        return await self._lock_store.acquire(
+            session_id,
+            ttl_seconds=self._settings.session_lock_ttl_seconds,
+            retry_interval_seconds=self._settings.session_lock_retry_seconds,
+            wait_timeout_seconds=self._settings.session_lock_wait_timeout_seconds,
+        )
+
+    async def release_turn_lease(self, lease: SessionLease) -> None:
+        """Safely release a held session lease (owner-checked, shielded from cancel)."""
+        try:
+            async with asyncio.timeout(3.0):
+                await asyncio.shield(self._lock_store.release(lease))
+        except Exception as exc:
+            logger.warning("session_lease_release_failed", error_type=type(exc).__name__)
+
+    async def ensure_adk_session(self, session_id: str) -> None:
+        """Create the backing ADK session row if it does not yet exist."""
+        existing = await self._session_service.get_session(
+            app_name=self._settings.adk_app_name,
+            user_id=session_id,
+            session_id=session_id,
+        )
+        if existing is None:
+            await self._session_service.create_session(
+                app_name=self._settings.adk_app_name,
+                user_id=session_id,
+                session_id=session_id,
+            )
+
+    async def get_history(self, session_id: str) -> ChatHistoryResponse:
+        """Return masked user/assistant messages and any unexpired PendingActionSummary."""
+        session = await self._session_service.get_session(
+            app_name=self._settings.adk_app_name,
+            user_id=session_id,
+            session_id=session_id,
+        )
+        if session is None:
+            return ChatHistoryResponse(messages=[], pending_action=None)
+
+        now = self._clock.now()
+        known_codes = _extract_session_confirmation_codes(list(session.events))
+        items: list[ChatHistoryItem] = []
+        for event in session.events:
+            if not event.content or not event.content.parts:
+                continue
+            # Omit internal tool calls / function responses from user-facing history
+            texts = [
+                part.text
+                for part in event.content.parts
+                if part.text and not getattr(part, "thought", False)
+            ]
+            if not texts:
+                continue
+            joined = "\n".join(texts).strip()
+            if not joined:
+                continue
+            role: Literal["user", "assistant"] = (
+                "user" if event.author == "user" or event.content.role == "user" else "assistant"
+            )
+            items.append(
+                ChatHistoryItem(
+                    role=role,
+                    text=mask_history_text(
+                        redact_output(joined),
+                        role=role,
+                        known_codes=known_codes,
+                        now=now,
+                    ),
+                    timestamp=_event_timestamp(event.timestamp, now),
+                )
+            )
+
+        pending = get_pending_action(session.state)
+        pending_summary = (
+            pending.to_summary() if pending is not None and not pending.is_expired(now) else None
+        )
+        return ChatHistoryResponse(messages=items, pending_action=pending_summary)
+
+    async def _append_text_only_exchange(
+        self,
+        *,
+        session_id: str,
+        user_text: str,
+        model_text: str,
+        state_delta: dict[str, Any] | None = None,
+        custom_metadata: dict[str, Any] | None = None,
+    ) -> None:
+        """Append text-only user + model events with state_delta (ZERO synthetic functionCall)."""
+        session = await self._session_service.get_session(
+            app_name=self._settings.adk_app_name,
+            user_id=session_id,
+            session_id=session_id,
+        )
+        if session is None:
+            return
+        inv_id = f"btn-{secrets.token_urlsafe(8)}"
+        await self._session_service.append_event(
+            session,
+            Event(
+                invocation_id=inv_id,
+                author="user",
+                content=types.Content(
+                    role="user",
+                    parts=[types.Part.from_text(text=user_text)],
+                ),
+            ),
+        )
+        await self._session_service.append_event(
+            session,
+            Event(
+                invocation_id=inv_id,
+                author=self._agent.name,
+                content=types.Content(
+                    role="model",
+                    parts=[types.Part.from_text(text=model_text)],
+                ),
+                actions=EventActions(state_delta=state_delta or {}),
+                custom_metadata=custom_metadata,
+            ),
+        )
+
+    async def stream_button_turn(
+        self,
+        *,
+        ctx: TurnRequestContext,
+        action: ChatActionEventInput,
+        lease: SessionLease,
+    ) -> AsyncGenerator[str]:
+        """Execute a Confirm/Decline button directly with ZERO LLM calls and ZERO functionCall."""
+        span = trace.get_current_span()
+        if span.is_recording():
+            span.set_attribute("riverbend.session_ref_hash", ctx.session_ref_hash)
+            span.set_attribute("riverbend.turn_mode", f"button_{action.event.value}")
+
+        try:
+            session = await self._session_service.get_session(
+                app_name=self._settings.adk_app_name,
+                user_id=ctx.session_id,
+                session_id=ctx.session_id,
+            )
+            if session is None:
+                yield format_sse_event(
+                    ChatSseEventType.ERROR,
+                    {"code": ErrorCode.SESSION_EXPIRED.value, "message": "Session not found."},
+                )
+                yield format_sse_event(ChatSseEventType.DONE, {"degraded": False})
+                return
+
+            now = self._clock.now()
+            pending = get_pending_action(session.state)
+
+            if action.event == ChatActionEventType.DECLINE:
+                async for chunk in self._handle_button_decline(
+                    ctx=ctx,
+                    pending=pending,
+                    pending_action_id=action.pending_action_id,
+                    now=now,
+                ):
+                    yield chunk
+                return
+
+            async for chunk in self._handle_button_confirm(
+                ctx=ctx,
+                session_state=dict(session.state),
+                pending=pending,
+                pending_action_id=action.pending_action_id,
+                now=now,
+            ):
+                yield chunk
+        finally:
+            await self.release_turn_lease(lease)
+
+    async def _handle_button_decline(
+        self,
+        *,
+        ctx: TurnRequestContext,
+        pending: PendingAction | None,
+        pending_action_id: str,
+        now: datetime,
+    ) -> AsyncGenerator[str]:
+        if pending is None or pending.pending_action_id != pending_action_id.strip():
+            msg = "There is no matching pending change to cancel. How else can I help you?"
+            yield format_sse_event(ChatSseEventType.TOKEN, {"text": msg})
+            yield format_sse_event(
+                ChatSseEventType.DONE,
+                {"degraded": False, "outcome": {"status": "declined"}},
+            )
+            return
+
+        outcome = LastActionOutcome(
+            action_type=pending.action_type,
+            status="declined",
+            summary=f"Declined {pending.action_type.value}: {pending.readback}",
+            appointment_id=pending.args.appointment_id,
+            occurred_at=now,
+        )
+        msg = "No problem—I have not made that change. Let me know what you would like to adjust."
+        await self._append_text_only_exchange(
+            session_id=ctx.session_id,
+            user_text="[pressed Change]",
+            model_text=msg,
+            state_delta=build_decline_state_delta(outcome=outcome),
+        )
+        yield format_sse_event(ChatSseEventType.TOKEN, {"text": msg})
+        yield format_sse_event(
+            ChatSseEventType.DONE,
+            {
+                "degraded": False,
+                "outcome": {
+                    "status": "declined",
+                    "action_type": pending.action_type.value,
+                },
+            },
+        )
+
+    async def _handle_button_confirm(
+        self,
+        *,
+        ctx: TurnRequestContext,
+        session_state: dict[str, Any],
+        pending: PendingAction | None,
+        pending_action_id: str,
+        now: datetime,
+    ) -> AsyncGenerator[str]:
+        decision = check_commit_allowed(
+            session_state,
+            pending_action_id=pending_action_id,
+            confirmation=ConfirmationSignal.from_button(pending_action_id=pending_action_id),
+            now=now,
+            sealer=self._sealer,
+        )
+        if not decision.allowed or pending is None:
+            delta = build_clear_pending_state_delta() if decision.clear_pending else {}
+            msg = (
+                "That confirmation card has expired or is no longer active. "
+                "Please let me know if you would like to pick a fresh slot or try again."
+            )
+            await self._append_text_only_exchange(
+                session_id=ctx.session_id,
+                user_text="[pressed Confirm]",
+                model_text=msg,
+                state_delta=delta,
+            )
+            yield format_sse_event(ChatSseEventType.TOKEN, {"text": msg})
+            yield format_sse_event(
+                ChatSseEventType.DONE,
+                {
+                    "degraded": False,
+                    "outcome": {"status": "failed", "code": decision.code or "invalid"},
+                },
+            )
+            return
+
+        working_state = dict(session_state)
+        set_temp_request_context(
+            working_state,
+            client_ip_hash=ctx.client_ip_hash,
+            session_ref_hash=ctx.session_ref_hash,
+        )
+
+        # Wrap under hard 30 s turn budget while shielding the write + 5 s grace reconciliation
+        # (reraise_cancel=False ensures shielded_execute_pending_action finishes reconciling and
+        # returns the accurate reconciled outcome before state_delta is persisted).
+        try:
+            async with asyncio.timeout(self._settings.turn_timeout_seconds):
+                result = await shielded_execute_pending_action(
+                    pending,
+                    deps=self._tool_deps,
+                    state=working_state,
+                    grace_seconds=self._settings.commit_grace_timeout_seconds,
+                    reconcile_poll_seconds=self._settings.commit_reconcile_poll_seconds,
+                    reraise_cancel=False,
+                )
+        except TimeoutError:
+            set_last_action_outcome(
+                working_state,
+                LastActionOutcome(
+                    action_type=pending.action_type,
+                    status="unknown",
+                    summary=(
+                        f"Submitted {pending.action_type.value} request; final confirmation "
+                        "is still pending verification."
+                    ),
+                    appointment_id=pending.args.appointment_id,
+                    occurred_at=self._clock.now(),
+                ),
+            )
+            result = {
+                "status": "unknown",
+                "code": "outcome_unknown",
+            }
+
+        msg, outcome_meta = _format_button_outcome_message(pending.action_type, result)
+        safe_msg = redact_output(msg)
+        state_delta = extract_commit_state_delta(working_state)
+        await self._append_text_only_exchange(
+            session_id=ctx.session_id,
+            user_text="[pressed Confirm]",
+            model_text=safe_msg,
+            state_delta=state_delta,
+            custom_metadata=_outcome_custom_metadata(outcome_meta),
+        )
+        yield format_sse_event(ChatSseEventType.TOKEN, {"text": safe_msg})
+        yield format_sse_event(
+            ChatSseEventType.DONE,
+            {"degraded": False, "outcome": outcome_meta},
+        )
+
+    async def stream_text_turn(
+        self,
+        *,
+        ctx: TurnRequestContext,
+        user_text: str,
+        lease: SessionLease,
+    ) -> AsyncGenerator[str]:
+        """Stream an ADK Runner turn via SSE under a hard 30 s budget with commit shielding."""
+        span = trace.get_current_span()
+        if span.is_recording():
+            span.set_attribute("riverbend.session_ref_hash", ctx.session_ref_hash)
+            span.set_attribute("riverbend.turn_mode", "typed_text")
+
+        temp_delta = build_temp_request_context_delta(
+            client_ip_hash=ctx.client_ip_hash,
+            session_ref_hash=ctx.session_ref_hash,
+        )
+        user_content = types.Content(role="user", parts=[types.Part.from_text(text=user_text)])
+        run_config = RunConfig(streaming_mode=StreamingMode.SSE)
+
+        streamed_any_text_in_step = False
+        proposed_in_turn = False
+        last_commit_result: dict[str, Any] | None = None
+
+        try:
+            with capture_reconciled_commit() as captured_commits:
+                try:
+                    async with asyncio.timeout(self._settings.turn_timeout_seconds):
+                        async for event in self._runner.run_async(
+                            user_id=ctx.session_id,
+                            session_id=ctx.session_id,
+                            new_message=user_content,
+                            state_delta=temp_delta,
+                            run_config=run_config,
+                        ):
+                            if not event.content or not event.content.parts:
+                                continue
+
+                            for part in event.content.parts:
+                                if part.function_call is not None:
+                                    streamed_any_text_in_step = False
+                                    continue
+
+                                if part.function_response is not None:
+                                    streamed_any_text_in_step = False
+                                    fname = part.function_response.name or ""
+                                    resp = (
+                                        dict(part.function_response.response)
+                                        if isinstance(part.function_response.response, dict)
+                                        else {}
+                                    )
+                                    if fname == "commit_pending_action" and resp.get("status") in (
+                                        "ok",
+                                        "unknown",
+                                    ):
+                                        last_commit_result = resp
+                                    if (
+                                        fname == "find_available_slots"
+                                        and resp.get("status") == "ok"
+                                        and resp.get("slots")
+                                    ):
+                                        yield format_sse_event(
+                                            ChatSseEventType.SLOTS,
+                                            {
+                                                "type_id": resp.get("type_id"),
+                                                "time_zone": resp.get("time_zone"),
+                                                "days": resp.get("days", []),
+                                                "slots": resp.get("slots", []),
+                                                "next_cursor": resp.get("next_cursor"),
+                                            },
+                                        )
+                                    elif (
+                                        fname in _PROPOSE_TOOL_NAMES
+                                        and resp.get("status") == "proposed"
+                                    ):
+                                        proposed_in_turn = True
+                                    elif fname == "request_staff_handoff":
+                                        yield format_sse_event(
+                                            ChatSseEventType.HANDOFF,
+                                            {
+                                                "clinic_phone": resp.get(
+                                                    "clinic_phone", self._degraded.clinic_phone
+                                                ),
+                                                "office_hours_summary": resp.get(
+                                                    "office_hours_summary",
+                                                    self._degraded.office_hours_summary,
+                                                ),
+                                                "callback_available": False,
+                                            },
+                                        )
+                                    continue
+
+                                if part.text and not getattr(part, "thought", False):
+                                    is_partial = bool(event.partial)
+                                    if is_partial:
+                                        cleaned = redact_output(part.text)
+                                        if cleaned:
+                                            streamed_any_text_in_step = True
+                                            yield format_sse_event(
+                                                ChatSseEventType.TOKEN, {"text": cleaned}
+                                            )
+                                    elif not streamed_any_text_in_step:
+                                        cleaned = redact_output(part.text)
+                                        if cleaned:
+                                            yield format_sse_event(
+                                                ChatSseEventType.TOKEN, {"text": cleaned}
+                                            )
+                except (TimeoutError, asyncio.CancelledError) as exc:
+                    if captured_commits:
+                        # Stream deterministic outcome immediately; persist reconciled commit state
+                        # best-effort so a DB error never hides the patient's confirmation code.
+                        captured = captured_commits[-1]
+                        action_type = _resolve_action_type(captured.result, captured.state_delta)
+                        msg, outcome_meta = _format_button_outcome_message(
+                            action_type, captured.result
+                        )
+                        safe_msg = redact_output(msg)
+                        yield format_sse_event(ChatSseEventType.TOKEN, {"text": safe_msg})
+                        try:
+                            async with asyncio.timeout(5.0):
+                                session = await self._session_service.get_session(
+                                    app_name=self._settings.adk_app_name,
+                                    user_id=ctx.session_id,
+                                    session_id=ctx.session_id,
+                                )
+                                if session is not None:
+                                    await self._session_service.append_event(
+                                        session,
+                                        Event(
+                                            invocation_id=f"reconcile-{secrets.token_urlsafe(8)}",
+                                            author=self._agent.name,
+                                            content=types.Content(
+                                                role="model",
+                                                parts=[types.Part.from_text(text=safe_msg)],
+                                            ),
+                                            actions=EventActions(state_delta=captured.state_delta),
+                                            custom_metadata=_outcome_custom_metadata(outcome_meta),
+                                        ),
+                                    )
+                        except Exception as persist_exc:
+                            logger.warning(
+                                "reconcile_commit_persist_failed",
+                                error_type=type(persist_exc).__name__,
+                            )
+                        yield format_sse_event(
+                            ChatSseEventType.DONE,
+                            {"degraded": False, "outcome": outcome_meta},
+                        )
+                        return
+
+                    if last_commit_result is not None:
+                        action_type = _resolve_action_type(last_commit_result)
+                        msg, outcome_meta = _format_button_outcome_message(
+                            action_type, last_commit_result
+                        )
+                        safe_msg = redact_output(msg)
+                        yield format_sse_event(ChatSseEventType.TOKEN, {"text": safe_msg})
+                        await self._persist_post_commit_recovery(
+                            session_id=ctx.session_id,
+                            action_type=action_type,
+                            safe_msg=safe_msg,
+                            outcome_meta=outcome_meta,
+                        )
+                        yield format_sse_event(
+                            ChatSseEventType.DONE,
+                            {"degraded": False, "outcome": outcome_meta},
+                        )
+                        return
+
+                    if isinstance(exc, asyncio.CancelledError):
+                        raise
+
+                    logger.warning(
+                        "chat_turn_timeout",
+                        session_ref_hash=ctx.session_ref_hash,
+                        timeout_seconds=self._settings.turn_timeout_seconds,
+                    )
+                    yield format_sse_event(
+                        ChatSseEventType.ERROR,
+                        {
+                            "code": "turn_timeout",
+                            "message": (
+                                "That request took longer than expected. Please try again, or "
+                                f"call {self._degraded.clinic_phone} for immediate scheduling help."
+                            ),
+                        },
+                    )
+                    yield format_sse_event(ChatSseEventType.DONE, {"degraded": False})
+                    return
+                except Exception as exc:
+                    # Degraded-mode fallback (model/upstream outage -> static FAQ + banner)
+                    logger.error(
+                        "chat_turn_degraded_fallback",
+                        session_ref_hash=ctx.session_ref_hash,
+                        error_type=type(exc).__name__,
+                    )
+                    if span.is_recording():
+                        span.set_attribute("riverbend.degraded", True)
+                    if last_commit_result is not None:
+                        # A write tool already returned before the follow-up model failed:
+                        # stream its deterministic outcome + code BEFORE persisting or banner.
+                        action_type = _resolve_action_type(last_commit_result)
+                        msg, outcome_meta = _format_button_outcome_message(
+                            action_type, last_commit_result
+                        )
+                        safe_msg = redact_output(msg)
+                        yield format_sse_event(ChatSseEventType.TOKEN, {"text": safe_msg})
+                        await self._persist_post_commit_recovery(
+                            session_id=ctx.session_id,
+                            action_type=action_type,
+                            safe_msg=safe_msg,
+                            outcome_meta=outcome_meta,
+                        )
+                        yield format_sse_event(
+                            ChatSseEventType.TOKEN,
+                            {"text": f"\n\n{self._degraded.banner()}"},
+                        )
+                        yield format_sse_event(
+                            ChatSseEventType.DONE,
+                            {
+                                "degraded": True,
+                                "banner": self._degraded.banner(),
+                                "outcome": outcome_meta,
+                            },
+                        )
+                        return
+                    fallback_text = self._degraded.reply(user_text)
+                    yield format_sse_event(ChatSseEventType.TOKEN, {"text": fallback_text})
+                    yield format_sse_event(
+                        ChatSseEventType.DONE,
+                        {"degraded": True, "banner": self._degraded.banner()},
+                    )
+                    return
+
+            # Emit pending_action card directly from stored PendingAction state (never prose)
+            if proposed_in_turn:
+                latest = await self._session_service.get_session(
+                    app_name=self._settings.adk_app_name,
+                    user_id=ctx.session_id,
+                    session_id=ctx.session_id,
+                )
+                if latest is not None:
+                    pending = get_pending_action(latest.state)
+                    if pending is not None and not pending.is_expired(self._clock.now()):
+                        yield format_sse_event(
+                            ChatSseEventType.PENDING_ACTION,
+                            pending.to_summary().model_dump(mode="json"),
+                        )
+
+            yield format_sse_event(ChatSseEventType.DONE, {"degraded": False})
+        finally:
+            with contextlib.suppress(Exception):
+                await self.release_turn_lease(lease)
+
+    async def _persist_post_commit_recovery(
+        self,
+        *,
+        session_id: str,
+        action_type: PendingActionType,
+        safe_msg: str,
+        outcome_meta: dict[str, Any],
+    ) -> None:
+        """Best-effort persistence of a deterministic post-commit confirmation message."""
+        try:
+            async with asyncio.timeout(5.0):
+                session = await self._session_service.get_session(
+                    app_name=self._settings.adk_app_name,
+                    user_id=session_id,
+                    session_id=session_id,
+                )
+                if session is None:
+                    return
+                existing_outcome = get_last_action_outcome(session.state)
+                state_delta: dict[str, Any] = {}
+                if existing_outcome is None:
+                    code_val = outcome_meta.get("confirmation_code")
+                    code_last4 = (
+                        str(code_val)[-4:]
+                        if isinstance(code_val, str) and len(code_val) >= 4
+                        else None
+                    )
+                    outcome_status: Literal["succeeded", "unknown"] = (
+                        "succeeded" if outcome_meta.get("status") == "succeeded" else "unknown"
+                    )
+                    temp_state: dict[str, Any] = {}
+                    set_last_action_outcome(
+                        temp_state,
+                        LastActionOutcome(
+                            action_type=action_type,
+                            status=outcome_status,
+                            summary=safe_msg[:200],
+                            code_last4=code_last4,
+                            occurred_at=self._clock.now(),
+                        ),
+                    )
+                    state_delta = extract_commit_state_delta(temp_state)
+                await self._session_service.append_event(
+                    session,
+                    Event(
+                        invocation_id=f"post-commit-{secrets.token_urlsafe(8)}",
+                        author=self._agent.name,
+                        content=types.Content(
+                            role="model",
+                            parts=[types.Part.from_text(text=safe_msg)],
+                        ),
+                        actions=EventActions(state_delta=state_delta),
+                        custom_metadata=_outcome_custom_metadata(outcome_meta),
+                    ),
+                )
+        except Exception as exc:
+            logger.warning(
+                "post_commit_recovery_persist_failed",
+                error_type=type(exc).__name__,
+            )

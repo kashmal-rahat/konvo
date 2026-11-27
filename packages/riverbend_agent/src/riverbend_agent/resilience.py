@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import time
 from collections import deque
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -24,7 +25,12 @@ from pydantic import ConfigDict, Field
 
 from riverbend_agent.clock import Clock
 from riverbend_agent.pending import PendingAction
-from riverbend_agent.state import LastActionOutcome, WritableState, set_last_action_outcome
+from riverbend_agent.state import (
+    LastActionOutcome,
+    WritableState,
+    extract_commit_state_delta,
+    set_last_action_outcome,
+)
 from riverbend_agent.tools._common import AgentToolCode, ToolDependencies
 
 logger = structlog.get_logger(__name__)
@@ -46,6 +52,47 @@ DEFAULT_RECONCILE_POLL_SECONDS = 0.2
 
 class TurnTimeoutError(TimeoutError):
     """Raised when a whole conversation turn exceeds its hard 30 s budget."""
+
+
+@dataclass(frozen=True, slots=True)
+class CapturedCommitOutcome:
+    """Reconciled commit outcome captured when outer turn cancellation interrupts a tool."""
+
+    state_delta: dict[str, Any]
+    result: dict[str, Any]
+
+
+_RECONCILED_COMMIT_CAPTURE: contextvars.ContextVar[list[CapturedCommitOutcome] | None] = (
+    contextvars.ContextVar("riverbend_reconciled_commit_capture", default=None)
+)
+
+
+@contextlib.contextmanager
+def capture_reconciled_commit() -> Iterator[list[CapturedCommitOutcome]]:
+    """Capture shielded commit state deltas if a hard turn cancel interrupts commit_pending_action.
+
+    ADK persists ``tool_context.state`` mutations only when the tool response event is appended.
+    When ``asyncio.timeout(30)`` cancels ``Runner.run_async`` mid-commit, ``shielded_commit``
+    still completes and reconciles within its 5 s grace window; this hook hands the reconciled
+    ``state_delta`` back to the gateway so it can persist it via ``session_service.append_event``.
+    """
+    captured: list[CapturedCommitOutcome] = []
+    token = _RECONCILED_COMMIT_CAPTURE.set(captured)
+    try:
+        yield captured
+    finally:
+        _RECONCILED_COMMIT_CAPTURE.reset(token)
+
+
+def _record_captured_commit(state: WritableState, result: dict[str, Any]) -> None:
+    captured = _RECONCILED_COMMIT_CAPTURE.get()
+    if captured is not None:
+        captured.append(
+            CapturedCommitOutcome(
+                state_delta=extract_commit_state_delta(state),
+                result=dict(result),
+            )
+        )
 
 
 class CircuitState(StrEnum):
@@ -387,6 +434,7 @@ async def shielded_commit(
                     await commit_task
             _commit_reconciliations_counter.add(1, {"outcome": "grace_exhausted_after_cancel"})
             unknown_res = _record_unknown_outcome(state, pending, clock=clock)
+            _record_captured_commit(state, unknown_res)
             if reraise_cancel:
                 raise asyncio.CancelledError from None
             return unknown_res
@@ -407,6 +455,9 @@ async def shielded_commit(
                 poll_seconds=reconcile_poll_seconds,
                 monotonic_fn=monotonic_fn,
             )
+
+        if first_result is not None:
+            _record_captured_commit(state, first_result)
 
         if reraise_cancel:
             raise asyncio.CancelledError

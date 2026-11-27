@@ -1,0 +1,359 @@
+"""Fail-safe pydantic-settings configuration for conversation-gateway."""
+
+from __future__ import annotations
+
+import os
+from datetime import datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from riverbend_agent.config import AgentSettings, ThinkingLevelName
+
+
+class LlmMode(StrEnum):
+    """Supported LLM execution modes (stub allowed ONLY in explicit local non-Cloud-Run mode)."""
+
+    LIVE = "live"
+    STUB = "stub"
+
+
+class ClientIpMode(StrEnum):
+    """Authentic client IP extraction strategy for X-Forwarded-For."""
+
+    DIRECT_CLOUD_RUN = "direct_cloud_run"
+    EXTERNAL_LB = "external_lb"
+    LOCAL_PEER = "local_peer"
+
+
+def _default_seed_data_path() -> str:
+    # services/conversation_gateway/src/conversation_gateway/config.py -> repo root is parents[4]
+    candidate = Path(__file__).resolve().parents[4] / "config" / "seed" / "riverbend-seed-data.json"
+    if candidate.exists():
+        return str(candidate)
+    return "/app/config/seed/riverbend-seed-data.json"
+
+
+class GatewaySettings(BaseSettings):
+    """Fail-safe runtime configuration for conversation-gateway (zero hard-coded GCP values)."""
+
+    model_config = SettingsConfigDict(
+        env_file=None,
+        extra="ignore",
+        case_sensitive=False,
+        populate_by_name=True,
+        hide_input_in_errors=True,
+    )
+
+    service_name: str = Field(default="conversation-gateway", min_length=1)
+    release: str = Field(default="0.1.0", min_length=1)
+    adk_app_name: str = Field(default="riverbend_gateway", min_length=1)
+
+    # Code ALWAYS defaults to non-local production posture.
+    app_env: str = Field(default="production")
+    k_service: str | None = Field(default=None, validation_alias="K_SERVICE")
+    llm_mode: LlmMode = Field(default=LlmMode.LIVE)
+
+    # GCP & Model configuration (parameterized, never hard-coded)
+    google_cloud_project: str | None = None
+    google_cloud_location: str | None = None
+    gcp_region: str | None = None
+    google_genai_use_enterprise: bool = Field(default=True)
+    google_api_key: SecretStr | None = Field(default=None, validation_alias="GOOGLE_API_KEY")
+    gemini_api_key: SecretStr | None = Field(default=None, validation_alias="GEMINI_API_KEY")
+
+    agent_model: str = Field(default="gemini-4-hydrogen", min_length=1)
+    agent_fallback_model: str = Field(default="gemini-3.8-flash", min_length=1)
+    screen_model: str = Field(default="gemini-3.5-flash-lite", min_length=1)
+    thinking_level: ThinkingLevelName = Field(default="LOW")
+    model_armor_template_id: str | None = None
+
+    # Database (Cloud SQL IAM auth in GCP; SESSION_DATABASE_URL / DATABASE_URL locally)
+    session_database_url: str | None = None
+    database_url: str | None = None
+    cloud_sql_instance: str | None = None
+    db_iam_user: str | None = None
+    session_db_name: str = Field(default="agent_sessions", min_length=1)
+    db_statement_timeout_ms: int = Field(default=5000, ge=500, le=30_000)
+
+    # Downstream scheduling-api
+    scheduling_api_url: str = Field(default="http://localhost:8001", min_length=1)
+    id_token_audience: str | None = None
+
+    # Cryptographic keys (Secret Manager in GCP)
+    hash_hmac_key: SecretStr
+    session_cookie_key: SecretStr
+
+    # Session, lease, timeout & rate-limit settings
+    client_ip_mode: ClientIpMode = Field(default=ClientIpMode.DIRECT_CLOUD_RUN)
+    cors_allowed_origins: list[str] = Field(default_factory=list)
+    cookie_secure: bool = Field(default=True)
+    idle_timeout_seconds: int = Field(default=900, ge=60, le=3600)
+    session_retention_days: int = Field(default=30, ge=1, le=365)
+
+    session_lock_ttl_seconds: float = Field(default=45.0, gt=5.0, le=120.0)
+    session_lock_retry_seconds: float = Field(default=0.2, gt=0.005, le=2.0)
+    session_lock_wait_timeout_seconds: float = Field(default=2.0, gt=0.05, le=10.0)
+
+    turn_timeout_seconds: float = Field(default=30.0, gt=0.05, le=40.0)
+    commit_grace_timeout_seconds: float = Field(default=5.0, gt=0.1, le=10.0)
+    commit_reconcile_poll_seconds: float = Field(default=0.2, gt=0.005, le=2.0)
+    tool_timeout_seconds: float = Field(default=3.0, gt=0.1, le=30.0)
+    screening_timeout_seconds: float = Field(default=0.6, gt=0.05, le=5.0)
+    first_token_timeout_seconds: float = Field(default=8.0, gt=0.1, le=30.0)
+
+    rate_limit_sessions_per_minute: int = Field(default=20, ge=1, le=1000)
+    rate_limit_messages_per_minute: int = Field(default=60, ge=1, le=2000)
+
+    # Optional reCAPTCHA Enterprise hook (default false -> stubbed)
+    enable_recaptcha: bool = Field(default=False)
+    recaptcha_site_key: str | None = None
+    recaptcha_min_score: float = Field(default=0.5, ge=0.0, le=1.0)
+    recaptcha_timeout_seconds: float = Field(default=2.0, gt=0.1, le=10.0)
+
+    # Same-origin static widget serving and static clinic catalog (degraded mode)
+    widget_dist_dir: str | None = None
+    seed_data_path: str = Field(default_factory=_default_seed_data_path)
+
+    # Clinic clock & observability
+    clinic_time_zone: str = Field(default="America/Denver", min_length=1)
+    clinic_clock_override: str | None = None
+    log_level: str = Field(default="INFO")
+    otel_exporter: Literal["none", "console"] = Field(default="none")
+    port: int = Field(default=8000, ge=1, le=65535)
+
+    @field_validator(
+        "k_service",
+        "google_cloud_project",
+        "google_cloud_location",
+        "gcp_region",
+        "model_armor_template_id",
+        "session_database_url",
+        "database_url",
+        "cloud_sql_instance",
+        "db_iam_user",
+        "id_token_audience",
+        "recaptcha_site_key",
+        "widget_dist_dir",
+        "clinic_clock_override",
+        mode="before",
+    )
+    @classmethod
+    def _empty_str_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("google_api_key", "gemini_api_key", mode="before")
+    @classmethod
+    def _empty_secret_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("cors_allowed_origins", mode="before")
+    @classmethod
+    def _parse_cors_origins(cls, value: object) -> object:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return []
+            if stripped.startswith("["):
+                return stripped
+            parsed = [item.strip().rstrip("/") for item in stripped.split(",") if item.strip()]
+            if any(item == "*" for item in parsed):
+                msg = "Wildcard '*' is forbidden in CORS_ALLOWED_ORIGINS with credentials."
+                raise ValueError(msg)
+            return parsed
+        if isinstance(value, list):
+            parsed_list = [str(item).strip().rstrip("/") for item in value if str(item).strip()]
+            if any(item == "*" for item in parsed_list):
+                msg = "Wildcard '*' is forbidden in CORS_ALLOWED_ORIGINS with credentials."
+                raise ValueError(msg)
+            return parsed_list
+        return value
+
+    @field_validator("thinking_level", mode="before")
+    @classmethod
+    def _validate_thinking_level(cls, value: object) -> object:
+        if isinstance(value, str):
+            normalized = value.strip().upper()
+            if normalized == "MINIMAL":
+                msg = "thinking_level=MINIMAL is forbidden on Gemini 4 Hydrogen."
+                raise ValueError(msg)
+            return normalized
+        return value
+
+    @field_validator("scheduling_api_url")
+    @classmethod
+    def _validate_api_url(cls, value: str) -> str:
+        cleaned = value.strip().rstrip("/")
+        if not (cleaned.startswith("http://") or cleaned.startswith("https://")):
+            msg = "SCHEDULING_API_URL must start with http:// or https://."
+            raise ValueError(msg)
+        return cleaned
+
+    @field_validator("hash_hmac_key", "session_cookie_key")
+    @classmethod
+    def _require_non_empty_secret(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().strip():
+            msg = "Cryptographic secret must not be empty."
+            raise ValueError(msg)
+        return value
+
+    @field_validator("clinic_time_zone")
+    @classmethod
+    def _validate_time_zone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except ZoneInfoNotFoundError as exc:
+            msg = f"Unknown IANA time zone: {value!r}"
+            raise ValueError(msg) from exc
+        return value
+
+    @model_validator(mode="after")
+    def _enforce_fail_safe_guards(self) -> GatewaySettings:
+        if self.llm_mode == LlmMode.STUB and not self.is_local:
+            msg = (
+                "LLM_MODE=stub is strictly forbidden outside explicit APP_ENV=local "
+                "or whenever Cloud Run K_SERVICE is set."
+            )
+            raise ValueError(msg)
+
+        # Lease must strictly outlive turn budget + commit grace + 5 s state-persistence budget.
+        min_required_ttl = self.turn_timeout_seconds + self.commit_grace_timeout_seconds + 5.0
+        if min_required_ttl >= self.session_lock_ttl_seconds:
+            msg = (
+                "session_lock_ttl_seconds must strictly exceed "
+                "turn_timeout_seconds + commit_grace_timeout_seconds + 5 s."
+            )
+            raise ValueError(msg)
+
+        if not self.is_local:
+            if not self.google_genai_use_enterprise:
+                msg = (
+                    "GOOGLE_GENAI_USE_ENTERPRISE must be true outside APP_ENV=local "
+                    "or when K_SERVICE is set (HIPAA BAA requires Vertex AI / Agent Platform)."
+                )
+                raise ValueError(msg)
+            if self.google_api_key is not None and self.google_api_key.get_secret_value().strip():
+                msg = (
+                    "GOOGLE_API_KEY is forbidden outside APP_ENV=local or when K_SERVICE is set "
+                    "(patient data must never route to the non-BAA Gemini Developer API)."
+                )
+                raise ValueError(msg)
+            if self.gemini_api_key is not None and self.gemini_api_key.get_secret_value().strip():
+                msg = (
+                    "GEMINI_API_KEY is forbidden outside APP_ENV=local or when K_SERVICE is set "
+                    "(patient data must never route to the non-BAA Gemini Developer API)."
+                )
+                raise ValueError(msg)
+            if not self.cookie_secure:
+                msg = "cookie_secure must be true outside APP_ENV=local or when K_SERVICE is set."
+                raise ValueError(msg)
+            if not self.scheduling_api_url.startswith("https://"):
+                msg = (
+                    "SCHEDULING_API_URL must use https:// outside APP_ENV=local "
+                    "or when K_SERVICE is set."
+                )
+                raise ValueError(msg)
+            if self.client_ip_mode == ClientIpMode.LOCAL_PEER:
+                msg = (
+                    "CLIENT_IP_MODE=local_peer is forbidden outside APP_ENV=local "
+                    "or when K_SERVICE is set."
+                )
+                raise ValueError(msg)
+            if self.clinic_clock_override is not None:
+                msg = (
+                    "CLINIC_CLOCK_OVERRIDE is forbidden outside APP_ENV=local "
+                    "or when K_SERVICE is set."
+                )
+                raise ValueError(msg)
+            missing: list[str] = []
+            if not self.id_token_audience:
+                missing.append("ID_TOKEN_AUDIENCE")
+            if not self.google_cloud_project:
+                missing.append("GOOGLE_CLOUD_PROJECT")
+            if not self.google_cloud_location:
+                missing.append("GOOGLE_CLOUD_LOCATION")
+            if not self.gcp_region:
+                missing.append("GCP_REGION")
+            if not self.model_armor_template_id:
+                missing.append("MODEL_ARMOR_TEMPLATE_ID")
+            if self.enable_recaptcha and not self.recaptcha_site_key:
+                missing.append("RECAPTCHA_SITE_KEY")
+            if missing:
+                joined = ", ".join(missing)
+                msg = f"{joined} required outside APP_ENV=local or when K_SERVICE is set."
+                raise ValueError(msg)
+
+        if self.clinic_clock_override is not None:
+            parsed = self.parsed_clock_override()
+            if parsed is None or parsed.tzinfo is None:
+                msg = "CLINIC_CLOCK_OVERRIDE must be a timezone-aware ISO-8601 timestamp."
+                raise ValueError(msg)
+
+        return self
+
+    @property
+    def is_local(self) -> bool:
+        """Return True ONLY when APP_ENV=local explicitly AND Cloud Run K_SERVICE is unset."""
+        return self.app_env.strip().lower() == "local" and self.k_service is None
+
+    @property
+    def effective_session_database_url(self) -> str | None:
+        """Return explicit local session DB URL if configured."""
+        return self.session_database_url or self.database_url
+
+    def parsed_clock_override(self) -> datetime | None:
+        """Parse CLINIC_CLOCK_OVERRIDE into a timezone-aware datetime, or None."""
+        if self.clinic_clock_override is None:
+            return None
+        parsed = datetime.fromisoformat(self.clinic_clock_override)
+        if parsed.tzinfo is None:
+            msg = "CLINIC_CLOCK_OVERRIDE must include a timezone offset."
+            raise ValueError(msg)
+        return parsed
+
+    def to_agent_settings(self) -> AgentSettings:
+        """Project gateway configuration into riverbend_agent.AgentSettings."""
+        return AgentSettings(
+            app_env=self.app_env,
+            k_service=self.k_service,
+            agent_model=self.agent_model,
+            agent_fallback_model=self.agent_fallback_model,
+            screen_model=self.screen_model,
+            thinking_level=self.thinking_level,
+            google_cloud_project=self.google_cloud_project,
+            google_cloud_location=self.google_cloud_location,
+            gcp_region=self.gcp_region,
+            model_armor_template_id=self.model_armor_template_id,
+            scheduling_api_url=self.scheduling_api_url,
+            id_token_audience=self.id_token_audience,
+            hash_hmac_key=self.hash_hmac_key,
+            clinic_time_zone=self.clinic_time_zone,
+            clinic_clock_override=self.clinic_clock_override,
+            tool_timeout_seconds=self.tool_timeout_seconds,
+            screening_timeout_seconds=self.screening_timeout_seconds,
+            first_token_timeout_seconds=self.first_token_timeout_seconds,
+            turn_timeout_seconds=self.turn_timeout_seconds,
+            commit_grace_timeout_seconds=self.commit_grace_timeout_seconds,
+            commit_reconcile_poll_seconds=self.commit_reconcile_poll_seconds,
+        )
+
+    def apply_runtime_env_controls(self) -> None:
+        """Enforce OTel content-capture off and Agent Platform enterprise routing in process env."""
+        os.environ["ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS"] = "false"
+        os.environ["OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"] = "NO_CONTENT"
+        if self.google_genai_use_enterprise:
+            os.environ["GOOGLE_GENAI_USE_ENTERPRISE"] = "TRUE"
+            if self.google_cloud_project:
+                os.environ.setdefault("GOOGLE_CLOUD_PROJECT", self.google_cloud_project)
+            if self.google_cloud_location:
+                os.environ.setdefault("GOOGLE_CLOUD_LOCATION", self.google_cloud_location)

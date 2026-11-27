@@ -158,7 +158,7 @@ M1 (Repo, Seed, Contracts, CI)
 * **Scope:**
   * **Required early spikes (must run before finishing M7 gateway internals; record results in `docs/adr/`):** If GCP credentials are unavailable, record `"skipped — blocked on GCP credentials"` as an open blocker in `docs/PROGRESS.md` and stop before finalizing M7 gateway internals.
     1. Confirm `gemini-4-hydrogen` accepts gateway-written text-only `user`/`model` events after a button commit and responds coherently on the next typed turn.
-    2. Verify `DatabaseSessionService(db_engine=...)` + Cloud SQL Python Connector (`asyncpg` + `enable_iam_auth=True`) — or lock in the Cloud SQL Auth Proxy v2 `--auto-iam-authn` sidecar fallback.
+    2. Verify `DatabaseSessionService(db_engine=...)` + Cloud SQL Python Connector (`asyncpg` + `enable_iam_auth=True`) — or lock in the Cloud SQL Auth Proxy v2 `--auto-iam-authn` sidecar fallback. *(Note: Spike 2's live Cloud SQL IAM handshake was deferred to M10 with owner approval on 2026-11-27; see M10's binding Cloud SQL IAM acceptance criterion below.)*
     3. Verify `CascadeLive` (`@experimental`) callback firing under `run_live()` vs `run_async()`. Note in the ADR why running this spike after M6 is safe: `riverbend_agent/policy/` has zero ADK imports.
   * FastAPI service in `services/conversation_gateway/`:
     * `POST /v1/chat/sessions`: anonymous session via `HttpOnly; Secure; SameSite=Lax; __Host-` signed session cookie (no `Max-Age`), Origin CSRF check, strict CORS allowlist, in-app per-IP (per-instance) rate limits, optional reCAPTCHA Enterprise verification hook (gated by `ENABLE_RECAPTCHA`, default `false` → stubbed).
@@ -257,9 +257,11 @@ M1 (Repo, Seed, Contracts, CI)
   * Zero hard-coded project IDs, domains, or environment names anywhere in `infra/terraform/`.
   * `terraform fmt -check`, `terraform validate`, IaC security scan, and both `terraform plan` checks (actual `false` + all-flags `true`) succeed cleanly against the single GCP project.
   * Direct VPC egress (`PRIVATE_RANGES_ONLY`) + Private Google Access + `run.app` private DNS zone reaches `scheduling-api` (internal-only ingress), private-IP Cloud SQL, Gemini (`us`), and Model Armor (`<gcp_region>`) from `conversation-gateway`, while direct external requests to `scheduling-api` are refused.
+  * After `terraform apply`, both `scheduling-api` and `conversation-gateway` connect to the Cloud SQL PostgreSQL 17 instance using IAM database auth (Cloud SQL Python Connector, `asyncpg`, `enable_iam_auth=True`, private IP), including `DatabaseSessionService(db_engine=...)` on the gateway. If the connector path fails, switch both services to the Cloud SQL Auth Proxy v2 sidecar with `--auto-iam-authn` (changing only each service's `persistence/engine.py` plus Cloud Run/Terraform config), and record the outcome by updating `docs/adr/ADR-002-database-session-service-engine-factory.md`.
+  * Raise the `conversation_gateway` branch coverage gate to **≥ 90%** once the Cloud SQL engine path is testable, matching `scheduling_api` and `riverbend_agent`.
   * Both optional flags (`enable_sql_ha`, `enable_recaptcha`) tested live once, disabled afterward, and logged with dates in `docs/PROGRESS.md`.
 * **Tests that must pass:**
-  * `terraform fmt -check`, `terraform validate`, Trivy IaC misconfiguration scan, all-flags-true `terraform plan` check, and **mandatory** live post-apply smoke tests: `/healthz`, `/readyz`, Model Armor + Gemini connectivity, **gateway → `scheduling-api` succeeds while an external request to `scheduling-api` is refused**, **`direct_cloud_run` `X-Forwarded-For` rightmost IP extraction verified against a known client IP**, HA failover test, and reCAPTCHA low-score rejection test.
+  * `terraform fmt -check`, `terraform validate`, Trivy IaC misconfiguration scan, all-flags-true `terraform plan` check, and **mandatory** live post-apply smoke tests: `/healthz`, `/readyz` against Cloud SQL for both `scheduling-api` and `conversation-gateway`, gateway ADK session create/append/read-back over IAM auth, Model Armor + Gemini connectivity, **gateway → `scheduling-api` succeeds while an external request to `scheduling-api` is refused**, **`direct_cloud_run` `X-Forwarded-For` rightmost IP extraction verified against a known client IP**, HA failover test, and reCAPTCHA low-score rejection test.
 
 ---
 
