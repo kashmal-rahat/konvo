@@ -183,4 +183,29 @@ describe("ChatApiClient", () => {
   it("rejects non-http(s) apiBase schemes", () => {
     expect(() => new ChatApiClient("javascript:alert(1)")).toThrow(/apiBase/i);
   });
+
+  it("strips multiple trailing slashes from apiBase in linear time", async () => {
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ messages: [], pending_action: null }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+    );
+
+    const client = new ChatApiClient("  https://example.test/chat///  ", mockFetch);
+    await client.getHistory();
+    expect(mockFetch).toHaveBeenLastCalledWith(
+      "https://example.test/chat/v1/chat/sessions/current/history",
+      expect.any(Object)
+    );
+
+    const rootOnlyClient = new ChatApiClient("///", mockFetch);
+    await rootOnlyClient.getHistory();
+    expect(mockFetch).toHaveBeenLastCalledWith(
+      "/v1/chat/sessions/current/history",
+      expect.any(Object)
+    );
+  });
 });

@@ -183,7 +183,12 @@ export class ChatApiClient {
   private readonly fetchImpl: typeof fetch;
 
   constructor(apiBase = "", fetchImpl?: typeof fetch) {
-    const cleaned = apiBase.trim().replace(/\/+$/, "");
+    const trimmed = apiBase.trim();
+    let end = trimmed.length;
+    while (end > 0 && trimmed[end - 1] === "/") {
+      end -= 1;
+    }
+    const cleaned = trimmed.slice(0, end);
     if (
       cleaned !== "" &&
       !cleaned.startsWith("/") &&
