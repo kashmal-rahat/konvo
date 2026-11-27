@@ -138,4 +138,8 @@ uv run pytest evals/ -n auto --num-runs=1   # requires GCP WIF/ADC credentials
 * Before claiming green in `PROGRESS.md`, run the exact CI commands (including `ruff format --check` and each job's `-m` filter) more than once, and keep Hypothesis and Schemathesis tests derandomized.
 * Never reuse patient-verification error codes (`verification_*`) for service-to-service authentication failures.
 * Route all server and framework logs, including uvicorn tracebacks, through the PII scrubber, or log only the exception type.
+* Run `make lint` as the very last command after the final edit, before writing `PROGRESS.md`.
+* Enforce every stated time budget with `asyncio.timeout`, not per-phase httpx timeouts, and prove it with a slow-drip test.
+* Once a mutation request has been sent, treat any later exception (including a response that won't parse) as `unknown`, never `failed`.
+* Never hash PII with unkeyed SHA-256; use a domain-separated HMAC subkey or hash the ciphertext.
 

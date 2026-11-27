@@ -1,0 +1,144 @@
+"""Parameterized pydantic-settings configuration for riverbend_agent."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ThinkingLevelName = Literal["LOW", "MEDIUM", "HIGH"]
+
+
+class AgentSettings(BaseSettings):
+    """Fail-safe runtime configuration for riverbend_agent (zero hard-coded GCP values)."""
+
+    model_config = SettingsConfigDict(
+        env_file=None,
+        extra="ignore",
+        case_sensitive=False,
+        populate_by_name=True,
+    )
+
+    app_env: str = Field(default="production")
+    k_service: str | None = Field(default=None, validation_alias="K_SERVICE")
+
+    agent_model: str = Field(default="gemini-4-hydrogen", min_length=1)
+    agent_fallback_model: str = Field(default="gemini-3.8-flash", min_length=1)
+    thinking_level: ThinkingLevelName = Field(default="LOW")
+
+    scheduling_api_url: str = Field(default="http://localhost:8001", min_length=1)
+    id_token_audience: str | None = None
+
+    hash_hmac_key: SecretStr
+
+    clinic_time_zone: str = Field(default="America/Denver", min_length=1)
+    clinic_clock_override: str | None = None
+
+    tool_timeout_seconds: float = Field(default=3.0, gt=0.0, le=30.0)
+    read_max_retries: int = Field(default=2, ge=0, le=5)
+    mutation_max_retries: int = Field(default=1, ge=0, le=3)
+    pending_action_ttl_minutes: int = Field(default=10, ge=1, le=30)
+    max_verification_failures_before_handoff: int = Field(default=3, ge=1, le=10)
+
+    @field_validator("k_service", "id_token_audience", "clinic_clock_override", mode="before")
+    @classmethod
+    def _empty_str_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("thinking_level", mode="before")
+    @classmethod
+    def _validate_thinking_level(cls, value: object) -> object:
+        if isinstance(value, str):
+            normalized = value.strip().upper()
+            if normalized == "MINIMAL":
+                msg = (
+                    "thinking_level=MINIMAL is forbidden "
+                    "(Gemini 4 Hydrogen returns HTTP 400 for MINIMAL; use LOW, MEDIUM, or HIGH)."
+                )
+                raise ValueError(msg)
+            return normalized
+        return value
+
+    @field_validator("scheduling_api_url")
+    @classmethod
+    def _validate_api_url(cls, value: str) -> str:
+        cleaned = value.strip().rstrip("/")
+        if not (cleaned.startswith("http://") or cleaned.startswith("https://")):
+            msg = "SCHEDULING_API_URL must start with http:// or https://."
+            raise ValueError(msg)
+        return cleaned
+
+    @field_validator("hash_hmac_key")
+    @classmethod
+    def _require_non_empty_secret(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().strip():
+            msg = "HASH_HMAC_KEY must not be empty."
+            raise ValueError(msg)
+        return value
+
+    @field_validator("clinic_time_zone")
+    @classmethod
+    def _validate_time_zone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except ZoneInfoNotFoundError as exc:
+            msg = f"Unknown IANA time zone: {value!r}"
+            raise ValueError(msg) from exc
+        return value
+
+    @model_validator(mode="after")
+    def _enforce_fail_safe_runtime_guards(self) -> AgentSettings:
+        if not self.is_local:
+            if not self.scheduling_api_url.startswith("https://"):
+                msg = (
+                    "SCHEDULING_API_URL must use https:// outside APP_ENV=local "
+                    "or when K_SERVICE is set."
+                )
+                raise ValueError(msg)
+            if self.clinic_clock_override is not None:
+                msg = (
+                    "CLINIC_CLOCK_OVERRIDE is forbidden outside APP_ENV=local "
+                    "or when K_SERVICE is set."
+                )
+                raise ValueError(msg)
+            if not self.id_token_audience:
+                msg = (
+                    "ID_TOKEN_AUDIENCE is required outside APP_ENV=local or when K_SERVICE is set."
+                )
+                raise ValueError(msg)
+        if self.clinic_clock_override is not None:
+            parsed = self.parsed_clock_override()
+            if parsed is None or parsed.tzinfo is None:
+                msg = "CLINIC_CLOCK_OVERRIDE must be a timezone-aware ISO-8601 timestamp."
+                raise ValueError(msg)
+        return self
+
+    @property
+    def is_local(self) -> bool:
+        """Return True only when APP_ENV=local explicitly AND Cloud Run K_SERVICE is unset."""
+        return self.app_env.strip().lower() == "local" and self.k_service is None
+
+    @property
+    def use_id_token_auth(self) -> bool:
+        """Use Google OIDC ID tokens outside local or whenever ID_TOKEN_AUDIENCE is configured."""
+        return (not self.is_local) or bool(self.id_token_audience)
+
+    @property
+    def effective_id_token_audience(self) -> str:
+        """Return the configured ID-token audience, defaulting to SCHEDULING_API_URL."""
+        return self.id_token_audience or self.scheduling_api_url
+
+    def parsed_clock_override(self) -> datetime | None:
+        """Parse CLINIC_CLOCK_OVERRIDE into a timezone-aware datetime, or None."""
+        if self.clinic_clock_override is None:
+            return None
+        parsed = datetime.fromisoformat(self.clinic_clock_override)
+        if parsed.tzinfo is None:
+            msg = "CLINIC_CLOCK_OVERRIDE must include a timezone offset."
+            raise ValueError(msg)
+        return parsed

@@ -1,0 +1,154 @@
+"""Unit tests for riverbend_agent.config and riverbend_agent.clock."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from pydantic import SecretStr, ValidationError
+
+from riverbend_agent.clock import FixedClock, SystemClock
+from riverbend_agent.config import AgentSettings
+
+
+def test_settings_default_to_non_local_production() -> None:
+    """APP_ENV defaults to production and requires ID_TOKEN_AUDIENCE outside local."""
+    with pytest.raises(ValidationError, match="ID_TOKEN_AUDIENCE"):
+        AgentSettings(
+            _env_file=None,
+            scheduling_api_url="https://scheduling-api.example.run.app",
+            hash_hmac_key=SecretStr("secret-key-for-test"),
+        )
+
+
+def test_settings_production_valid_with_id_token_audience() -> None:
+    """Production settings succeed when ID_TOKEN_AUDIENCE and HTTPS URL are provided."""
+    settings = AgentSettings(
+        _env_file=None,
+        scheduling_api_url="https://scheduling-api.example.run.app/",
+        id_token_audience="https://scheduling-api.example.run.app",
+        hash_hmac_key=SecretStr("secret-key-for-test"),
+    )
+    assert settings.app_env == "production"
+    assert not settings.is_local
+    assert settings.use_id_token_auth
+    assert settings.scheduling_api_url == "https://scheduling-api.example.run.app"
+    assert settings.effective_id_token_audience == "https://scheduling-api.example.run.app"
+
+
+def test_k_service_overrides_local_env() -> None:
+    """Whenever Cloud Run K_SERVICE is set, settings treat runtime as non-local."""
+    with pytest.raises(ValidationError, match="CLINIC_CLOCK_OVERRIDE"):
+        AgentSettings(
+            _env_file=None,
+            app_env="local",
+            k_service="conversation-gateway",
+            scheduling_api_url="https://scheduling-api.example.run.app",
+            id_token_audience="https://scheduling-api.example.run.app",
+            clinic_clock_override="2026-12-01T09:00:00-07:00",
+            hash_hmac_key=SecretStr("secret-key-for-test"),
+        )
+
+
+def test_thinking_level_rejects_minimal() -> None:
+    """Gemini 4 Hydrogen returns HTTP 400 for MINIMAL thinking level; config must refuse it."""
+    with pytest.raises(ValidationError, match="MINIMAL"):
+        AgentSettings(
+            _env_file=None,
+            app_env="local",
+            thinking_level="MINIMAL",  # type: ignore[arg-type]
+            hash_hmac_key=SecretStr("secret-key-for-test"),
+        )
+
+
+def test_thinking_level_normalizes_lowercase() -> None:
+    """Lowercase thinking levels like 'low' normalize cleanly to 'LOW'."""
+    settings = AgentSettings(
+        _env_file=None,
+        app_env="local",
+        thinking_level="low",  # type: ignore[arg-type]
+        hash_hmac_key=SecretStr("secret-key-for-test"),
+    )
+    assert settings.thinking_level == "LOW"
+
+
+def test_invalid_timezone_and_empty_hmac_key_rejected() -> None:
+    """Unknown IANA timezone and blank HASH_HMAC_KEY must fail validation."""
+    with pytest.raises(ValidationError, match="time zone"):
+        AgentSettings(
+            _env_file=None,
+            app_env="local",
+            clinic_time_zone="Mars/Olympus_Mons",
+            hash_hmac_key=SecretStr("secret-key-for-test"),
+        )
+    with pytest.raises(ValidationError, match="empty"):
+        AgentSettings(
+            _env_file=None,
+            app_env="local",
+            hash_hmac_key=SecretStr("   "),
+        )
+
+
+def test_naive_clock_override_rejected() -> None:
+    """CLINIC_CLOCK_OVERRIDE must include a timezone offset."""
+    with pytest.raises(ValidationError, match="timezone"):
+        AgentSettings(
+            _env_file=None,
+            app_env="local",
+            clinic_clock_override="2026-12-01T09:00:00",
+            hash_hmac_key=SecretStr("secret-key-for-test"),
+        )
+
+
+def test_valid_local_clock_override_parses() -> None:
+    """Timezone-aware CLINIC_CLOCK_OVERRIDE parses cleanly in local mode."""
+    settings = AgentSettings(
+        _env_file=None,
+        app_env="local",
+        clinic_clock_override="2026-12-01T09:00:00-07:00",
+        hash_hmac_key=SecretStr("secret-key-for-test"),
+    )
+    parsed = settings.parsed_clock_override()
+    assert parsed is not None
+    assert parsed.tzinfo is not None
+
+
+def test_production_requires_https_scheduling_api_url() -> None:
+    """Outside APP_ENV=local (or when K_SERVICE is set), SCHEDULING_API_URL must use https://."""
+    with pytest.raises(ValidationError, match="https://"):
+        AgentSettings(
+            _env_file=None,
+            app_env="production",
+            scheduling_api_url="http://scheduling-api.internal",
+            id_token_audience="https://scheduling-api.example.run.app",
+            hash_hmac_key=SecretStr("secret-key-for-test"),
+        )
+    with pytest.raises(ValidationError, match="https://"):
+        AgentSettings(
+            _env_file=None,
+            app_env="local",
+            k_service="conversation-gateway",
+            scheduling_api_url="http://scheduling-api.internal",
+            id_token_audience="https://scheduling-api.example.run.app",
+            hash_hmac_key=SecretStr("secret-key-for-test"),
+        )
+
+
+def test_clocks_enforce_timezone_awareness() -> None:
+    """SystemClock returns UTC; FixedClock rejects naive datetimes and supports set/advance."""
+    sys_now = SystemClock().now()
+    assert sys_now.tzinfo is not None
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        FixedClock(datetime(2026, 12, 1, 9, 0))  # noqa: DTZ001
+
+    fixed = FixedClock(datetime(2026, 12, 1, 16, 0, tzinfo=UTC))
+    fixed.advance(timedelta(minutes=15))
+    assert fixed.now() == datetime(2026, 12, 1, 16, 15, tzinfo=UTC)
+
+    new_moment = datetime(2027, 3, 14, 15, 0, tzinfo=UTC)
+    fixed.set(new_moment)
+    assert fixed.now() == new_moment
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        fixed.set(datetime(2027, 3, 14, 15, 0))  # noqa: DTZ001

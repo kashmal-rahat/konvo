@@ -22,6 +22,7 @@ dev = [
   "schemathesis>=3.39,<5",
   "testcontainers[postgres]>=4.9,<5",
   "types-pyyaml>=6.0,<7",
+  "respx>=0.22,<1",
 ]
 
 [tool.uv]
@@ -75,6 +76,7 @@ select = [
 "**/tests/**/*.py" = ["S101", "S105", "S106", "TID251"]
 "tests/**/*.py" = ["S101", "S105", "S106", "TID251"]
 "**/adapters/clock.py" = ["TID251"]
+"packages/riverbend_agent/src/riverbend_agent/clock.py" = ["TID251"]
 
 [tool.ruff.format]
 quote-style = "double"
