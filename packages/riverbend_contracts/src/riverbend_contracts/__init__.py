@@ -6,6 +6,7 @@ from riverbend_contracts.chat import (
     ChatHistoryResponse,
     ChatMessageRequest,
     ChatMessageTextInput,
+    ChatSessionCreateRequest,
     ChatSessionResponse,
     PendingActionSummary,
 )
@@ -80,6 +81,7 @@ __all__ = [
     "ChatHistoryResponse",
     "ChatMessageRequest",
     "ChatMessageTextInput",
+    "ChatSessionCreateRequest",
     "ChatSessionResponse",
     "ChatSseEventType",
     "ClinicInfoResponse",

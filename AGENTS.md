@@ -155,4 +155,5 @@ uv run pytest evals/ -n auto --num-runs=1   # requires GCP WIF/ADC credentials
 * Any masking or redaction that relies on known values must collect them from every write path, typed and button, and be tested through the real endpoint.
 * Test and E2E targets use an isolated compose project (`-p`) and never stop or `down -v` the developer's `make up` stack.
 * Never say in `PROGRESS.md` that a path works unless a test runs it. Check the coverage "Missing" lines for every changed hunk.
+* Before writing "0 Missing lines in changed hunks", map every Missing range from both CI jobs to `git diff -U0` hunk lines. A rewritten condition counts as changed.
 

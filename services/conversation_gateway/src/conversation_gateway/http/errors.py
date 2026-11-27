@@ -10,6 +10,7 @@ from opentelemetry import trace
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from conversation_gateway.observability.telemetry import current_trace_id
+from riverbend_agent.policy.redaction import redact_pii_for_logs
 from riverbend_contracts import (
     PROBLEM_JSON_MEDIA_TYPE,
     ErrorCode,
@@ -90,13 +91,15 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def _handle_validation_error(
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
-        fields = [
-            FieldError(
-                field=".".join(str(loc) for loc in err.get("loc", ())),
-                message=str(err.get("msg", "Invalid value")),
-            )
-            for err in exc.errors()
-        ]
+        fields: list[FieldError] = []
+        for err in exc.errors():
+            loc_parts = [str(loc) for loc in err.get("loc", ())]
+            field_path = ".".join(loc_parts)
+            if "access_code" in loc_parts:
+                safe_msg = "Invalid access code."
+            else:
+                safe_msg = redact_pii_for_logs(str(err.get("msg", "Invalid value")))
+            fields.append(FieldError(field=field_path, message=safe_msg))
         return problem_response(
             status_code=422,
             code=ErrorCode.VALIDATION_ERROR,

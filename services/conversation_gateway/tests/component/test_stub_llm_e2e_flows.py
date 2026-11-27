@@ -82,6 +82,7 @@ def _make_gateway_app() -> FastAPI:
     gw_settings = GatewaySettings(
         app_env="local",
         llm_mode=LlmMode.STUB,
+        chat_access_mode="disabled",
         scheduling_api_url="http://scheduling-api.test",
         hash_hmac_key=SecretStr("test-hash-key-123456"),
         session_cookie_key=SecretStr("test-cookie-key-123456"),
@@ -359,6 +360,7 @@ async def test_typed_commit_unknown_outcome_preserves_cancel_action_type(
     gw_settings = GatewaySettings(
         app_env="local",
         llm_mode=LlmMode.LIVE,
+        chat_access_mode="disabled",
         scheduling_api_url="http://scheduling-api.test",
         hash_hmac_key=SecretStr("test-hash-key-123456"),
         session_cookie_key=SecretStr("test-cookie-key-123456"),

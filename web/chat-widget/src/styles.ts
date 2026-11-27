@@ -101,6 +101,7 @@ export const widgetStyles = css`
   }
 
   button:focus-visible,
+  input:focus-visible,
   textarea:focus-visible,
   [tabindex="-1"]:focus-visible {
     outline: 3px solid #1d4ed8;
@@ -473,6 +474,49 @@ export const widgetStyles = css`
     margin: 0;
     font-size: 0.9375rem;
     color: #334155;
+  }
+
+  .access-code-card {
+    max-width: 460px;
+  }
+
+  .access-code-form {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.625rem;
+  }
+
+  .access-code-label {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: #0f172a;
+  }
+
+  .access-code-input {
+    width: 100%;
+    min-height: 44px;
+    padding: 0.625rem 0.75rem;
+    border: 1px solid #64748b;
+    border-radius: 8px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 1rem;
+    letter-spacing: 0.04em;
+    color: #0f172a;
+    background-color: #ffffff;
+  }
+
+  .access-code-input[aria-invalid="true"] {
+    border-color: #b91c1c;
+    border-width: 2px;
+  }
+
+  .access-code-error {
+    margin: 0;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: #991b1b;
   }
 
   .dialog-backdrop {

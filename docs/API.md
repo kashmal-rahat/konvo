@@ -90,6 +90,30 @@ All business routes are versioned under `/v1`. All appointment timestamps are re
 
 ---
 
+## Conversation Gateway (Web Chat API)
+
+The public `conversation-gateway` serves the embeddable widget and browser chat endpoints on the same origin. All state-changing `/v1/chat/*` requests enforce `Origin` CSRF verification and use an `HttpOnly; Secure; SameSite=Lax; __Host-riverbend_session` signed browser session cookie (no `Max-Age`, 15-minute server-side sliding idle timeout).
+
+| Method | Path | Request Body | Success | Errors |
+|---|---|---|---|---|
+| `POST` | `/v1/chat/sessions` | Optional `{access_code}` (`ChatSessionCreateRequest`, 1–64 chars, `extra="forbid"`, max 4 KiB body) | `201 ChatSessionResponse` + `Set-Cookie` | `403`, `413`, `422`, `429` |
+| `GET` | `/v1/chat/sessions/current/history` | — | `200 ChatHistoryResponse` (DOBs redacted, codes masked to last 4) | `401` |
+| `POST` | `/v1/chat/sessions/current/messages` | `{text}` **or** `{event: "confirm"\|"decline", pending_action_id}` | `200 text/event-stream` (`token`, `slots`, `pending_action`, `handoff`, `done`, `error`) | `401`, `403`, `409`, `422`, `429` |
+| `POST` | `/v1/chat/sessions/current:end` | — | `200 {"session_active": false}` + cookie cleared | `403` |
+
+### Shared Chat Access Code Gate (`POST /v1/chat/sessions`)
+- Controlled by `CHAT_ACCESS_MODE` (`required` by default in code; `disabled` must be set explicitly, e.g., local Compose). Outside `APP_ENV=local` or on Cloud Run (`K_SERVICE`), `CHAT_ACCESS_CODE` must be at least 12 characters after normalisation or the gateway refuses to start and fails `/readyz`.
+- **Check order:** `Origin` CSRF → per-IP session-creation rate limit → per-IP access-code lockout → access-code verification → session creation.
+- **Normalisation & comparison:** both input and configured secret are trimmed, stripped of `-` and whitespace, uppercased, and mapped for Crockford look-alikes (`I`/`L` → `1`, `O` → `0`), then compared via `hmac.compare_digest` over domain-separated `HMAC(subkey("access_code"), value)`.
+- **No body or empty `access_code`:** returns **`403 access_code_required`** and is **not** counted toward lockout (allowing the widget to probe cleanly on page load).
+- **Non-empty wrong `access_code`:** returns **`403 access_code_invalid`** (never a `verification_*` code) and counts toward lockout.
+- **Brute-force lockout:** after **5 wrong codes** per client-IP hash within **15 minutes**, all attempts from that IP hash (even the right code) return **`429 rate_limited`** with `Retry-After` until the 15-minute lockout expires (monotonic clock, per instance).
+- **Oversized request body (`> 4 KiB`):** rejected before full buffering with **`413`** `application/problem+json` (`code="validation_error"`) without echoing the payload.
+- **Invalid/oversized payload (`> 64` chars, extra fields, malformed JSON):** returns **`422 validation_error`** without echoing the submitted code.
+- **`disabled` mode:** the request body is optional and ignored.
+
+---
+
 ## RFC 9457 Error Codes
 
 Every error response uses `Content-Type: application/problem+json`:
@@ -113,6 +137,8 @@ Every error response uses `Content-Type: application/problem+json`:
 | `401` | `unauthenticated` | Missing or invalid service-to-service gateway OIDC ID token (`WWW-Authenticate: Bearer`). |
 | `403` | `verification_failed` | Missing, invalid, or wrong-scope patient `X-Appointment-Token`. |
 | `403` | `verification_expired` | Valid `X-Appointment-Token` passed its 15-min TTL (does **not** increment lockout). |
+| `403` | `access_code_required` | Shared chat access code missing/empty on `POST /v1/chat/sessions` (not counted toward lockout). |
+| `403` | `access_code_invalid` | Shared chat access code did not match on `POST /v1/chat/sessions` (counted toward lockout). |
 | `404` | `appointment_not_found` | Requested appointment ID does not exist. |
 | `404` | `not_found` | Unmatched HTTP route. |
 | `405` | `method_not_allowed` | HTTP method not allowed for this route (includes RFC 9110 `Allow` header). |
@@ -133,6 +159,7 @@ Every error response uses `Content-Type: application/problem+json`:
 | `422` | `invalid_date_range` | Inverted range, span > 31 days, or date beyond the 90-day booking horizon. |
 | `422` | `validation_error` | Schema/input validation failure (includes non-PII `errors[]` list). |
 | `429` | `verification_locked` | Brute-force lockout active (includes `Retry-After` header). |
+| `429` | `rate_limited` | Gateway per-IP rate limit or 15-minute access-code lockout active (includes `Retry-After`). |
 | `503` | `service_unavailable` | Readiness dependency unhealthy or verification lock temporarily busy (`Retry-After`). |
 | `500` | `internal_error` | Unhandled server error or exhausted confirmation-code retries (never exposes stack traces). |
 

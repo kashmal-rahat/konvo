@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
@@ -27,15 +28,14 @@ from conversation_gateway.persistence.session_store import (
     InMemoryChatSessionStore,
     PostgresChatSessionStore,
 )
+from conversation_gateway.security.access_code import (
+    AccessCodeVerifier,
+    InMemoryAccessCodeLockout,
+)
 from conversation_gateway.security.cookies import SessionCookieSigner
 from conversation_gateway.security.credentials import CredentialChecker
 from conversation_gateway.security.hashing import GatewayHasher
 from conversation_gateway.security.rate_limit import InMemoryRateLimiter
-from conversation_gateway.security.recaptcha import (
-    GoogleRecaptchaEnterpriseVerifier,
-    NoopRecaptchaVerifier,
-    RecaptchaVerifier,
-)
 from conversation_gateway.stub_llm import StubChatLlm
 from riverbend_agent.agent import build_agent
 from riverbend_agent.client import SchedulingApiClient
@@ -62,8 +62,8 @@ class GatewayContainer:
     chat_service: ChatService
     session_rate_limiter: InMemoryRateLimiter
     message_rate_limiter: InMemoryRateLimiter
-    recaptcha_verifier: RecaptchaVerifier
-    owns_recaptcha_verifier: bool
+    access_code_verifier: AccessCodeVerifier
+    access_code_lockout: InMemoryAccessCodeLockout
     credential_checker: CredentialChecker | None
     db_health_check: Callable[[], Awaitable[bool]]
     db_handle: DatabaseEngineHandle | None = None
@@ -72,10 +72,6 @@ class GatewayContainer:
         """Dispose owned clients, session service, database pool, and Cloud SQL connector."""
         if self.owns_api_client:
             await self.api_client.aclose()
-        if self.owns_recaptcha_verifier and isinstance(
-            self.recaptcha_verifier, GoogleRecaptchaEnterpriseVerifier
-        ):
-            await self.recaptcha_verifier.aclose()
         if self.db_handle is not None:
             await self.db_handle.dispose()
 
@@ -87,28 +83,6 @@ def _resolve_clock(settings: GatewaySettings, override_clock: Clock | None) -> C
     if parsed is not None:
         return FixedClock(parsed)
     return SystemClock()
-
-
-def _resolve_recaptcha_verifier(
-    settings: GatewaySettings,
-    override: RecaptchaVerifier | None,
-) -> tuple[RecaptchaVerifier, bool]:
-    if override is not None:
-        return override, False
-    if not settings.enable_recaptcha:
-        return NoopRecaptchaVerifier(), False
-    if not settings.google_cloud_project or not settings.recaptcha_site_key:
-        msg = "ENABLE_RECAPTCHA=true requires GOOGLE_CLOUD_PROJECT and RECAPTCHA_SITE_KEY."
-        raise ValueError(msg)
-    return (
-        GoogleRecaptchaEnterpriseVerifier(
-            project_id=settings.google_cloud_project,
-            site_key=settings.recaptcha_site_key,
-            min_score=settings.recaptcha_min_score,
-            timeout_seconds=settings.recaptcha_timeout_seconds,
-        ),
-        True,
-    )
 
 
 def _wire_container(
@@ -123,7 +97,7 @@ def _wire_container(
     model: str | BaseLlm | None = None,
     classifier: SafetyClassifier | None = None,
     model_armor: ModelArmorScreener | None = None,
-    recaptcha_verifier: RecaptchaVerifier | None = None,
+    access_code_monotonic_fn: Callable[[], float] | None = None,
     credential_checker: CredentialChecker | None = None,
     db_handle: DatabaseEngineHandle | None = None,
 ) -> GatewayContainer:
@@ -164,7 +138,15 @@ def _wire_container(
         sealer=sealer,
         degraded_responder=degraded_responder,
     )
-    resolved_recaptcha, owns_recaptcha = _resolve_recaptcha_verifier(settings, recaptcha_verifier)
+    access_code_secret = (
+        settings.chat_access_code.get_secret_value()
+        if settings.chat_access_code is not None
+        else None
+    )
+    access_code_verifier = AccessCodeVerifier(hasher=hasher, secret_code=access_code_secret)
+    access_code_lockout = InMemoryAccessCodeLockout(
+        monotonic_fn=access_code_monotonic_fn or time.monotonic,
+    )
 
     return GatewayContainer(
         settings=settings,
@@ -186,8 +168,8 @@ def _wire_container(
             max_requests=settings.rate_limit_messages_per_minute,
             window_seconds=60.0,
         ),
-        recaptcha_verifier=resolved_recaptcha,
-        owns_recaptcha_verifier=owns_recaptcha,
+        access_code_verifier=access_code_verifier,
+        access_code_lockout=access_code_lockout,
         credential_checker=credential_checker,
         db_health_check=db_health_check,
         db_handle=db_handle,
@@ -205,7 +187,7 @@ def build_in_memory_container(
     lock_store: SessionLockStore | None = None,
     classifier: SafetyClassifier | None = None,
     model_armor: ModelArmorScreener | None = None,
-    recaptcha_verifier: RecaptchaVerifier | None = None,
+    access_code_monotonic_fn: Callable[[], float] | None = None,
     credential_checker: CredentialChecker | None = None,
     db_health_check: Callable[[], Awaitable[bool]] | None = None,
 ) -> GatewayContainer:
@@ -226,7 +208,7 @@ def build_in_memory_container(
         model=model,
         classifier=classifier,
         model_armor=model_armor,
-        recaptcha_verifier=recaptcha_verifier,
+        access_code_monotonic_fn=access_code_monotonic_fn,
         credential_checker=credential_checker,
     )
 
@@ -239,7 +221,7 @@ async def build_postgres_container(
     model: str | BaseLlm | None = None,
     classifier: SafetyClassifier | None = None,
     model_armor: ModelArmorScreener | None = None,
-    recaptcha_verifier: RecaptchaVerifier | None = None,
+    access_code_monotonic_fn: Callable[[], float] | None = None,
     credential_checker: CredentialChecker | None = None,
 ) -> GatewayContainer:
     """Build a PostgreSQL 17-backed GatewayContainer using DatabaseSessionService(db_engine=...)."""
@@ -276,7 +258,7 @@ async def build_postgres_container(
             model=model,
             classifier=classifier,
             model_armor=model_armor,
-            recaptcha_verifier=recaptcha_verifier,
+            access_code_monotonic_fn=access_code_monotonic_fn,
             credential_checker=credential_checker,
             db_handle=db_handle,
         )

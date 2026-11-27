@@ -84,6 +84,7 @@ def _local_settings(**overrides: object) -> GatewaySettings:
         "session_cookie_key": SecretStr(COOKIE_KEY),
         "client_ip_mode": ClientIpMode.DIRECT_CLOUD_RUN,
         "cors_allowed_origins": [ORIGIN],
+        "chat_access_mode": "disabled",
     }
     defaults.update(overrides)
     return GatewaySettings(**defaults)  # type: ignore[arg-type]

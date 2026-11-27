@@ -23,12 +23,14 @@ from riverbend_contracts import (
     ChatHistoryResponse,
     ChatMessageRequest,
     ChatMessageTextInput,
+    ChatSessionCreateRequest,
     ChatSessionResponse,
     ChatSseEventType,
     ClinicInfoResponse,
     CreateHandoffRequest,
     DayAvailabilitySummary,
     DayHours,
+    ErrorCode,
     HandoffResponse,
     HandoffStatus,
     HealthResponse,
@@ -426,3 +428,28 @@ def test_insurance_handoff_health_and_chat_dtos() -> None:
         "done",
         "error",
     }
+
+
+@pytest.mark.unit
+def test_chat_session_create_request_and_access_code_error_codes() -> None:
+    """M8.5: ChatSessionCreateRequest hides code in repr/errors and forbids extras."""
+    assert ErrorCode.ACCESS_CODE_REQUIRED.value == "access_code_required"
+    assert ErrorCode.ACCESS_CODE_INVALID.value == "access_code_invalid"
+
+    req = ChatSessionCreateRequest(access_code="  TEST-CODE-0000-0000  ")
+    assert req.access_code == "TEST-CODE-0000-0000"
+    assert "TEST-CODE-0000-0000" not in repr(req)
+
+    with pytest.raises(ValidationError) as exc_extra:
+        ChatSessionCreateRequest.model_validate(
+            {"access_code": "SECRET-CODE-1234", "extra_field": "nope"}
+        )
+    assert "SECRET-CODE-1234" not in str(exc_extra.value)
+
+    oversized = "A" * 65
+    with pytest.raises(ValidationError) as exc_long:
+        ChatSessionCreateRequest.model_validate({"access_code": oversized})
+    assert oversized not in str(exc_long.value)
+
+    with pytest.raises(ValidationError):
+        ChatSessionCreateRequest.model_validate({"access_code": "   "})

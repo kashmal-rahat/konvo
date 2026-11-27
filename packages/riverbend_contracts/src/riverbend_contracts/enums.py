@@ -114,6 +114,8 @@ class ErrorCode(StrEnum):
     VALIDATION_ERROR = "validation_error"
     TURN_IN_PROGRESS = "turn_in_progress"
     SESSION_EXPIRED = "session_expired"
+    ACCESS_CODE_REQUIRED = "access_code_required"
+    ACCESS_CODE_INVALID = "access_code_invalid"
     RATE_LIMITED = "rate_limited"
     SERVICE_UNAVAILABLE = "service_unavailable"
     INTERNAL_ERROR = "internal_error"

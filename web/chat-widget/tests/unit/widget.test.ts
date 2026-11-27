@@ -528,6 +528,8 @@ describe("RiverbendChatWidget", () => {
 
   it("has zero axe-core accessibility violations in shadow DOM", async () => {
     const w = await mountFreshWidget();
+    // Probe succeeded -> no access-code screen rendered
+    expect(w.shadowRoot!.querySelector('[data-testid="access-code-screen"]')).toBeNull();
 
     // Disable color-contrast rule in jsdom (no layout engine); real contrast is audited by @axe-core/playwright in Chromium.
     const results = await axe.run(w.shadowRoot as unknown as Element, {
@@ -536,5 +538,215 @@ describe("RiverbendChatWidget", () => {
       },
     });
     expect(results.violations).toEqual([]);
+  });
+
+  it("gates chat with accessible access-code screen across empty, error, locked, and unlock states with zero axe violations", async () => {
+    localStorage.clear();
+    sessionStorage.clear();
+
+    // Initial /history 401 -> probe POST /sessions with no code -> 403 access_code_required
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({ code: "session_expired", detail: "No session" }, 401)
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ code: "access_code_required", detail: "Access code required." }, 403)
+      );
+
+    widget = document.createElement("riverbend-chat-widget");
+    document.body.appendChild(widget);
+    await flush(widget);
+
+    // Probe must NOT show an error banner; access-code screen shown instead of chat composer
+    expect(widget.shadowRoot!.querySelector('[data-testid="error-banner"]')).toBeNull();
+    expect(widget.shadowRoot!.querySelector('[data-testid="chat-input"]')).toBeNull();
+    expect(widget.shadowRoot!.querySelector('[data-testid="end-chat-btn"]')).toBeNull();
+    expect(widget.shadowRoot!.querySelector('[data-testid="access-code-screen"]')).not.toBeNull();
+
+    // Verify first POST /sessions probe sent no body
+    expect(fetchMock.mock.calls[1]?.[0]).toBe("/v1/chat/sessions");
+    expect(fetchMock.mock.calls[1]?.[1]?.body).toBeUndefined();
+
+    const codeInput = widget.shadowRoot!.querySelector<HTMLInputElement>(
+      '[data-testid="access-code-input"]'
+    )!;
+    const submitBtn = widget.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-testid="access-code-submit"]'
+    )!;
+    expect(codeInput.getAttribute("autocomplete")).toBe("off");
+    expect(codeInput.getAttribute("autocapitalize")).toBe("characters");
+    expect(codeInput.getAttribute("spellcheck")).toBe("false");
+    // Item 2: initial page load must NOT steal focus into the embedded widget
+    expect(widget.shadowRoot!.activeElement).toBeNull();
+
+    // Axe audit 1: empty access-code screen
+    const axeEmpty = await axe.run(widget.shadowRoot as unknown as Element, {
+      rules: { "color-contrast": { enabled: false } },
+    });
+    expect(axeEmpty.violations).toEqual([]);
+
+    // Submitting empty input shows inline error linked with aria-describedby, moves focus, no duplicate announcement
+    submitBtn.click();
+    await flush(widget);
+    const emptyErr = widget.shadowRoot!.querySelector('[data-testid="access-code-error"]')!;
+    expect(emptyErr).not.toBeNull();
+    expect(emptyErr.getAttribute("role")).toBe("alert");
+    expect(codeInput.getAttribute("aria-describedby")).toContain(emptyErr.id);
+    expect(codeInput.getAttribute("aria-invalid")).toBe("true");
+    expect(widget.shadowRoot!.activeElement).toBe(codeInput);
+    expect(
+      widget.shadowRoot!.querySelector('[data-testid="sr-announcements"]')?.textContent ?? ""
+    ).not.toContain(emptyErr.textContent.trim());
+
+    // Wrong code -> 403 access_code_invalid -> inline error, keeps typed value for typo correction, focus back to input, no duplicate announcement
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ code: "access_code_invalid", detail: "Invalid access code." }, 403)
+    );
+    codeInput.value = "WRONG-CODE-1234";
+    submitBtn.click();
+    await flush(widget);
+
+    const invalidErr = widget.shadowRoot!.querySelector('[data-testid="access-code-error"]')!;
+    expect(invalidErr.textContent).toMatch(/not recognized|invalid/i);
+    expect(codeInput.value).toBe("WRONG-CODE-1234");
+    expect(widget.shadowRoot!.activeElement).toBe(codeInput);
+    expect(
+      widget.shadowRoot!.querySelector('[data-testid="sr-announcements"]')?.textContent ?? ""
+    ).not.toContain("not recognized");
+
+    // Axe audit 2: error state
+    const axeError = await axe.run(widget.shadowRoot as unknown as Element, {
+      rules: { "color-contrast": { enabled: false } },
+    });
+    expect(axeError.violations).toEqual([]);
+
+    // Locked out -> 429 rate_limited + Retry-After -> wait message, no duplicate announcement, 0 axe violations
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(
+        { code: "rate_limited", detail: "Too many incorrect access code attempts." },
+        429,
+        { "Retry-After": "45" }
+      )
+    );
+    codeInput.value = "ANOTHER-TRY-9999";
+    submitBtn.click();
+    await flush(widget);
+
+    const lockedErr = widget.shadowRoot!.querySelector('[data-testid="access-code-error"]')!;
+    expect(lockedErr.textContent).toContain("45");
+    expect(widget.shadowRoot!.activeElement).toBe(codeInput);
+    expect(
+      widget.shadowRoot!.querySelector('[data-testid="sr-announcements"]')?.textContent ?? ""
+    ).not.toContain("45");
+
+    // Axe audit 3: locked state
+    const axeLocked = await axe.run(widget.shadowRoot as unknown as Element, {
+      rules: { "color-contrast": { enabled: false } },
+    });
+    expect(axeLocked.violations).toEqual([]);
+
+    // Correct code -> 201 -> opens chat, announces success, clears input, leaves ZERO trace in storage/URL/fields
+    const validCode = "TEST-CODE-0000-0000";
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ session_active: true, idle_timeout_seconds: 900 }, 201)
+    );
+    codeInput.value = validCode;
+    submitBtn.click();
+    await flush(widget);
+
+    expect(requestBodyJson(fetchMock.mock.calls.at(-1)!)).toEqual({ access_code: validCode });
+    expect(widget.shadowRoot!.querySelector('[data-testid="access-code-screen"]')).toBeNull();
+    expect(
+      widget.shadowRoot!.querySelector('[data-testid="sr-announcements"]')?.textContent
+    ).toContain("Access code accepted");
+    const chatInput = widget.shadowRoot!.querySelector<HTMLTextAreaElement>(
+      '[data-testid="chat-input"]'
+    )!;
+    expect(chatInput).not.toBeNull();
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
+    expect(window.location.href).not.toContain(validCode);
+    for (const val of Object.values(widget as unknown as Record<string, unknown>)) {
+      if (typeof val === "string") {
+        expect(val).not.toContain(validCode);
+      }
+    }
+
+    // End chat -> Start new chat -> probes again, re-displays access-code screen AND moves focus (user action)
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ session_active: false }, 200))
+      .mockResolvedValueOnce(
+        jsonResponse({ code: "access_code_required", detail: "Access code required." }, 403)
+      );
+    widget.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="end-chat-btn"]')!.click();
+    await flush(widget);
+    widget.shadowRoot!
+      .querySelector<HTMLButtonElement>('[data-testid="confirm-end-chat-btn"]')!
+      .click();
+    await flush(widget);
+    widget.shadowRoot!
+      .querySelector<HTMLButtonElement>('[data-testid="start-new-chat-btn"]')!
+      .click();
+    await flush(widget);
+
+    expect(widget.shadowRoot!.querySelector('[data-testid="access-code-screen"]')).not.toBeNull();
+    expect(widget.shadowRoot!.querySelector('[data-testid="error-banner"]')).toBeNull();
+    const reopenedInput = widget.shadowRoot!.querySelector<HTMLInputElement>(
+      '[data-testid="access-code-input"]'
+    )!;
+    expect(widget.shadowRoot!.activeElement).toBe(reopenedInput);
+  });
+
+  it("does not show access-code screen when initial session probe returns 429", async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({ code: "session_expired", detail: "No session" }, 401)
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ code: "rate_limited", detail: "Too many sessions." }, 429, {
+          "Retry-After": "30",
+        })
+      );
+
+    widget = document.createElement("riverbend-chat-widget");
+    document.body.appendChild(widget);
+    await flush(widget);
+
+    expect(widget.shadowRoot!.querySelector('[data-testid="access-code-screen"]')).toBeNull();
+    const banner = widget.shadowRoot!.querySelector('[data-testid="error-banner"]');
+    expect(banner).not.toBeNull();
+    expect(banner?.textContent).toContain("30");
+  });
+
+  it("shows generic message for non-access-code 403 errors on access-code submit", async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({ code: "session_expired", detail: "No session" }, 401)
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ code: "access_code_required", detail: "Access code required." }, 403)
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ code: "validation_error", detail: "Origin header failed CSRF verification." }, 403)
+      );
+
+    widget = document.createElement("riverbend-chat-widget");
+    document.body.appendChild(widget);
+    await flush(widget);
+
+    const codeInput = widget.shadowRoot!.querySelector<HTMLInputElement>(
+      '[data-testid="access-code-input"]'
+    )!;
+    codeInput.value = "TEST-CODE-0000-0000";
+    widget.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="access-code-submit"]')!.click();
+    await flush(widget);
+
+    const errEl = widget.shadowRoot!.querySelector('[data-testid="access-code-error"]')!;
+    expect(errEl).not.toBeNull();
+    expect(errEl.textContent).not.toMatch(/not recognized/i);
+    expect(errEl.textContent).toMatch(/could not start|try again/i);
+    expect(
+      widget.shadowRoot!.querySelector('[data-testid="sr-announcements"]')?.textContent ?? ""
+    ).not.toContain(errEl.textContent.trim());
   });
 });

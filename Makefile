@@ -67,9 +67,11 @@ test-e2e:
 	CORS_ALLOWED_ORIGINS=http://localhost:18000,http://127.0.0.1:18000 \
 	CLINIC_CLOCK_OVERRIDE=2026-12-01T09:00:00-07:00 \
 	LLM_MODE=stub \
+	CHAT_ACCESS_MODE=required \
+	CHAT_ACCESS_CODE=TEST-CODE-0000-0000 \
 	docker compose -p riverbend-e2e up -d --build --wait; \
 	rc=0; \
-	E2E_BASE_URL=http://localhost:18000 npm --prefix web/chat-widget run test:e2e || rc=$$?; \
+	E2E_BASE_URL=http://localhost:18000 E2E_ACCESS_CODE=TEST-CODE-0000-0000 npm --prefix web/chat-widget run test:e2e || rc=$$?; \
 	docker compose -p riverbend-e2e down -v; \
 	exit $$rc
 

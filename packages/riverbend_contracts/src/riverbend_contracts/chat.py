@@ -60,6 +60,18 @@ class PendingActionSummary(BaseModel):
     advisory_note: str | None = None
 
 
+class ChatSessionCreateRequest(BaseModel):
+    """Optional request payload for POST /v1/chat/sessions carrying the shared access code."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True,
+        hide_input_in_errors=True,
+    )
+
+    access_code: str = Field(min_length=1, max_length=64, repr=False)
+
+
 class ChatSessionResponse(BaseModel):
     """Response payload for POST /v1/chat/sessions."""
 

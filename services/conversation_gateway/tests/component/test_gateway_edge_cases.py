@@ -8,16 +8,14 @@ from typing import Any
 
 import httpx
 import pytest
-import respx
 from google.adk.events import Event, EventActions
 from pydantic import SecretStr
 
 from conversation_gateway.config import ClientIpMode, GatewaySettings, LlmMode
 from conversation_gateway.degraded import DegradedResponder
 from conversation_gateway.http.app import create_app
-from conversation_gateway.security.recaptcha import GoogleRecaptchaEnterpriseVerifier
+from conversation_gateway.security.access_code import AccessCodeVerifier
 from riverbend_agent.client import (
-    NoopAccessTokenProvider,
     NoopIdTokenProvider,
     SchedulingApiClient,
 )
@@ -80,6 +78,7 @@ def _settings(**overrides: object) -> GatewaySettings:
         "session_cookie_key": COOKIE_KEY,
         "client_ip_mode": "direct_cloud_run",
         "cors_allowed_origins": [ORIGIN],
+        "chat_access_mode": "disabled",
     }
     defaults.update(overrides)
     return GatewaySettings(**defaults)  # type: ignore[arg-type]
@@ -359,6 +358,7 @@ async def test_production_startup_and_readyz_fail_without_credentials() -> None:
         session_cookie_key=SecretStr(COOKIE_KEY),
         client_ip_mode=ClientIpMode.DIRECT_CLOUD_RUN,
         cors_allowed_origins=[ORIGIN],
+        chat_access_code=SecretStr("TEST-CODE-0000-0000"),
     )
     with pytest.raises(RuntimeError, match="credentials"):
         create_app(prod_settings, credential_checker=lambda: False)
@@ -385,66 +385,6 @@ async def test_production_startup_and_readyz_fail_without_credentials() -> None:
 
 
 @pytest.mark.unit
-@respx.mock
-async def test_google_recaptcha_enterprise_verifier_paths() -> None:
-    url = "https://recaptchaenterprise.googleapis.com/v1/projects/proj-x/assessments"
-    verifier = GoogleRecaptchaEnterpriseVerifier(
-        project_id="proj-x",
-        site_key="site-k",
-        min_score=0.5,
-        token_provider=NoopAccessTokenProvider(),
-    )
-    try:
-        assert (await verifier.verify(None, expected_action="create_chat_session")).allowed is False
-
-        respx.post(url).mock(
-            return_value=httpx.Response(
-                200,
-                json={
-                    "tokenProperties": {"valid": True, "action": "create_chat_session"},
-                    "riskAnalysis": {"score": 0.85},
-                },
-            )
-        )
-        ok = await verifier.verify("tok-1", expected_action="create_chat_session")
-        assert ok.allowed is True
-        assert ok.score == 0.85
-
-        respx.post(url).mock(
-            return_value=httpx.Response(
-                200,
-                json={
-                    "tokenProperties": {"valid": True, "action": "create_chat_session"},
-                    "riskAnalysis": {"score": 0.2},
-                },
-            )
-        )
-        low = await verifier.verify("tok-2", expected_action="create_chat_session")
-        assert low.allowed is False
-        assert low.reason == "low_score"
-
-        respx.post(url).mock(
-            return_value=httpx.Response(
-                200,
-                json={
-                    "tokenProperties": {"valid": True, "action": "wrong_action"},
-                    "riskAnalysis": {"score": 0.9},
-                },
-            )
-        )
-        mismatch = await verifier.verify("tok-3", expected_action="create_chat_session")
-        assert mismatch.allowed is False
-        assert mismatch.reason == "action_mismatch"
-
-        respx.post(url).mock(return_value=httpx.Response(500, text="boom"))
-        err = await verifier.verify("tok-4", expected_action="create_chat_session")
-        assert err.allowed is False
-        assert err.reason == "assessment_http_error"
-    finally:
-        await verifier.aclose()
-
-
-@pytest.mark.unit
 def test_default_production_factory_wires_resilience_and_security_wrappers() -> None:
     """Verify AGENTS.md §9: default production path wires CircuitBreakerLlm and real security."""
     from riverbend_agent.resilience import CircuitBreakerLlm
@@ -463,13 +403,12 @@ def test_default_production_factory_wires_resilience_and_security_wrappers() -> 
         session_cookie_key=SecretStr(COOKIE_KEY),
         client_ip_mode=ClientIpMode.DIRECT_CLOUD_RUN,
         cors_allowed_origins=[ORIGIN],
-        enable_recaptcha=True,
-        recaptcha_site_key="site-key-123",
+        chat_access_code=SecretStr("TEST-CODE-0000-0000"),
     )
     app = create_app(prod_settings, credential_checker=lambda: True)
     gw = app.state.container
     assert isinstance(gw.chat_service._agent.model, CircuitBreakerLlm)
-    assert isinstance(gw.recaptcha_verifier, GoogleRecaptchaEnterpriseVerifier)
+    assert isinstance(gw.access_code_verifier, AccessCodeVerifier)
 
 
 @pytest.mark.unit

@@ -2,6 +2,42 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 const WCAG_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
+const E2E_ACCESS_CODE = process.env.E2E_ACCESS_CODE ?? "";
+
+function normalizeCodeForCheck(raw: string): string {
+  return raw.split(/[\s-]/).join("").toUpperCase();
+}
+
+async function assertAccessCodeAbsentFromBrowserStorage(page: Page, rawCode: string): Promise<void> {
+  if (!rawCode) {
+    return;
+  }
+  const normalized = normalizeCodeForCheck(rawCode);
+  expect(page.url()).not.toContain(rawCode);
+  expect(page.url().toUpperCase()).not.toContain(normalized);
+
+  const storageDump = await page.evaluate(() => ({
+    local: JSON.stringify(Object.entries(window.localStorage)),
+    session: JSON.stringify(Object.entries(window.sessionStorage)),
+  }));
+  expect(storageDump.local).not.toContain(rawCode);
+  expect(storageDump.local.toUpperCase()).not.toContain(normalized);
+  expect(storageDump.session).not.toContain(rawCode);
+  expect(storageDump.session.toUpperCase()).not.toContain(normalized);
+}
+
+async function unlockAccessCodeIfRequired(page: Page, widget: Locator): Promise<void> {
+  const accessInput = widget.locator('[data-testid="access-code-input"]');
+  const enabledChatInput = widget.locator('[data-testid="chat-input"]:not([disabled])');
+  await expect(accessInput.or(enabledChatInput)).toBeVisible();
+  if (await accessInput.isVisible()) {
+    expect(E2E_ACCESS_CODE.length).toBeGreaterThan(0);
+    await tabUntilFocused(page, accessInput);
+    await page.keyboard.type(E2E_ACCESS_CODE);
+    await page.keyboard.press("Enter");
+    await expect(enabledChatInput).toBeVisible();
+  }
+}
 
 async function assertNoAxeViolations(page: Page, contextLabel: string): Promise<void> {
   const results = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
@@ -40,16 +76,22 @@ test.describe("Riverbend Chat Widget — Full-Stack E2E & WCAG 2.2 AA", () => {
     page,
   }) => {
     const consoleErrors: string[] = [];
-    const unexpected401s: string[] = [];
+    const unexpectedErrors: string[] = [];
     page.on("response", (res) => {
       if (res.status() === 401 && !res.url().endsWith("/v1/chat/sessions/current/history")) {
-        unexpected401s.push(`${String(res.status())} ${res.url()}`);
+        unexpectedErrors.push(`${String(res.status())} ${res.url()}`);
+      }
+      if (res.status() === 403 && !res.url().endsWith("/v1/chat/sessions")) {
+        unexpectedErrors.push(`${String(res.status())} ${res.url()}`);
       }
     });
     page.on("console", (msg) => {
       if (msg.type() === "error") {
-        // Initial unauthenticated GET /history probe returns 401 before POST /sessions creates cookie.
-        if (msg.text().includes("401 (Unauthorized)")) {
+        // Initial unauthenticated GET /history probe returns 401; access-code probe returns 403.
+        if (
+          msg.text().includes("401 (Unauthorized)") ||
+          msg.text().includes("403 (Forbidden)")
+        ) {
           return;
         }
         consoleErrors.push(msg.text());
@@ -71,6 +113,7 @@ test.describe("Riverbend Chat Widget — Full-Stack E2E & WCAG 2.2 AA", () => {
 
     const widget = page.locator("riverbend-chat-widget");
     await expect(widget).toBeVisible();
+    await unlockAccessCodeIfRequired(page, widget);
 
     const chatInput = widget.locator('[data-testid="chat-input"]');
     const sendBtn = widget.locator('[data-testid="send-btn"]');
@@ -111,25 +154,35 @@ test.describe("Riverbend Chat Widget — Full-Stack E2E & WCAG 2.2 AA", () => {
     expect(shadowStyles[2].color).not.toBe("rgb(255, 0, 0)");
     expect(shadowStyles[2].letterSpacing).not.toBe("6px");
 
-    // Zero console, CSP, or unexpected 401 errors
+    // Zero console, CSP, or unexpected 401/403 errors
     expect(consoleErrors).toEqual([]);
-    expect(unexpected401s).toEqual([]);
+    expect(unexpectedErrors).toEqual([]);
   });
 
-  test("completes booking, confirm, reschedule, cancel, and End Chat flows via keyboard only with zero axe-core violations", async ({
+  test("enforces shared access code gate (wrong code, valid code, End chat re-prompt, zero storage, zero axe violations)", async ({
     page,
   }) => {
+    if (process.env.CI && !E2E_ACCESS_CODE) {
+      throw new Error("E2E_ACCESS_CODE must be set in CI to run shared access code gate tests.");
+    }
+    test.skip(!E2E_ACCESS_CODE, "E2E_ACCESS_CODE not set: access-code gate flows skipped");
+
     const consoleErrors: string[] = [];
-    const unexpected401s: string[] = [];
+    const unexpectedErrors: string[] = [];
     page.on("response", (res) => {
       if (res.status() === 401 && !res.url().endsWith("/v1/chat/sessions/current/history")) {
-        unexpected401s.push(`${String(res.status())} ${res.url()}`);
+        unexpectedErrors.push(`${String(res.status())} ${res.url()}`);
+      }
+      if (res.status() === 403 && !res.url().endsWith("/v1/chat/sessions")) {
+        unexpectedErrors.push(`${String(res.status())} ${res.url()}`);
       }
     });
     page.on("console", (msg) => {
       if (msg.type() === "error") {
-        // Initial unauthenticated GET /history probe returns 401 before POST /sessions creates cookie.
-        if (msg.text().includes("401 (Unauthorized)")) {
+        if (
+          msg.text().includes("401 (Unauthorized)") ||
+          msg.text().includes("403 (Forbidden)")
+        ) {
           return;
         }
         consoleErrors.push(msg.text());
@@ -141,6 +194,100 @@ test.describe("Riverbend Chat Widget — Full-Stack E2E & WCAG 2.2 AA", () => {
 
     await page.goto("/");
     const widget = page.locator("riverbend-chat-widget");
+    const accessScreen = widget.locator('[data-testid="access-code-screen"]');
+    const accessInput = widget.locator('[data-testid="access-code-input"]');
+    const chatInput = widget.locator('[data-testid="chat-input"]');
+
+    await expect(accessScreen).toBeVisible();
+    await expect(widget.locator('[data-testid="error-banner"]')).toBeHidden();
+    // Initial page load must NOT steal focus into the embedded widget
+    const focusedInsideWidget = await widget.evaluate(
+      (el) => el.shadowRoot?.activeElement !== null
+    );
+    expect(focusedInsideWidget).toBe(false);
+    await assertNoAxeViolations(page, "access-code screen initial state");
+
+    // Keyboard Tab into input, submit wrong code -> inline role="alert" error linked via aria-describedby
+    await tabUntilFocused(page, accessInput);
+    await page.keyboard.type("WRONG-CODE-9999-0000");
+    await page.keyboard.press("Enter");
+
+    const accessError = widget.locator('[data-testid="access-code-error"]');
+    await expect(accessError).toBeVisible();
+    await expect(accessError).toHaveAttribute("role", "alert");
+    const describedBy = (await accessInput.getAttribute("aria-describedby")) ?? "";
+    expect(describedBy).toContain("riverbend-access-code-error");
+    // Typed code stays in input for easy correction; focus returns to input
+    await expect(accessInput).toHaveValue("WRONG-CODE-9999-0000");
+    await assertNoAxeViolations(page, "access-code screen error state");
+
+    // Select all and replace via keyboard with valid normalised code -> opens chat
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type(E2E_ACCESS_CODE.toLowerCase());
+    await page.keyboard.press("Enter");
+    await expect(accessScreen).toBeHidden();
+    await expect(chatInput).toBeEnabled();
+    await assertAccessCodeAbsentFromBrowserStorage(page, E2E_ACCESS_CODE);
+
+    // End chat -> Start new chat -> access code asked again with focus moved to input (user action)
+    const endChatBtn = widget.locator('[data-testid="end-chat-btn"]');
+    await tabUntilFocused(page, endChatBtn, { reverse: true });
+    await page.keyboard.press("Enter");
+    const confirmEndBtn = widget.locator('[data-testid="confirm-end-chat-btn"]');
+    await tabUntilFocused(page, confirmEndBtn);
+    await page.keyboard.press("Enter");
+    await expect(widget.locator('[data-testid="start-new-chat-btn"]')).toBeVisible();
+    await page.keyboard.press("Enter");
+
+    await expect(accessScreen).toBeVisible();
+    await expect(widget.locator('[data-testid="error-banner"]')).toBeHidden();
+    const inputFocusedAfterUserAction = await accessInput.evaluate(
+      (el) => (el.getRootNode() as ShadowRoot).activeElement === el
+    );
+    expect(inputFocusedAfterUserAction).toBe(true);
+
+    // Re-enter valid code -> fresh chat opens, zero storage leakage
+    await page.keyboard.type(E2E_ACCESS_CODE);
+    await page.keyboard.press("Enter");
+    await expect(chatInput).toBeEnabled();
+    await expect(widget.locator('[data-testid="welcome-card"]')).toBeVisible();
+    await assertAccessCodeAbsentFromBrowserStorage(page, E2E_ACCESS_CODE);
+
+    expect(consoleErrors).toEqual([]);
+    expect(unexpectedErrors).toEqual([]);
+  });
+
+  test("completes booking, confirm, reschedule, cancel, and End Chat flows via keyboard only with zero axe-core violations", async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const unexpectedErrors: string[] = [];
+    page.on("response", (res) => {
+      if (res.status() === 401 && !res.url().endsWith("/v1/chat/sessions/current/history")) {
+        unexpectedErrors.push(`${String(res.status())} ${res.url()}`);
+      }
+      if (res.status() === 403 && !res.url().endsWith("/v1/chat/sessions")) {
+        unexpectedErrors.push(`${String(res.status())} ${res.url()}`);
+      }
+    });
+    page.on("console", (msg) => {
+      if (msg.type() === "error") {
+        if (
+          msg.text().includes("401 (Unauthorized)") ||
+          msg.text().includes("403 (Forbidden)")
+        ) {
+          return;
+        }
+        consoleErrors.push(msg.text());
+      }
+    });
+    page.on("pageerror", (err) => {
+      consoleErrors.push(err.message);
+    });
+
+    await page.goto("/");
+    const widget = page.locator("riverbend-chat-widget");
+    await unlockAccessCodeIfRequired(page, widget);
     const chatInput = widget.locator('[data-testid="chat-input"]');
     await expect(chatInput).toBeEnabled();
 
@@ -301,13 +448,14 @@ test.describe("Riverbend Chat Widget — Full-Stack E2E & WCAG 2.2 AA", () => {
     const startNewBtn = widget.locator('[data-testid="start-new-chat-btn"]');
     await expect(startNewBtn).toBeVisible();
 
-    // Press Enter on focused Start new chat button -> fresh active session
+    // Press Enter on focused Start new chat button -> unlock if gate is on, then fresh chat
     await page.keyboard.press("Enter");
+    await unlockAccessCodeIfRequired(page, widget);
     await expect(chatInput).toBeEnabled();
     await expect(widget.locator('[data-testid="welcome-card"]')).toBeVisible();
 
     expect(consoleErrors).toEqual([]);
-    expect(unexpected401s).toEqual([]);
+    expect(unexpectedErrors).toEqual([]);
   });
 
   test("renders degraded-mode banner and absorbs 409 turn_in_progress cleanly in browser", async ({
@@ -315,6 +463,7 @@ test.describe("Riverbend Chat Widget — Full-Stack E2E & WCAG 2.2 AA", () => {
   }) => {
     await page.goto("/");
     const widget = page.locator("riverbend-chat-widget");
+    await unlockAccessCodeIfRequired(page, widget);
     const chatInput = widget.locator('[data-testid="chat-input"]');
     await expect(chatInput).toBeEnabled();
 

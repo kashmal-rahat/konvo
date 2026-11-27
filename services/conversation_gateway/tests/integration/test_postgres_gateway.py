@@ -312,6 +312,7 @@ async def test_cross_instance_typed_and_button_serialization_and_purge() -> None
             settings = GatewaySettings(
                 app_env="local",
                 llm_mode=LlmMode.STUB,
+                chat_access_mode="disabled",
                 scheduling_api_url="http://scheduling.local",
                 hash_hmac_key=SecretStr(HASH_KEY),
                 session_cookie_key=SecretStr(COOKIE_KEY),
@@ -437,6 +438,7 @@ async def test_cross_instance_typed_and_button_serialization_and_purge() -> None
             cancel_settings = GatewaySettings(
                 app_env="local",
                 llm_mode=LlmMode.STUB,
+                chat_access_mode="disabled",
                 scheduling_api_url="http://scheduling.local",
                 hash_hmac_key=SecretStr(HASH_KEY),
                 session_cookie_key=SecretStr(COOKIE_KEY),

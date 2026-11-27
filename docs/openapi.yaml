@@ -1199,6 +1199,8 @@ components:
       - validation_error
       - turn_in_progress
       - session_expired
+      - access_code_required
+      - access_code_invalid
       - rate_limited
       - service_unavailable
       - internal_error

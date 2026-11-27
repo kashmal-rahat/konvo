@@ -208,4 +208,61 @@ describe("ChatApiClient", () => {
       expect.any(Object)
     );
   });
+
+  it("sends optional access_code body on createSession and surfaces 403 access_code errors", async () => {
+    const mockFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ code: "access_code_required", detail: "Access code required." }),
+          { status: 403, headers: { "Content-Type": "application/problem+json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ code: "access_code_invalid", detail: "Invalid access code." }),
+          { status: 403, headers: { "Content-Type": "application/problem+json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ session_active: true, idle_timeout_seconds: 900 }), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+
+    const client = new ChatApiClient("", mockFetch);
+
+    // Probe with no code omits body
+    await expect(client.createSession()).rejects.toMatchObject({
+      status: 403,
+      code: "access_code_required",
+    } satisfies Partial<ChatApiError>);
+    expect(mockFetch).toHaveBeenNthCalledWith(
+      1,
+      "/v1/chat/sessions",
+      expect.objectContaining({ method: "POST", credentials: "include" })
+    );
+    expect(mockFetch.mock.calls[0]?.[1]?.body).toBeUndefined();
+
+    // Wrong code sends JSON body and surfaces access_code_invalid
+    await expect(client.createSession("WRONG-CODE-1234")).rejects.toMatchObject({
+      status: 403,
+      code: "access_code_invalid",
+    } satisfies Partial<ChatApiError>);
+    expect(mockFetch).toHaveBeenNthCalledWith(
+      2,
+      "/v1/chat/sessions",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "include",
+        headers: expect.objectContaining({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ access_code: "WRONG-CODE-1234" }),
+      })
+    );
+
+    // Correct code succeeds
+    const created = await client.createSession("TEST-CODE-0000-0000");
+    expect(created.session_active).toBe(true);
+  });
 });

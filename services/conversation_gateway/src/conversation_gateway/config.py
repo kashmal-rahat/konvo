@@ -107,14 +107,12 @@ class GatewaySettings(BaseSettings):
     screening_timeout_seconds: float = Field(default=0.6, gt=0.05, le=5.0)
     first_token_timeout_seconds: float = Field(default=8.0, gt=0.1, le=30.0)
 
-    rate_limit_sessions_per_minute: int = Field(default=20, ge=1, le=1000)
+    rate_limit_sessions_per_minute: int = Field(default=30, ge=1, le=1000)
     rate_limit_messages_per_minute: int = Field(default=60, ge=1, le=2000)
 
-    # Optional reCAPTCHA Enterprise hook (default false -> stubbed)
-    enable_recaptcha: bool = Field(default=False)
-    recaptcha_site_key: str | None = None
-    recaptcha_min_score: float = Field(default=0.5, ge=0.0, le=1.0)
-    recaptcha_timeout_seconds: float = Field(default=2.0, gt=0.1, le=10.0)
+    # Shared chat access code gate (ADR-011: required by default; disabled must be explicit)
+    chat_access_mode: Literal["required", "disabled"] = Field(default="required")
+    chat_access_code: SecretStr | None = Field(default=None)
 
     # Same-origin static widget serving and static clinic catalog (degraded mode)
     widget_dist_dir: str | None = None
@@ -138,7 +136,6 @@ class GatewaySettings(BaseSettings):
         "cloud_sql_instance",
         "db_iam_user",
         "id_token_audience",
-        "recaptcha_site_key",
         "widget_dist_dir",
         "clinic_clock_override",
         mode="before",
@@ -149,11 +146,18 @@ class GatewaySettings(BaseSettings):
             return None
         return value
 
-    @field_validator("google_api_key", "gemini_api_key", mode="before")
+    @field_validator("google_api_key", "gemini_api_key", "chat_access_code", mode="before")
     @classmethod
     def _empty_secret_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             return None
+        return value
+
+    @field_validator("chat_access_mode", mode="before")
+    @classmethod
+    def _normalize_chat_access_mode(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower()
         return value
 
     @field_validator("cors_allowed_origins", mode="before")
@@ -293,12 +297,28 @@ class GatewaySettings(BaseSettings):
                 missing.append("GCP_REGION")
             if not self.model_armor_template_id:
                 missing.append("MODEL_ARMOR_TEMPLATE_ID")
-            if self.enable_recaptcha and not self.recaptcha_site_key:
-                missing.append("RECAPTCHA_SITE_KEY")
             if missing:
                 joined = ", ".join(missing)
                 msg = f"{joined} required outside APP_ENV=local or when K_SERVICE is set."
                 raise ValueError(msg)
+            if self.chat_access_mode == "required":
+                from conversation_gateway.security.access_code import (
+                    MIN_ACCESS_CODE_LENGTH,
+                    normalize_access_code,
+                )
+
+                raw_access_code = (
+                    self.chat_access_code.get_secret_value()
+                    if self.chat_access_code is not None
+                    else ""
+                )
+                if len(normalize_access_code(raw_access_code)) < MIN_ACCESS_CODE_LENGTH:
+                    msg = (
+                        "CHAT_ACCESS_CODE is required and must be at least 12 characters "
+                        "after normalisation when CHAT_ACCESS_MODE=required outside "
+                        "APP_ENV=local or when K_SERVICE is set."
+                    )
+                    raise ValueError(msg)
 
         if self.clinic_clock_override is not None:
             parsed = self.parsed_clock_override()

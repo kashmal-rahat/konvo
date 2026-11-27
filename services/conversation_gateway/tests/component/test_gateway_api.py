@@ -24,7 +24,6 @@ from conversation_gateway.config import GatewaySettings
 from conversation_gateway.http.app import create_app
 from conversation_gateway.observability.telemetry import AllowListSpanExporter
 from conversation_gateway.persistence.session_lock import InMemorySessionLockStore
-from conversation_gateway.security.recaptcha import RecaptchaResult
 from riverbend_agent.client import NoopIdTokenProvider, SchedulingApiClient
 from riverbend_agent.clock import FixedClock
 from riverbend_agent.pending import PendingActionSealer, create_book_pending_action
@@ -90,6 +89,7 @@ def _make_gateway_settings(**overrides: object) -> GatewaySettings:
         "session_cookie_key": COOKIE_KEY,
         "client_ip_mode": "direct_cloud_run",
         "cors_allowed_origins": [ORIGIN],
+        "chat_access_mode": "disabled",
         "turn_timeout_seconds": 30.0,
         "session_lock_ttl_seconds": 45.0,
     }
@@ -726,29 +726,20 @@ async def test_local_stub_llm_smoke_emits_slots_pending_and_emergency() -> None:
 
 
 @pytest.mark.unit
-async def test_rate_limit_recaptcha_and_static_widget_serving(tmp_path: Path) -> None:
+async def test_rate_limit_and_static_widget_serving(tmp_path: Path) -> None:
     clock = FixedClock(FROZEN_NOW)
     api_client, _ = _make_scheduling_client(clock)
     (tmp_path / "index.html").write_text("<!doctype html><html><body>Widget Demo</body></html>")
     (tmp_path / "widget.js").write_text("console.log('riverbend');")
 
-    class _FakeRecaptcha:
-        async def verify(self, token: str | None, *, expected_action: str) -> RecaptchaResult:
-            if token == "good-token":
-                return RecaptchaResult(allowed=True, score=0.9)
-            return RecaptchaResult(allowed=False, score=0.1, reason="low_score")
-
     app = create_app(
         _make_gateway_settings(
-            enable_recaptcha=True,
-            recaptcha_site_key="test-site-key",
-            rate_limit_sessions_per_minute=3,
+            rate_limit_sessions_per_minute=2,
             widget_dist_dir=str(tmp_path),
         ),
         api_client=api_client,
         clock=clock,
         model=_CountingSpyLlm(model="spy"),
-        recaptcha_verifier=_FakeRecaptcha(),
         classifier=NoopSafetyClassifier(),
         model_armor=NoopModelArmorScreener(),
     )
@@ -764,28 +755,12 @@ async def test_rate_limit_recaptcha_and_static_widget_serving(tmp_path: Path) ->
         assert "Content-Security-Policy" in demo.headers
         assert "script-src 'self'" in demo.headers["Content-Security-Policy"]
 
-        # reCAPTCHA blocks low score
-        blocked = await client.post(
-            "/v1/chat/sessions",
-            headers={"Origin": ORIGIN, "X-Recaptcha-Token": "bad-token"},
-        )
-        assert blocked.status_code == 403
-
-        # Valid reCAPTCHA succeeds up to rate limit (2), then 429 rate_limited
-        ok1 = await client.post(
-            "/v1/chat/sessions",
-            headers={"Origin": ORIGIN, "X-Recaptcha-Token": "good-token"},
-        )
+        # Session creation succeeds up to rate limit (2), then 429 rate_limited
+        ok1 = await client.post("/v1/chat/sessions", headers={"Origin": ORIGIN})
         assert ok1.status_code == 201
-        ok2 = await client.post(
-            "/v1/chat/sessions",
-            headers={"Origin": ORIGIN, "X-Recaptcha-Token": "good-token"},
-        )
+        ok2 = await client.post("/v1/chat/sessions", headers={"Origin": ORIGIN})
         assert ok2.status_code == 201
-        rl = await client.post(
-            "/v1/chat/sessions",
-            headers={"Origin": ORIGIN, "X-Recaptcha-Token": "good-token"},
-        )
+        rl = await client.post("/v1/chat/sessions", headers={"Origin": ORIGIN})
         assert rl.status_code == 429
         assert rl.json()["code"] == ErrorCode.RATE_LIMITED.value
         assert "Retry-After" in rl.headers

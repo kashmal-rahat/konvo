@@ -89,6 +89,7 @@ def _local_settings(**overrides: object) -> GatewaySettings:
         "session_cookie_key": SecretStr(COOKIE_KEY),
         "client_ip_mode": ClientIpMode.DIRECT_CLOUD_RUN,
         "cors_allowed_origins": [ORIGIN],
+        "chat_access_mode": "disabled",
     }
     defaults.update(overrides)
     return GatewaySettings(**defaults)  # type: ignore[arg-type]
@@ -525,6 +526,7 @@ async def test_readyz_returns_generic_not_ready_detail_without_guard_reason() ->
         session_cookie_key=SecretStr(COOKIE_KEY),
         client_ip_mode=ClientIpMode.DIRECT_CLOUD_RUN,
         cors_allowed_origins=[ORIGIN],
+        chat_access_code=SecretStr("TEST-CODE-0000-0000"),
     )
     creds_ok = True
     clock = FixedClock(FROZEN_NOW)
@@ -570,6 +572,7 @@ def test_gemini_api_key_rejected_outside_local() -> None:
             session_cookie_key=SecretStr(COOKIE_KEY),
             client_ip_mode=ClientIpMode.DIRECT_CLOUD_RUN,
             cors_allowed_origins=[ORIGIN],
+            chat_access_code=SecretStr("TEST-CODE-0000-0000"),
         )
 
     valid_prod = GatewaySettings(
@@ -586,6 +589,7 @@ def test_gemini_api_key_rejected_outside_local() -> None:
         session_cookie_key=SecretStr(COOKIE_KEY),
         client_ip_mode=ClientIpMode.DIRECT_CLOUD_RUN,
         cors_allowed_origins=[ORIGIN],
+        chat_access_code=SecretStr("TEST-CODE-0000-0000"),
     )
     ok, reason = validate_startup_guards(
         valid_prod,

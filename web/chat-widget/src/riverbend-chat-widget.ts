@@ -27,6 +27,9 @@ export class RiverbendChatWidget extends LitElement {
     draftText: { state: true },
     isInitializing: { state: true },
     isStreaming: { state: true },
+    accessCodeRequired: { state: true },
+    accessCodeError: { state: true },
+    isSubmittingAccessCode: { state: true },
     sessionEnded: { state: true },
     sessionExpired: { state: true },
     showEndDialog: { state: true },
@@ -45,6 +48,9 @@ export class RiverbendChatWidget extends LitElement {
   private draftText = "";
   private isInitializing = true;
   private isStreaming = false;
+  private accessCodeRequired = false;
+  private accessCodeError: string | null = null;
+  private isSubmittingAccessCode = false;
   private sessionEnded = false;
   private sessionExpired = false;
   private showEndDialog = false;
@@ -90,15 +96,58 @@ export class RiverbendChatWidget extends LitElement {
     }
   }
 
+  private focusAccessCodeInput(): void {
+    void this.updateComplete.then(() => {
+      this.shadowRoot
+        ?.querySelector<HTMLInputElement>('[data-testid="access-code-input"]')
+        ?.focus();
+    });
+  }
+
+  private formatRateLimitWait(retryAfterSeconds?: number): string {
+    return retryAfterSeconds
+      ? ` Please wait ${String(retryAfterSeconds)} seconds and try again.`
+      : " Please wait a moment and try again.";
+  }
+
+  private async probeSessionCreation(announceNew: boolean): Promise<boolean> {
+    try {
+      await this.client.createSession();
+      this.accessCodeRequired = false;
+      this.accessCodeError = null;
+      this.messages = [];
+      this.pendingAction = null;
+      if (announceNew) {
+        this.announce("Started a new scheduling chat session.");
+      }
+      return true;
+    } catch (err) {
+      if (
+        err instanceof ChatApiError &&
+        err.status === 403 &&
+        err.code === "access_code_required"
+      ) {
+        this.accessCodeRequired = true;
+        this.accessCodeError = null;
+        this.errorMessage = null;
+        return false;
+      }
+      this.handleApiFailure(err);
+      return false;
+    }
+  }
+
   private async initializeSession(): Promise<void> {
     this.isInitializing = true;
     this.errorMessage = null;
+    this.accessCodeError = null;
     this.sessionEnded = false;
     this.sessionExpired = false;
 
     try {
       const history = await this.client.getHistory();
       if (history !== null) {
+        this.accessCodeRequired = false;
         this.messages = history.messages.map((item) => ({
           id: nextId("hist"),
           role: item.role,
@@ -107,16 +156,16 @@ export class RiverbendChatWidget extends LitElement {
         }));
         this.pendingAction = history.pending_action;
       } else {
-        await this.client.createSession();
-        this.messages = [];
-        this.pendingAction = null;
+        await this.probeSessionCreation(false);
       }
     } catch (err) {
       this.handleApiFailure(err);
     } finally {
       this.isInitializing = false;
       await this.updateComplete;
-      this.scrollLogToBottom();
+      if (!this.accessCodeRequired) {
+        this.scrollLogToBottom();
+      }
     }
   }
 
@@ -125,21 +174,92 @@ export class RiverbendChatWidget extends LitElement {
     this.pendingAction = null;
     this.degradedBanner = null;
     this.errorMessage = null;
+    this.accessCodeError = null;
     this.draftText = "";
     this.sessionEnded = false;
     this.sessionExpired = false;
     this.copiedCode = null;
     this.isInitializing = true;
 
+    let sessionOpened = false;
     try {
-      await this.client.createSession();
-      this.announce("Started a new scheduling chat session.");
-    } catch (err) {
-      this.handleApiFailure(err);
+      sessionOpened = await this.probeSessionCreation(true);
     } finally {
       this.isInitializing = false;
       await this.updateComplete;
+      if (this.accessCodeRequired) {
+        this.focusAccessCodeInput();
+      } else if (sessionOpened) {
+        this.shadowRoot?.querySelector<HTMLTextAreaElement>('[data-testid="chat-input"]')?.focus();
+      }
+    }
+  }
+
+  private async handleAccessCodeSubmit(event: Event): Promise<void> {
+    event.preventDefault();
+    if (this.isSubmittingAccessCode) {
+      return;
+    }
+
+    const inputEl = this.shadowRoot?.querySelector<HTMLInputElement>(
+      '[data-testid="access-code-input"]'
+    );
+    // Keep the access code strictly in a local variable for this single request.
+    const rawCode = inputEl?.value.trim() ?? "";
+    if (!rawCode) {
+      this.accessCodeError = "Please enter your access code.";
+      this.focusAccessCodeInput();
+      return;
+    }
+
+    this.isSubmittingAccessCode = true;
+    this.accessCodeError = null;
+    this.errorMessage = null;
+
+    try {
+      await this.client.createSession(rawCode);
+      if (inputEl) {
+        inputEl.value = "";
+      }
+      this.accessCodeRequired = false;
+      this.accessCodeError = null;
+      this.messages = [];
+      this.pendingAction = null;
+      this.announce("Access code accepted. Chat session started.");
+      await this.updateComplete;
       this.shadowRoot?.querySelector<HTMLTextAreaElement>('[data-testid="chat-input"]')?.focus();
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
+      if (err instanceof ChatApiError) {
+        if (err.code === "access_code_invalid") {
+          this.accessCodeError =
+            "That access code was not recognized. Please check the code and try again.";
+        } else {
+          if (inputEl) {
+            inputEl.value = "";
+          }
+          if (err.code === "access_code_required") {
+            this.accessCodeError = "Please enter your access code.";
+          } else if (err.code === "rate_limited") {
+            this.accessCodeError = `Too many incorrect access code attempts.${this.formatRateLimitWait(err.retryAfterSeconds)}`;
+          } else if (err.code === "validation_error" && err.status === 422) {
+            this.accessCodeError = "Please enter a valid access code.";
+          } else {
+            this.accessCodeError =
+              "We could not start your chat session right now. Please refresh and try again.";
+          }
+        }
+      } else {
+        const contactSuffix = this.fallbackContact.trim()
+          ? ` or contact ${this.fallbackContact.trim()}`
+          : " or contact the outpatient scheduling desk";
+        this.accessCodeError = `We could not verify your access code right now. Please try again shortly${contactSuffix}.`;
+      }
+      this.focusAccessCodeInput();
+    } finally {
+      this.isSubmittingAccessCode = false;
     }
   }
 
@@ -707,10 +827,74 @@ export class RiverbendChatWidget extends LitElement {
     `;
   }
 
+  private renderAccessCodeScreen(): TemplateResult {
+    const describedBy = this.accessCodeError
+      ? "riverbend-access-code-hint riverbend-access-code-error"
+      : "riverbend-access-code-hint";
+    return html`
+      <div class="state-card access-code-card" data-testid="access-code-screen">
+        <h3>Enter Access Code</h3>
+        <p id="riverbend-access-code-hint">
+          Enter the access code provided by Riverbend General Hospital to start scheduling.
+        </p>
+        <form
+          class="access-code-form"
+          novalidate
+          @submit=${(e: Event) => {
+            void this.handleAccessCodeSubmit(e);
+          }}
+        >
+          <label class="access-code-label" for="riverbend-access-code-input">Access code</label>
+          <input
+            id="riverbend-access-code-input"
+            class="access-code-input"
+            type="text"
+            name="access_code"
+            autocomplete="off"
+            autocapitalize="characters"
+            spellcheck="false"
+            maxlength="64"
+            aria-invalid=${this.accessCodeError ? "true" : "false"}
+            aria-describedby=${describedBy}
+            data-testid="access-code-input"
+          />
+          ${this.accessCodeError
+            ? html`
+                <p
+                  id="riverbend-access-code-error"
+                  class="access-code-error"
+                  role="alert"
+                  data-testid="access-code-error"
+                >
+                  ${this.accessCodeError}
+                </p>
+              `
+            : nothing}
+          <button
+            type="submit"
+            class="primary-btn"
+            data-testid="access-code-submit"
+            ?disabled=${this.isSubmittingAccessCode}
+          >
+            ${this.isSubmittingAccessCode ? "Checking…" : "Continue to chat"}
+          </button>
+        </form>
+      </div>
+    `;
+  }
+
   override render(): TemplateResult {
-    const canEndChat = !this.sessionEnded && !this.sessionExpired && !this.isInitializing;
+    const canEndChat =
+      !this.sessionEnded &&
+      !this.sessionExpired &&
+      !this.isInitializing &&
+      !this.accessCodeRequired;
     const composerDisabled =
-      this.isInitializing || this.isStreaming || this.sessionEnded || this.sessionExpired;
+      this.isInitializing ||
+      this.isStreaming ||
+      this.sessionEnded ||
+      this.sessionExpired ||
+      this.accessCodeRequired;
 
     return html`
       <section class="widget-shell" aria-label=${this.widgetTitle}>
@@ -799,7 +983,9 @@ export class RiverbendChatWidget extends LitElement {
                 </button>
               </div>
             `
-          : html`
+          : this.accessCodeRequired
+            ? this.renderAccessCodeScreen()
+            : html`
               <div
                 class="chat-log"
                 role="log"

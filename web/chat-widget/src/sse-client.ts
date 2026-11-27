@@ -205,13 +205,24 @@ export class ChatApiClient {
     return `${this.baseUrl}${path}`;
   }
 
-  async createSession(signal?: AbortSignal): Promise<ChatSessionResponse> {
-    const response = await this.fetchImpl(this.url("/v1/chat/sessions"), {
+  async createSession(
+    accessCode?: string,
+    signal?: AbortSignal
+  ): Promise<ChatSessionResponse> {
+    const hasCode = typeof accessCode === "string" && accessCode.length > 0;
+    const headers: Record<string, string> = hasCode
+      ? { Accept: "application/json", "Content-Type": "application/json" }
+      : { Accept: "application/json" };
+    const init: RequestInit = {
       method: "POST",
       credentials: "include",
-      headers: { Accept: "application/json" },
+      headers,
       signal,
-    });
+    };
+    if (hasCode) {
+      init.body = JSON.stringify({ access_code: accessCode });
+    }
+    const response = await this.fetchImpl(this.url("/v1/chat/sessions"), init);
     if (!response.ok) {
       throw await parseProblemError(response);
     }

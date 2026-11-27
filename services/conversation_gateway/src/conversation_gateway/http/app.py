@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import structlog
 from fastapi import Depends, FastAPI, Request, Response
@@ -15,6 +16,8 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from google.adk.models.base_llm import BaseLlm
 from google.adk.sessions import BaseSessionService
+from opentelemetry import metrics
+from opentelemetry.metrics import MeterProvider
 from opentelemetry.sdk.trace import TracerProvider
 from pydantic import TypeAdapter, ValidationError
 
@@ -34,7 +37,6 @@ from conversation_gateway.security.client_ip import extract_client_ip_prefix
 from conversation_gateway.security.cookies import SESSION_COOKIE_NAME
 from conversation_gateway.security.credentials import CredentialChecker, validate_startup_guards
 from conversation_gateway.security.csrf import validate_origin
-from conversation_gateway.security.recaptcha import RecaptchaVerifier
 from riverbend_agent.client import SchedulingApiClient
 from riverbend_agent.clock import Clock
 from riverbend_agent.policy.screening import ModelArmorScreener, SafetyClassifier
@@ -43,6 +45,7 @@ from riverbend_contracts import (
     ChatHistoryResponse,
     ChatMessageRequest,
     ChatMessageTextInput,
+    ChatSessionCreateRequest,
     ChatSessionResponse,
     ErrorCode,
     HealthResponse,
@@ -51,6 +54,35 @@ from riverbend_contracts import (
 logger = structlog.get_logger(__name__)
 
 _CHAT_MESSAGE_ADAPTER: TypeAdapter[ChatMessageRequest] = TypeAdapter(ChatMessageRequest)
+_MAX_SESSION_CREATE_BODY_BYTES = 4096
+
+
+async def _read_bounded_body(request: Request, max_bytes: int) -> bytes:
+    """Read a request body up to max_bytes, raising 413 problem+json without echoing input."""
+    content_length = request.headers.get("content-length")
+    if (
+        content_length is not None
+        and content_length.strip().isdigit()
+        and int(content_length.strip()) > max_bytes
+    ):
+        raise GatewayHttpError(
+            status_code=413,
+            code=ErrorCode.VALIDATION_ERROR,
+            title="Payload Too Large",
+            detail="Request body exceeds maximum allowed size.",
+        )
+    buf = bytearray()
+    async for chunk in request.stream():
+        buf.extend(chunk)
+        if len(buf) > max_bytes:
+            raise GatewayHttpError(
+                status_code=413,
+                code=ErrorCode.VALIDATION_ERROR,
+                title="Payload Too Large",
+                detail="Request body exceeds maximum allowed size.",
+            )
+    return bytes(buf)
+
 
 _WIDGET_CSP = (
     "default-src 'self'; "
@@ -152,10 +184,11 @@ def create_app(
     lock_store: SessionLockStore | None = None,
     classifier: SafetyClassifier | None = None,
     model_armor: ModelArmorScreener | None = None,
-    recaptcha_verifier: RecaptchaVerifier | None = None,
+    access_code_monotonic_fn: Callable[[], float] | None = None,
     credential_checker: CredentialChecker | None = None,
     db_health_check: Callable[[], Awaitable[bool]] | None = None,
     tracer_provider: TracerProvider | None = None,
+    meter_provider: MeterProvider | None = None,
 ) -> FastAPI:
     """Create the configured conversation-gateway FastAPI application."""
     settings.apply_runtime_env_controls()
@@ -184,7 +217,7 @@ def create_app(
             lock_store=lock_store,
             classifier=classifier,
             model_armor=model_armor,
-            recaptcha_verifier=recaptcha_verifier,
+            access_code_monotonic_fn=access_code_monotonic_fn,
             credential_checker=credential_checker,
             db_health_check=db_health_check,
         )
@@ -199,7 +232,7 @@ def create_app(
                 model=model,
                 classifier=classifier,
                 model_armor=model_armor,
-                recaptcha_verifier=recaptcha_verifier,
+                access_code_monotonic_fn=access_code_monotonic_fn,
                 credential_checker=credential_checker,
             )
         try:
@@ -222,7 +255,7 @@ def create_app(
             allow_origins=list(settings.cors_allowed_origins),
             allow_credentials=True,
             allow_methods=["GET", "POST", "OPTIONS"],
-            allow_headers=["Content-Type", "X-Recaptcha-Token"],
+            allow_headers=["Content-Type"],
         )
 
     @app.middleware("http")
@@ -239,6 +272,20 @@ def create_app(
 
     register_exception_handlers(app)
     configure_telemetry(app, settings, tracer_provider=tracer_provider)
+    resolved_meter_provider = meter_provider or metrics.get_meter_provider()
+    access_code_attempts_counter = resolved_meter_provider.get_meter(
+        "conversation_gateway"
+    ).create_counter(
+        name="riverbend.access_code.attempts",
+        description="Shared chat access code gate attempt outcomes.",
+    )
+
+    def _record_access_code_attempt(
+        result: Literal["ok", "required", "invalid", "locked"],
+        client_ip_hash: str,
+    ) -> None:
+        access_code_attempts_counter.add(1, {"result": result})
+        logger.info("chat_access_code_attempt", result=result, client_ip_hash=client_ip_hash)
 
     @app.get("/healthz", response_model=HealthResponse, tags=["health"])
     async def healthz() -> HealthResponse:
@@ -304,18 +351,87 @@ def create_app(
                 headers={"Retry-After": str(rl.retry_after_seconds)},
             )
 
-        if gw.settings.enable_recaptcha:
-            recaptcha_token = request.headers.get("X-Recaptcha-Token")
-            recap = await gw.recaptcha_verifier.verify(
-                recaptcha_token, expected_action="create_chat_session"
-            )
-            if not recap.allowed:
+        if gw.settings.chat_access_mode == "required":
+            lock = gw.access_code_lockout.check(ip_hash)
+            if not lock.allowed:
+                _record_access_code_attempt("locked", ip_hash)
+                raise GatewayHttpError(
+                    status_code=429,
+                    code=ErrorCode.RATE_LIMITED,
+                    title="Too Many Requests",
+                    detail=(
+                        "Too many incorrect access code attempts. Please wait before trying again."
+                    ),
+                    headers={"Retry-After": str(lock.retry_after_seconds)},
+                )
+
+            raw_bytes = await _read_bounded_body(request, _MAX_SESSION_CREATE_BODY_BYTES)
+            if not raw_bytes.strip():
+                _record_access_code_attempt("required", ip_hash)
                 raise GatewayHttpError(
                     status_code=403,
-                    code=ErrorCode.VALIDATION_ERROR,
-                    title="Bot Verification Failed",
-                    detail="Unable to verify browser session. Please refresh and try again.",
+                    code=ErrorCode.ACCESS_CODE_REQUIRED,
+                    title="Access Code Required",
+                    detail="An access code is required to start a chat session.",
                 )
+
+            try:
+                raw_payload: Any = json.loads(raw_bytes)
+            except ValueError as exc:
+                raise GatewayHttpError(
+                    status_code=422,
+                    code=ErrorCode.VALIDATION_ERROR,
+                    title="Validation Error",
+                    detail="Invalid JSON request body.",
+                ) from exc
+
+            if not isinstance(raw_payload, dict):
+                raise GatewayHttpError(
+                    status_code=422,
+                    code=ErrorCode.VALIDATION_ERROR,
+                    title="Validation Error",
+                    detail="Request body must be a JSON object.",
+                )
+
+            is_missing_code = raw_payload == {} or (
+                set(raw_payload.keys()) == {"access_code"}
+                and (
+                    raw_payload["access_code"] is None
+                    or (
+                        isinstance(raw_payload["access_code"], str)
+                        and not raw_payload["access_code"].strip()
+                    )
+                )
+            )
+            if is_missing_code:
+                _record_access_code_attempt("required", ip_hash)
+                raise GatewayHttpError(
+                    status_code=403,
+                    code=ErrorCode.ACCESS_CODE_REQUIRED,
+                    title="Access Code Required",
+                    detail="An access code is required to start a chat session.",
+                )
+
+            try:
+                parsed_create = ChatSessionCreateRequest.model_validate(raw_payload)
+            except ValidationError as exc:
+                raise GatewayHttpError(
+                    status_code=422,
+                    code=ErrorCode.VALIDATION_ERROR,
+                    title="Validation Error",
+                    detail="Access code payload is invalid.",
+                ) from exc
+
+            if not gw.access_code_verifier.verify(parsed_create.access_code):
+                gw.access_code_lockout.record_failure(ip_hash)
+                _record_access_code_attempt("invalid", ip_hash)
+                raise GatewayHttpError(
+                    status_code=403,
+                    code=ErrorCode.ACCESS_CODE_INVALID,
+                    title="Invalid Access Code",
+                    detail="That access code was not recognized. Please try again.",
+                )
+            _record_access_code_attempt("ok", ip_hash)
 
         session_id = secrets.token_urlsafe(24)
         session_ref_hash = gw.hasher.hash_session_ref(session_id)

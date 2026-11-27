@@ -19,6 +19,7 @@ class HmacPurpose(StrEnum):
     CLIENT_IP = "client_ip"
     SESSION_REF = "session_ref"
     REQUEST_HASH = "request_hash"
+    ACCESS_CODE = "access_code"
 
 
 class GatewayHasher:

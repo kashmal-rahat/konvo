@@ -25,6 +25,8 @@ _SENSITIVE_KEYS: frozenset[str] = frozenset(
         "dob",
         "date_of_birth",
         "confirmation_code",
+        "access_code",
+        "chat_access_code",
         "code",
         "text",
         "message",
@@ -35,7 +37,6 @@ _SENSITIVE_KEYS: frozenset[str] = frozenset(
         "set_cookie",
         "authorization",
         "x_appointment_token",
-        "x_recaptcha_token",
         "password",
         "secret",
         "token",
@@ -44,6 +45,15 @@ _SENSITIVE_KEYS: frozenset[str] = frozenset(
         "google_api_key",
         "gemini_api_key",
     }
+)
+
+_SENSITIVE_KEY_SUFFIXES: tuple[str, ...] = (
+    "_token",
+    "_secret",
+    "_password",
+    "_api_key",
+    "_access_code",
+    "_cookie_key",
 )
 
 _SAFE_METADATA_KEYS: frozenset[str] = frozenset(
@@ -59,6 +69,8 @@ _SAFE_METADATA_KEYS: frozenset[str] = frozenset(
         "span_id",
         "session_ref",
         "session_ref_hash",
+        "client_ip_hash",
+        "result",
         "instruction_hash",
         "model_id",
         "http_method",
@@ -80,7 +92,7 @@ def _normalize_key(key: str) -> str:
 def _scrub_value(key: str | None, value: object) -> object:
     if key is not None:
         norm = _normalize_key(key)
-        if norm in _SENSITIVE_KEYS:
+        if norm in _SENSITIVE_KEYS or norm.endswith(_SENSITIVE_KEY_SUFFIXES):
             return _REDACTED
         if norm in _SAFE_METADATA_KEYS:
             return value

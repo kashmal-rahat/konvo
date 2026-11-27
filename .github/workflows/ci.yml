@@ -320,6 +320,8 @@ jobs:
         env:
           APP_ENV: local
           LLM_MODE: stub
+          CHAT_ACCESS_MODE: required
+          CHAT_ACCESS_CODE: TEST-CODE-0000-0000
           POSTGRES_PORT: "55432"
           SCHEDULING_API_PORT: "18001"
           CONVERSATION_GATEWAY_PORT: "18000"
@@ -330,6 +332,7 @@ jobs:
       - name: Run Playwright E2E & WCAG 2.2 AA axe-core suite
         env:
           E2E_BASE_URL: http://localhost:18000
+          E2E_ACCESS_CODE: TEST-CODE-0000-0000
         run: npm --prefix web/chat-widget run test:e2e
 
       - name: Tear down isolated E2E docker compose stack

@@ -25,6 +25,7 @@ def _prod_base_kwargs() -> dict[str, object]:
         "session_cookie_key": "test-session-cookie-key",
         "client_ip_mode": "direct_cloud_run",
         "cors_allowed_origins": ["https://chat.riverbend.example"],
+        "chat_access_code": "TEST-CODE-0000-0000",
     }
 
 
@@ -100,14 +101,6 @@ def test_production_requires_gcp_fields_https_and_non_local_ip_mode() -> None:
     kwargs3["client_ip_mode"] = "local_peer"
     with pytest.raises(ValidationError, match="CLIENT_IP_MODE"):
         GatewaySettings(**kwargs3)  # type: ignore[arg-type]
-
-
-@pytest.mark.unit
-def test_recaptcha_enabled_outside_local_requires_site_key() -> None:
-    kwargs = _prod_base_kwargs()
-    kwargs["enable_recaptcha"] = True
-    with pytest.raises(ValidationError, match="RECAPTCHA_SITE_KEY"):
-        GatewaySettings(**kwargs)  # type: ignore[arg-type]
 
 
 @pytest.mark.unit
