@@ -1,8 +1,8 @@
 # Riverbend Scheduling Assistant: Part 1 Delivery Plan
 
-Status: approved, revision 4 · Date: 2026-11-26 · Scope: Part 1 (text agent). Part 2 (voice) is designed for but not built.
+Status: approved, revision 5 · Date: 2026-11-27 · Scope: Part 1 (text agent). Part 2 (voice) is designed for but not built.
 
-Revision 4 incorporates all approved design-review updates (button commits with no synthetic function calls, row-lease session lock, replacement-scoped slots, keyed HMAC subkeys, shielded commits, non-wedging idempotency leases, fail-safe `K_SERVICE` stub guard, and single-project cleanup); full decision history is logged in `docs/PROGRESS.md`. Each claim about GCP or ADK was checked against current documentation and source (ADK Python 2.15.1) before the change was made.
+Revision 4 incorporated all approved design-review updates (button commits with no synthetic function calls, row-lease session lock, replacement-scoped slots, keyed HMAC subkeys, shielded commits, non-wedging idempotency leases, fail-safe `K_SERVICE` stub guard, and single-project cleanup). **Revision 5** (owner-approved 2026-11-27) makes two changes: `scheduling-api` is protected by **Cloud Run IAM instead of internal-only ingress**, which drops the `run.app` private DNS zone ([ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)), and the public chat is gated by a **shared chat access code** at session creation ([ADR-011](adr/ADR-011-shared-chat-access-code.md), new milestone M8.5). Full decision history is logged in `docs/PROGRESS.md`. Each claim about GCP or ADK was checked against current documentation and source (ADK Python 2.15.1) before the change was made.
 
 Decisions already taken with the product owner:
 
@@ -35,8 +35,8 @@ flowchart LR
     W[Chat widget<br/>Lit web component]
   end
   subgraph GCP["Single GCP project · compute in us-central1 · Direct VPC egress (PRIVATE_RANGES_ONLY)"]
-    GW[conversation-gateway<br/>Cloud Run · FastAPI · ADK Runner<br/>serves widget + demo page · in-app rate limits]
-    API[scheduling-api<br/>Cloud Run · FastAPI · internal ingress]
+    GW[conversation-gateway<br/>Cloud Run · FastAPI · ADK Runner<br/>serves widget + demo page · access-code gate · in-app rate limits]
+    API[scheduling-api<br/>Cloud Run · FastAPI · IAM-only invoker: gateway SA]
     SQL[(Cloud SQL Postgres 17<br/>private IP · IAM auth<br/>db: scheduling, db: agent_sessions)]
     GEM[Gemini on Agent Platform<br/>multi-region 'us' endpoint]
     MA[Model Armor<br/>us-central1 regional endpoint]
@@ -57,7 +57,7 @@ flowchart LR
 | Component | Responsibility | Tech |
 |---|---|---|
 | `scheduling-api` | The "mock API" from the brief, built as a real service. It owns appointments, availability, insurance, clinic info and every scheduling rule. | Python 3.13, FastAPI, Pydantic v2, SQLAlchemy 2 (async) + asyncpg, Alembic |
-| `conversation-gateway` | Public chat API, anonymous session management, rate limiting. It hosts the ADK `Runner` and the agent. | Python 3.13, FastAPI, Google ADK (Python) |
+| `conversation-gateway` | Public chat API, access-code-gated anonymous session management, rate limiting. It hosts the ADK `Runner` and the agent. | Python 3.13, FastAPI, Google ADK (Python) |
 | `riverbend_agent` (library) | Channel-agnostic agent: instructions, tools, callbacks, typed state, API client. Imported by the gateway now and by the voice worker later. | Google ADK, httpx, Pydantic |
 | `riverbend_contracts` (library) | Hand-written shared Pydantic models (DTOs, error codes), imported by both services. These models are the source; FastAPI generates `openapi.yaml` from them, and CI checks the committed spec for drift. Nothing is generated from the spec, so there is no generation cycle. | Pydantic |
 | `chat-widget` | Accessible, embeddable chat UI with confirm and decline buttons for pending actions. | TypeScript, Lit, Vite, Vitest, Playwright |
@@ -67,7 +67,7 @@ flowchart LR
 
 The scheduling API and the agent have different trust levels, scaling profiles and change rates. Keeping them separate does four things:
 
-- It enforces "the API is safe on its own" at a network boundary.
+- It enforces "the API is safe on its own" at a service and identity boundary: only the gateway's service account may invoke it (Cloud Run IAM), and the service verifies that caller's ID token itself (§6).
 - It lets the voice worker in Part 2 call the same API without importing gateway code.
 - It mirrors the eventual production integration, where the API becomes a facade over the EHR.
 
@@ -144,7 +144,10 @@ How models are selected and configured:
 Cloud Run was chosen over Agent Platform's Agent Runtime (formerly Agent Engine) for these reasons:
 - The web chat needs its own HTTP surface: SSE streaming, cookie sessions, CSRF protection, widget serving and custom rate limits. Cloud Run gives full control over all of that.
 - The Part 2 voice channel needs WebSockets and long-lived workers. ADK's LiveKit guide documents Cloud Run with `--no-cpu-throttling` and `--min-instances=1`.
-- One platform for both services means one IAM model, one network setup and one deployment pipeline. Networking uses **Direct VPC egress (`PRIVATE_RANGES_ONLY`)** on a `/26`+ subnet with **Private Google Access** enabled and a **Cloud DNS private zone for `run.app`** pointing to `private.googleapis.com` (`199.36.153.8/30`). Because `PRIVATE_RANGES_ONLY` routes both RFC 1918 and `199.36.153.8/30` through the VPC, `conversation-gateway` reaches `scheduling-api`'s internal-only ingress (`*.run.app`) privately over the VPC, while Gemini (`aiplatform.us.rep.googleapis.com`) and Model Armor (`modelarmor.<region>.rep.googleapis.com`) resolve to public IPs and bypass the VPC directly — avoiding `ALL_TRAFFIC` + PGA (which does **not** support `*.rep.googleapis.com` endpoints without PSC or Cloud NAT).
+- One platform for both services means one IAM model, one network setup and one deployment pipeline. Networking (revision 5, [ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)):
+  - Both services use **Direct VPC egress (`PRIVATE_RANGES_ONLY`)** on a `/26`+ subnet, **only** so they can reach the private-IP Cloud SQL instance. Gemini (`aiplatform.us.rep.googleapis.com`), Model Armor (`modelarmor.<region>.rep.googleapis.com`) and `scheduling-api`'s `*.run.app` URL are reached over Google's standard public endpoints, not the VPC. No Cloud DNS private zone for `run.app` and no Private Google Access are required.
+  - `scheduling-api` uses **ingress `all` with IAM-only invocation**: the only principal holding `roles/run.invoker` on it is the `conversation-gateway` service account, set through an **authoritative** Terraform IAM policy (never `allUsers` or `allAuthenticatedUsers`). Cloud Run rejects calls without a valid Google identity token for an authorised principal before they reach the container, and the service also verifies the caller's ID token itself (M4, §6).
+  - Rejected alternative (revision 4): internal-only ingress, which per current Cloud Run docs needs the caller's traffic to "route through a VPC network that's considered internal" (here, Private Google Access plus a private DNS zone resolving `run.app` to `private.googleapis.com`). It adds a network layer of defence but is the most fragile part of the setup. It remains the documented production hardening path before real patient data (§3.7, §14).
 - Cloud Run is covered by the Google Cloud BAA. `max-instances` caps compute spend on the public gateway URL.
 
 The trade-off is that we wire up OpenTelemetry and sessions ourselves instead of getting them managed. We accept that. ADK already emits OpenTelemetry spans.
@@ -158,6 +161,7 @@ Delivery:
 A web component embeds in any hospital CMS without a framework conflict, using Shadow DOM for style isolation. In v1, `conversation-gateway` serves the built widget bundle and demo page directly from a configurable `WIDGET_DIST_DIR` on the same `*.run.app` origin (keeping `__Host-` session cookies working without an LB or CDN). Moving the bundle to Cloud Storage + Cloud CDN behind an External HTTPS LB is documented in `docs/ARCHITECTURE.md` as the production hardening path.
 
 Behaviour:
+- When no chat session is active, the widget first tries `POST /v1/chat/sessions` with no code. If the gateway answers `403 access_code_required`, the widget shows an accessible **access-code screen** (§6, [ADR-011](adr/ADR-011-shared-chat-access-code.md)); if the gate is disabled, the session is created and the chat opens directly. The widget needs no configuration to know which mode is on. The code is sent only in the `POST /v1/chat/sessions` body, held in a JavaScript variable just for that request, and never written to `localStorage`, `sessionStorage`, cookies or the URL. Starting a new chat after End chat or an idle timeout asks for the code again.
 - SSE streams agent tokens.
 - **Offered slots render as selectable cards built from the `find_available_slots` tool result**, not from the model's prose. The patient picks from what the API returned. The gateway sends the card data as a `slots` SSE event.
 - Pending actions render as an accessible readback card with **Confirm** and **Change** buttons. The card is built from the stored `PendingAction`, not from model text.
@@ -168,10 +172,13 @@ Behaviour:
 - Single Terraform root (`infra/terraform/`) targeting the single GCP project via `variables.tf` and gitignored `terraform.tfvars` (no `dev`/`staging`/`prod` split or environment suffixes)
 - Remote state in a GCS bucket with versioning
 - Modules: `network`, `sql`, `run-service`, `iam`, `monitoring`
-- Optional hardening flags (default `false`; tested live once in M10, then turned off, and verified in CI `terraform plan` with both set to `true` so they do not rot):
+- One optional hardening flag (default `false`; tested live once in M10, then turned off, and verified in CI `terraform plan` with it set to `true` so it does not rot):
   - `enable_sql_ha`: switches Cloud SQL from single-zone `db-g1-small` to Regional HA + dedicated-core `db-custom-1-3840`
-  - `enable_recaptcha`: enables reCAPTCHA Enterprise scoring at session creation (hook stubbed when `false`)
-- Dropped from v1 Terraform and documented in `docs/ARCHITECTURE.md` as the production hardening path: External HTTPS LB + Cloud Armor + Cloud CDN (custom domain/WAF), VPC-SC + PSC (requires a GCP Organization), and CMEK (requires a new Cloud SQL instance if customer-held keys are mandated).
+- Dropped from v1 Terraform and documented in `docs/ARCHITECTURE.md` as the production hardening path: External HTTPS LB + Cloud Armor + Cloud CDN (custom domain/WAF), **reCAPTCHA Enterprise bot scoring at session creation** (dropped in revision 5 because the shared access code already gates session creation; the gateway hook is removed in M8.5 rather than kept as dead code, and is worth adding back if the chat ever goes public without a code, [ADR-011](adr/ADR-011-shared-chat-access-code.md)), VPC-SC + PSC (requires a GCP Organization), CMEK (requires a new Cloud SQL instance if customer-held keys are mandated), and **restoring a network layer in front of `scheduling-api`** (internal-only ingress via Private Google Access + a `run.app` private DNS zone, or Private Service Connect). The last one is a Terraform-only change with no application code changes ([ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)).
+- Identity guardrails that replace the dropped network layer (tested in M10, [ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)):
+  - `scheduling-api`'s invoker policy is authoritative in Terraform (`google_cloud_run_v2_service_iam_policy` or `_binding`, never `_member`) and grants `roles/run.invoker` to the gateway service account only.
+  - A nightly WIF check fails if that policy contains any other principal, including `allUsers` or `allAuthenticatedUsers`.
+  - Terraform never creates `google_service_account_key` resources (CI fails if one appears), and a log-based alert fires on any service-account key creation in the project. The project has no GCP Organization, so the org policy that blocks key creation is not available.
 
 ---
 
@@ -421,6 +428,19 @@ The tools take only what they need. Patient data passes as arguments and stays o
 - `POST /v1/chat/sessions` creates an anonymous session and returns an opaque id in an `HttpOnly; Secure; SameSite=Lax; __Host-` prefixed **session cookie with no `Max-Age`**, so it dies with the browser, signed with a Secret Manager key.
   - `Lax` is enough because every state-changing call also passes the Origin/CSRF check.
   - If a future embed has to be cross-site, the fallback is a short-lived bearer token held in JS memory (not `localStorage`), and the cookie is not used.
+- **Shared chat access code** (revision 5, M8.5, [ADR-011](adr/ADR-011-shared-chat-access-code.md)). Only people who were given the code can start a chat:
+  - **Mode:** `CHAT_ACCESS_MODE` is `required` or `disabled`. The code default is `required`. `disabled` must be set explicitly; local `docker-compose.yml` sets it so reviewers can run the stack without a code, and E2E sets `required` with a test code.
+  - **Request:** `POST /v1/chat/sessions` takes a JSON body `{"access_code": "<code>"}` (shared DTO `ChatSessionCreateRequest` in `riverbend_contracts`, `repr=False`, 1–64 characters). The code never goes in a URL, query string, header, log, span attribute or metric label. In `disabled` mode the body is optional and ignored.
+  - **Secret:** the code lives in Secret Manager (`CHAT_ACCESS_CODE`, a `SecretStr` in a `BaseSettings` with `hide_input_in_errors=True`). It is at least 12 characters drawn from a CSPRNG (Crockford base32 recommended, about 60 bits). The gateway applies the same normalisation to the input and to the secret (trim, remove `-` and spaces, uppercase, Crockford I/L→1 and O→0) and compares `HMAC(subkey("access_code"), input)` against the HMAC of the secret using `hmac.compare_digest`. The 12-character minimum applies after normalisation. The subkey is derived from `HASH_HMAC_KEY` like the other purposes.
+  - **Fail-safe:** outside `APP_ENV=local`, the gateway refuses to start, and `/readyz` fails, if the mode is `required` and the secret is missing or shorter than 12 characters. It never falls back to an open chat.
+  - **Errors** (two new `ErrorCode` values, distinct from every `verification_*` code):
+    - A request with no code (absent body or empty value) returns `403 access_code_required`. It does **not** count as a failure, so page loads and the widget's first probe never lock anyone out.
+    - A non-empty wrong code returns `403 access_code_invalid` and counts as a failure.
+    - After 5 failures per client-IP hash in 15 minutes, every attempt (even the right code) returns `429 rate_limited` with `Retry-After` until the 15-minute lockout ends. The counter is per instance in v1, like the other in-app rate limits, and uses the monotonic clock, never the injected (possibly frozen) `Clock`. A long random code makes guessing impractical regardless.
+  - **Order of checks:** Origin/CSRF → session-creation rate limit → access-code lockout and check → create session.
+  - **Scope:** the code is checked only at session creation. `/messages`, `/history` and `:end` already require the signed session cookie, so the 15-minute idle timeout and End chat apply unchanged, and nothing about the code is stored in the session or in ADK state.
+  - **Rotation:** change the secret and redeploy. New sessions need the new code; existing sessions end within 15 idle minutes or on End chat. Documented in `docs/RUNBOOK.md` (M11).
+  - **Observability:** a counter of access-code results (`ok` / `invalid` / `locked`, with no other labels) and an alert on a failure spike.
 - **Idle timeout of 15 minutes, sliding**, enforced server-side: the HIPAA automatic-logoff safeguard, 164.312(a)(2)(iii). Once it expires, the session can't be resumed and `/history` returns nothing. The patient starts a new chat.
 - `POST /v1/chat/sessions/current:end` (the **End chat** button) invalidates the session immediately and clears the widget.
 - `POST /v1/chat/sessions/current/messages` takes `{text}` or `{event: confirm|decline, pending_action_id}` and responds with `text/event-stream` (`token`, `slots`, `pending_action`, `handoff`, `done`, `error`).
@@ -430,9 +450,9 @@ The tools take only what they need. Patient data passes as arguments and stays o
   - A CSRF check on the Origin header
   - A strict CORS allowlist (configured origin)
   - CSP on the widget
-  - Optional bot protection with reCAPTCHA Enterprise risk scores at session creation (gated by `enable_recaptcha`, default `false` → hook stubbed)
+  - The shared chat access code at session creation (above)
   - In-app per-IP (per-instance) and per-session rate limits, plus Cloud Run `max-instances`
-- The gateway calls `scheduling-api` with a **Google-signed ID token** from its own service account. `scheduling-api` has internal-only ingress and accepts only that service account as invoker.
+- The gateway calls `scheduling-api` with a **Google-signed ID token** from its own service account, sent in `Authorization: Bearer` with the `scheduling-api` URL as audience. `scheduling-api` uses ingress `all`, but **only the gateway service account holds `roles/run.invoker`** (authoritative Terraform policy, §3.5), so Cloud Run rejects every other caller before the container. The service then verifies the token's service account and audience itself (M4) as a second layer ([ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)).
   - **Client IP & session forwarding:** Client-IP extraction is configurable via `CLIENT_IP_MODE` (`direct_cloud_run` default in v1: **rightmost/last** `X-Forwarded-For` entry appended by Cloud Run's front end; `external_lb`: **second-to-last** entry behind an External HTTPS LB; `local_peer`: socket peer IP locally — never the spoofable first entry). The gateway truncates IPv4 to `/24` and IPv6 to `/64`, and forwards domain-separated HMAC-SHA256 `X-Client-Ip-Hash` (`subkey("client_ip")`) plus `X-Session-Ref-Hash` (`subkey("session_ref")`), derived from `HASH_HMAC_KEY` in Secret Manager.
   - **Fail-safe stub-LLM guard:** In code, `APP_ENV` defaults to non-local (`production`), never `local`. `LLM_MODE=stub` is never enabled automatically on missing credentials and is allowed **only** when `APP_ENV=local` is set explicitly **and** `K_SERVICE` (Cloud Run's runtime env var) is unset. Otherwise, the gateway refuses to start (and fails `/readyz`) if `LLM_MODE=stub` is set or model credentials are missing.
 
@@ -458,8 +478,10 @@ Controls:
     - No explicit context caches are created.
   - Use no Grounding with Google Search, and no Live session resumption (see §5.6).
   - Confirm the hospital's agreement exempts it from abuse-monitoring prompt logging. Google's docs say Cloud Master Agreement customers are exempt by default.
-- Data stays in the US: compute in `us-central1`, Gemini on the `us` multi-region. Google's default AES-256 encryption at rest protects Cloud SQL and Cloud Logging buckets (satisfying HIPAA encryption at rest). Direct VPC egress (`PRIVATE_RANGES_ONLY`) isolates private-IP Cloud SQL traffic while using standard Google API endpoints for Gemini (`us`) and Model Armor (`us-central1`). External HTTPS LB + Cloud Armor + CDN, VPC-SC + PSC (requires a GCP Organization), and CMEK are documented in `docs/ARCHITECTURE.md` as the production hardening path.
-- Least-privilege service accounts per service. **Workload Identity Federation** for GitHub; no service-account keys anywhere.
+- Data stays in the US: compute in `us-central1`, Gemini on the `us` multi-region. Google's default AES-256 encryption at rest protects Cloud SQL and Cloud Logging buckets (satisfying HIPAA encryption at rest). Direct VPC egress (`PRIVATE_RANGES_ONLY`) isolates private-IP Cloud SQL traffic while using standard Google API endpoints for Gemini (`us`), Model Armor (`us-central1`) and the IAM-protected `scheduling-api` URL. External HTTPS LB + Cloud Armor + CDN, VPC-SC + PSC (requires a GCP Organization), CMEK, and a network layer in front of `scheduling-api` are documented in `docs/ARCHITECTURE.md` as the production hardening path.
+- **Access control is identity-based, not network-based, in v1** ([ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)). HIPAA 164.312(a) (access control) and (e) (transmission security) are met by Cloud Run IAM, in-service ID-token verification, patient verification tokens and TLS on every hop. This is an engineering judgement to confirm with the hospital's security officer before real patient data; restoring the network layer is the documented upgrade.
+- Least-privilege service accounts per service. **Workload Identity Federation** for GitHub; no service-account keys anywhere (enforced by a CI check and a key-creation alert, §3.7).
+- The public chat requires the shared access code at session creation (§6). It limits who can reach the agent during the synthetic-data phase. It is not patient authentication; patient verification (§4.4) still gates every appointment read and change.
 - Secrets live in Secret Manager. `.env.example` holds placeholders only. `gitleaks` runs in pre-commit and in CI.
 - Supply chain:
   - Hash-locked dependencies
@@ -496,7 +518,7 @@ Controls:
   - **Production targets** (`enable_sql_ha=true`, dedicated-core Regional HA): API availability **99.9%**, chat turn success **99.5%**
   - Latency (both modes): p95 time to first token under 2.5 s; p95 API latency under 300 ms
 - **Quality monitoring in v1:** policy and outcome metrics only (above), plus the post-turn time detector (§5.3). Replaying de-identified conversations through the rubric metrics is **moved to the post-v1 roadmap**. It needs de-identification of free text that has passed Safe Harbor or Expert Determination review first.
-- **Operational alerts:** handoff-rate spike, emergency short-circuit count (for information, not paging), model circuit breaker open, verification-lockout spike (a possible enumeration attack).
+- **Operational alerts:** handoff-rate spike, emergency short-circuit count (for information, not paging), model circuit breaker open, verification-lockout spike (a possible enumeration attack), access-code failure spike (a possible guessing attack), and any service-account key creation in the project.
 
 ---
 
@@ -594,7 +616,7 @@ deploy (main)─ single-project Cloud Run canary rollout (10% → 50% → 100%, 
 Notes:
 - **Live evals run in the single GCP project** using a dedicated least-privilege service account (`roles/aiplatform.user` only, no Cloud SQL or Secret Manager access) and synthetic data only.
 - Model quota and cost are bounded by a per-run token budget and a daily budget alert.
-- `nightly.yml` runs the full evalset 5 times with pass^k reporting, user-simulation scenarios, k6, and a Terraform drift check (`terraform plan`).
+- `nightly.yml` runs the full evalset 5 times with pass^k reporting, user-simulation scenarios, k6, a Terraform drift check (`terraform plan`), and the `scheduling-api` invoker-policy check (only the gateway service account; never `allUsers` or `allAuthenticatedUsers`).
 
 ---
 
@@ -630,6 +652,7 @@ konvo/
 - `AGENT_MODEL=gemini-4-hydrogen`, `AGENT_FALLBACK_MODEL=gemini-3.8-flash`, `SCREEN_MODEL`, `EVAL_JUDGE_MODEL`
 - `CLOUD_SQL_INSTANCE` (connection name), `DB_IAM_USER`, `SCHEDULING_DB_NAME`, `SESSION_DB_NAME`, `SCHEDULING_API_URL`. There is no password and no static URL in production. A `DATABASE_URL` override exists for local docker compose only.
 - `SLOT_TOKEN_HMAC_KEY`, `APPOINTMENT_TOKEN_HMAC_KEY`, `HASH_HMAC_KEY`, `SESSION_COOKIE_KEY`
+- `CHAT_ACCESS_MODE` (`required` by default in code; `disabled` set explicitly in local compose), `CHAT_ACCESS_CODE` (placeholder only; the real value lives in Secret Manager)
 - `ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false`, `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=NO_CONTENT`
 - `CLINIC_CLOCK_OVERRIDE` (tests and evals only), `LOG_LEVEL`, `OTEL_EXPORTER`
 
@@ -644,8 +667,8 @@ konvo/
 | **2. Scheduling API** | Domain + persistence + HTTP + OpenAPI | Layers 1–4 green; coverage gates met; `docs/API.md` written |
 | **3. Agent core** | Tools, callbacks, state, instructions, `ScriptedLlm` tests | Layers 5–6 green; every brief rule has a deterministic test |
 | **4. Evals** | Evalsets, rubrics, thresholds, live-eval CI job, pass^k reporter | Every push: safety cases pass (1 recorded retry max) and quality ≥ 95%. Main: averages met at `num_runs=5`, safety rubrics pass^5 = 1.0 |
-| **5. Gateway + widget** | SSE chat, sessions, confirm buttons, accessibility | Playwright E2E + axe green |
-| **6. Hardening** | Single-project Terraform, Model Armor, Direct VPC egress (`PRIVATE_RANGES_ONLY`), optional `enable_sql_ha`/`enable_recaptcha` flags (tested live once, then disabled), cost guardrails, OTel dashboards, SLOs, k6 | Threat model reviewed; SLOs met in the single GCP project |
+| **5. Gateway + widget** | SSE chat, sessions, confirm buttons, accessibility, shared chat access code (before any public deploy) | Playwright E2E + axe green, including the access-code screen |
+| **6. Hardening** | Single-project Terraform, Model Armor, Direct VPC egress (`PRIVATE_RANGES_ONLY`, Cloud SQL only), IAM-only `scheduling-api` invoker policy, optional `enable_sql_ha` flag (tested live once, then disabled), cost guardrails, OTel dashboards, SLOs, k6 | Threat model reviewed; SLOs met in the single GCP project |
 | **7. Docs + release** | README, ARCHITECTURE (including Production hardening section), API, ASSUMPTIONS, transcripts, test-results | Brief checklist fully satisfied; deployed behind single-project canary with auto-rollback |
 
 ---
@@ -661,13 +684,15 @@ konvo/
    - that `policy/` screening works from the transcript and `LiveEgress` hooks
    - time to first audio
 6. **Eval criteria that call the Gen AI evals service** (`safety_v1`, `multi_turn_*`): authentication from GitHub Actions through WIF with `GOOGLE_CLOUD_LOCATION=us`, and whether that service accepts the multi-region location or needs a regional one. If it needs a regional one, eval jobs set a separate location for it.
-7. **Direct VPC egress (`PRIVATE_RANGES_ONLY`) + standard Google API endpoints:** confirm `aiplatform.us.rep.googleapis.com` and `modelarmor.us-central1.rep.googleapis.com` reachability alongside private-IP Cloud SQL from Cloud Run.
+7. **Direct VPC egress (`PRIVATE_RANGES_ONLY`) + standard Google API endpoints:** confirm `aiplatform.us.rep.googleapis.com`, `modelarmor.us-central1.rep.googleapis.com` and the IAM-protected `scheduling-api` `*.run.app` URL are reachable alongside private-IP Cloud SQL from Cloud Run, and that `scheduling-api` refuses unauthenticated callers and callers using any other service account (verified in M10).
 8. **Text-only history after a button commit:** confirm that Hydrogen accepts a history with gateway-written `model` text events, and keeps answering coherently on the next typed turn.
 
 ## 14. Assumptions to record in `docs/ASSUMPTIONS.md` (gaps in the brief)
 
 - **Encryption at rest (no CMEK in v1):** HIPAA requires encryption at rest, which Google's default encryption satisfies. CMEK is added only if the hospital's security policy requires customer-held keys; on Cloud SQL that means a new instance.
-- **v1 edge & perimeter scope:** External HTTPS LB + Cloud Armor + Cloud CDN and VPC-SC + PSC (requires a GCP Organization) are omitted from v1 Terraform and documented in `docs/ARCHITECTURE.md` as the production hardening path. `conversation-gateway` serves the widget on the same `*.run.app` origin with in-app per-IP (per-instance) rate limits, Cloud Run `max-instances`, a Gemini quota cap, and a billing budget alert. `enable_sql_ha` and `enable_recaptcha` are built as testable Terraform flags defaulting to `false`.
+- **v1 edge & perimeter scope:** External HTTPS LB + Cloud Armor + Cloud CDN and VPC-SC + PSC (requires a GCP Organization) are omitted from v1 Terraform and documented in `docs/ARCHITECTURE.md` as the production hardening path. `conversation-gateway` serves the widget on the same `*.run.app` origin with in-app per-IP (per-instance) rate limits, Cloud Run `max-instances`, a Gemini quota cap, and a billing budget alert. `enable_sql_ha` is built as a testable Terraform flag defaulting to `false`. reCAPTCHA Enterprise is not used in v1: the shared access code gates session creation instead.
+- **No network layer in front of `scheduling-api` in v1:** it has a public `*.run.app` URL protected by Cloud Run IAM (gateway service account only) and in-service ID-token verification ([ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)). Main residual risks: a human IAM mistake (mitigated by the authoritative policy and the nightly check) and a stolen gateway token usable from anywhere for up to about an hour (mitigated by no service-account keys and the key-creation alert). Restoring internal ingress is recommended before real patient data.
+- **Shared chat access code:** v1 has no patient accounts, so access to the public chat during the synthetic-data phase is limited by one shared code that is handed out to testers ([ADR-011](adr/ADR-011-shared-chat-access-code.md)). Anyone holding the code can chat; it is revoked for everyone at once by rotation. Per-person invite codes, Identity-Aware Proxy, or real patient sign-in are later options.
 
 - **Resources:** the seed defines no providers or rooms. Product owner confirmed **N = 1** bookable clinic schedule (~36 appointments/day on a 15-minute grid) for v1, so one appointment occupies the clinic at a time; the schema supports N resources.
 - **Single-project and environment tradeoffs:** one environment and one GCP project mean there is no pre-prod staging environment and live evals run in the same project (scoped via a `roles/aiplatform.user`-only SA, synthetic data only until BAA). Cloud Run canary rollout with automatic rollback is the primary deployment safety net. Both risks are documented in `docs/ASSUMPTIONS.md` and `docs/THREAT_MODEL.md`.

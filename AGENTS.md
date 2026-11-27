@@ -7,7 +7,7 @@
 Before starting **any** milestone, read:
 1. `docs/brief.md` (**source of truth** — if `docs/PLAN.md` and `docs/brief.md` ever disagree on requirements or business rules, `docs/brief.md` wins; stop and ask before changing the design)
 2. `config/seed/riverbend-seed-data.json` (immutable domain truth — never modify)
-3. `docs/PLAN.md` (Revision 4, approved architecture and design)
+3. `docs/PLAN.md` (Revision 5, approved architecture and design)
 4. `docs/MILESTONES.md` (ordered milestone definitions and acceptance criteria)
 5. `docs/PROGRESS.md` (completed milestones, decisions, known issues, next step)
 6. Any relevant `docs/adr/ADR-*.md` or `docs/openapi.yaml` already in the repo
@@ -108,6 +108,7 @@ uv run pytest evals/ -n auto --num-runs=1   # requires GCP WIF/ADC credentials
 8. **Two GCP location settings:** `GOOGLE_CLOUD_LOCATION=us` for Gemini (`aiplatform.us.rep.googleapis.com`); `GCP_REGION` (e.g. `us-central1`) for Cloud Run, Cloud SQL, Model Armor, and Part 2 Live models.
 9. **OTel content capture off:** Always set `ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false` and `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=NO_CONTENT`, plus span-attribute allow-listing.
 10. **Immutable seed data & no guessing:** Never modify `config/seed/riverbend-seed-data.json`; treat bare `"Medicaid"`, bare `"BCBS"`, and bare `"Blue Cross"` as `ambiguous` (only Colorado Medicaid / Health First Colorado and Anthem / Anthem BCBS are accepted). Clinic capacity is confirmed at `N=1` resource for v1.
+11. **Identity-gated access, never open by default:** `scheduling-api` accepts only the gateway service account: an authoritative Terraform invoker policy (never `allUsers`/`allAuthenticatedUsers`) plus the in-service ID-token check, with no service-account keys anywhere ([ADR-010](docs/adr/ADR-010-scheduling-api-iam-only-ingress.md)). The public chat requires the shared access code at session creation: `CHAT_ACCESS_MODE` defaults to `required` in code, `disabled` must be explicit, and outside `APP_ENV=local` the gateway refuses to start if the code secret is missing. The code never appears in URLs, logs, spans, metric labels, error payloads or browser storage, a missing code returns `access_code_required` (never counted toward lockout) and a wrong one `access_code_invalid`, never a `verification_*` code ([ADR-011](docs/adr/ADR-011-shared-chat-access-code.md)).
 
 ---
 
