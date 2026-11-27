@@ -881,7 +881,8 @@ async def test_reschedule_cancel_commits_and_error_recovery_branches(
         )
         assert no_pa["code"] == "no_pending_action"
 
-        # Same-type reschedule happy path with 409 idempotency_in_progress -> unknown -> retry ok
+        # Same-type reschedule happy path: 409 idempotency_in_progress reconciles automatically
+        # within the shielded commit grace window using the identical Idempotency-Key!
         await tools["find_available_slots"](
             type_id="follow-up",
             date_from="2026-12-03",
@@ -895,17 +896,12 @@ async def test_reschedule_cancel_commits_and_error_recovery_branches(
         assert prop_resched["status"] == "pending_confirmation"
         assert "reset" in (prop_resched["advisory_note"] or "").lower()
 
-        in_prog = await tools["commit_pending_action"](
-            pending_action_id=prop_resched["pending_action_id"], tool_context=fake_ctx
-        )
-        assert in_prog["status"] == "unknown"
-        assert get_pending_action(fake_ctx.state) is not None
-
         ok_resched = await tools["commit_pending_action"](
             pending_action_id=prop_resched["pending_action_id"], tool_context=fake_ctx
         )
         assert ok_resched["status"] == "ok"
         assert ok_resched["action_type"] == "reschedule"
+        assert get_pending_action(fake_ctx.state) is None
 
         # Cancel terminal 409 invalid_state clears pending_action; re-propose + commit succeeds
         prop_cancel = await tools["propose_cancellation"](
@@ -1330,3 +1326,68 @@ def test_twenty_four_hour_advisory_quotes_seed_policy_verbatim() -> None:
         TWENTY_FOUR_HOUR_ADVISORY
         == "Please cancel or reschedule at least 24 hours before your appointment."
     )
+
+
+@respx.mock
+async def test_m6_forward_notes_handoff_pii_redaction_response_error_and_cross_turn_contact(
+    frozen_clock: FixedClock,
+    sealer: PendingActionSealer,
+    local_settings: AgentSettings,
+    fake_ctx: FakeContext,
+) -> None:
+    """M6 forward fixes: handoff redacts PII, ResponseError has own copy, contact persists."""
+    from riverbend_agent.client import SchedulingApiResponseError
+    from riverbend_agent.tools._common import map_api_error
+
+    # 1. SchedulingApiResponseError gets its own unexpected-response message
+    mapped_resp = map_api_error(SchedulingApiResponseError("bad json"))
+    assert mapped_resp["status"] == "error"
+    assert mapped_resp["code"] == "service_unavailable"
+    assert "unexpected response" in mapped_resp["message"].lower()
+
+    # 2. request_staff_handoff scrubs DOB, confirmation codes, and email before forwarding
+    handoff_route = respx.post(f"{BASE_URL}/v1/handoffs").mock(
+        side_effect=[
+            httpx.Response(
+                201,
+                json={
+                    "id": str(APPT_ID_1),
+                    "reason": "[REDACTED]",
+                    "status": "recorded",
+                    "created_at": FROZEN_NOW.isoformat(),
+                    "clinic_phone": "(303) 555-0142",
+                    "office_hours_summary": "Mon-Fri 08:00-17:00",
+                },
+            ),
+            httpx.Response(503, text="down"),
+        ]
+    )
+    respx.get(f"{BASE_URL}/v1/clinic-info").mock(
+        return_value=httpx.Response(200, json=_clinic_info_payload())
+    )
+
+    async with SchedulingApiClient(
+        base_url=BASE_URL, id_token_provider=NoopIdTokenProvider(), read_max_retries=0
+    ) as client:
+        tools = _tool_map(client=client, clock=frozen_clock, sealer=sealer, settings=local_settings)
+        res = await tools["request_staff_handoff"](
+            reason="Billing check for DOB 1990-05-14 code 7KQ4-M2XD email jane@example.com",
+            tool_context=fake_ctx,
+        )
+        assert res["status"] == "ok"
+        sent_body = json.loads(handoff_route.calls[0].request.content)
+        assert "1990-05-14" not in sent_body["reason"]
+        assert "7KQ4-M2XD" not in sent_body["reason"]
+        assert "jane@example.com" not in sent_body["reason"]
+        assert "[REDACTED]" in sent_body["reason"]
+
+        # 3. Persisted clinic_contact survives across turns after temp: keys are cleared
+        await tools["get_clinic_info"](topic="phone", tool_context=fake_ctx)
+        fake_ctx.state.pop("temp:clinic_contact", None)
+        fallback_err = await tools["request_staff_handoff"](
+            reason="Needs staff assistance", tool_context=fake_ctx
+        )
+        assert fallback_err["status"] == "error"
+        assert fallback_err["handoff_recorded"] is False
+        assert fallback_err["clinic_phone"] == "(303) 555-0142"
+        assert "office_hours_summary" in fallback_err

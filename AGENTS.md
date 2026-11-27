@@ -142,4 +142,8 @@ uv run pytest evals/ -n auto --num-runs=1   # requires GCP WIF/ADC credentials
 * Enforce every stated time budget with `asyncio.timeout`, not per-phase httpx timeouts, and prove it with a slow-drip test.
 * Once a mutation request has been sent, treat any later exception (including a response that won't parse) as `unknown`, never `failed`.
 * Never hash PII with unkeyed SHA-256; use a domain-separated HMAC subkey or hash the ciphertext.
+* Never silently fall back to a no-op security control (Model Armor, classifier, circuit breaker) outside `APP_ENV=local`. Refuse to start instead.
+* Commit gates must bind the affirmation to the user turn immediately after the proposal, and to the same action. Never accept polite words like "thanks" as a yes.
+* The default production factory must wire every resilience wrapper. Test the default path, not only the injected one.
+* Never apply negation or context demotion to suicide, self-harm or overdose phrases. Those short-circuit to 988/911 unconditionally.
 

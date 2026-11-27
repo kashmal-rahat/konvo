@@ -115,6 +115,7 @@ def build_verification_tools(deps: ToolDependencies) -> list[ToolFunc]:
                 item.appointment.id,
                 item.verification_token,
                 item.verification_token_expires_at,
+                starts_at=item.appointment.starts_at,
             )
             appointments_out.append(
                 format_appointment_for_model(item.appointment, tz=deps.time_zone)

@@ -327,6 +327,7 @@ class SchedulingApiClient:
                     attempt=attempt,
                     deadline=deadline,
                     retry_after_seconds=api_error.retry_after_seconds,
+                    original_error=api_error,
                 )
                 continue
             raise api_error
@@ -339,12 +340,17 @@ class SchedulingApiClient:
         attempt: int,
         deadline: float,
         retry_after_seconds: int | None = None,
+        original_error: SchedulingApiError | None = None,
     ) -> None:
         remaining = deadline - self._monotonic_fn()
         if remaining <= 0:
+            if original_error is not None:
+                raise original_error
             raise SchedulingApiTimeoutError("Scheduling API request exceeded timeout budget.")
         if retry_after_seconds is not None:
             if retry_after_seconds >= remaining:
+                if original_error is not None:
+                    raise original_error
                 raise SchedulingApiTimeoutError(
                     "Scheduling API Retry-After exceeds remaining timeout budget."
                 )

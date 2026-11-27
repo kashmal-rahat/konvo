@@ -21,12 +21,16 @@ def test_settings_default_to_non_local_production() -> None:
         )
 
 
-def test_settings_production_valid_with_id_token_audience() -> None:
-    """Production settings succeed when ID_TOKEN_AUDIENCE and HTTPS URL are provided."""
+def test_settings_production_valid_with_required_gcp_security_config() -> None:
+    """Production settings succeed when HTTPS, ID_TOKEN_AUDIENCE, and GCP screening vars are set."""
     settings = AgentSettings(
         _env_file=None,
         scheduling_api_url="https://scheduling-api.example.run.app/",
         id_token_audience="https://scheduling-api.example.run.app",
+        google_cloud_project="proj-example",
+        google_cloud_location="us",
+        gcp_region="us-central1",
+        model_armor_template_id="riverbend-prompt-shield",
         hash_hmac_key=SecretStr("secret-key-for-test"),
     )
     assert settings.app_env == "production"
@@ -34,6 +38,43 @@ def test_settings_production_valid_with_id_token_audience() -> None:
     assert settings.use_id_token_auth
     assert settings.scheduling_api_url == "https://scheduling-api.example.run.app"
     assert settings.effective_id_token_audience == "https://scheduling-api.example.run.app"
+
+
+@pytest.mark.parametrize(
+    ("omit_field", "expected_env"),
+    [
+        ("google_cloud_project", "GOOGLE_CLOUD_PROJECT"),
+        ("google_cloud_location", "GOOGLE_CLOUD_LOCATION"),
+        ("gcp_region", "GCP_REGION"),
+        ("model_armor_template_id", "MODEL_ARMOR_TEMPLATE_ID"),
+    ],
+)
+def test_production_requires_gcp_screening_and_model_armor_config(
+    omit_field: str,
+    expected_env: str,
+) -> None:
+    """Outside APP_ENV=local (or when K_SERVICE is set), screening/Model Armor vars are required."""
+    base: dict[str, object] = {
+        "scheduling_api_url": "https://scheduling-api.example.run.app",
+        "id_token_audience": "https://scheduling-api.example.run.app",
+        "google_cloud_project": "proj-example",
+        "google_cloud_location": "us",
+        "gcp_region": "us-central1",
+        "model_armor_template_id": "riverbend-prompt-shield",
+        "hash_hmac_key": SecretStr("secret-key-for-test"),
+    }
+    del base[omit_field]
+    with pytest.raises(ValidationError, match=expected_env):
+        AgentSettings(_env_file=None, **base)  # type: ignore[arg-type]
+
+    # Also enforced when APP_ENV=local but Cloud Run K_SERVICE is set
+    with pytest.raises(ValidationError, match=expected_env):
+        AgentSettings(
+            _env_file=None,
+            app_env="local",
+            k_service="conversation-gateway",
+            **base,  # type: ignore[arg-type]
+        )
 
 
 def test_k_service_overrides_local_env() -> None:

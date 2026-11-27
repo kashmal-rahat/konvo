@@ -6,27 +6,60 @@ from collections.abc import Callable
 from typing import Any
 
 from google.adk.agents import LlmAgent
-from google.adk.agents.base_agent import BeforeAgentCallback
+from google.adk.agents.base_agent import AfterAgentCallback, BeforeAgentCallback
 from google.adk.agents.llm_agent import (
     AfterToolCallback,
+    BeforeModelCallback,
     BeforeToolCallback,
     OnToolErrorCallback,
 )
 from google.adk.models.base_llm import BaseLlm
+from google.adk.models.registry import LLMRegistry
 from google.adk.planners import BuiltInPlanner
 from google.adk.tools.base_tool import BaseTool
 from google.adk.tools.base_toolset import BaseToolset
 from google.genai import types
 
-from riverbend_agent.client import SchedulingApiClient
+from riverbend_agent.adk_callbacks import build_agent_callbacks
+from riverbend_agent.client import SchedulingApiClient, build_default_screeners
 from riverbend_agent.clock import Clock, FixedClock, SystemClock
 from riverbend_agent.config import AgentSettings
 from riverbend_agent.instructions import InstructionProvider
 from riverbend_agent.pending import PendingActionSealer
+from riverbend_agent.policy.screening import ModelArmorScreener, SafetyClassifier
+from riverbend_agent.resilience import CircuitBreakerLlm, ModelCircuitBreaker
 from riverbend_agent.tools import ToolDependencies, build_tools
 from riverbend_contracts import Channel
 
 _ROOT_AGENT_CACHE: LlmAgent | None = None
+_PROCESS_CIRCUIT_BREAKERS: dict[tuple[str, str, int, float, float], ModelCircuitBreaker] = {}
+
+
+def _get_process_circuit_breaker(settings: AgentSettings) -> ModelCircuitBreaker:
+    """Return the shared per-process ModelCircuitBreaker for the given settings."""
+    key = (
+        settings.agent_model,
+        settings.agent_fallback_model,
+        settings.circuit_breaker_failure_threshold,
+        settings.circuit_breaker_window_seconds,
+        settings.circuit_breaker_open_seconds,
+    )
+    breaker = _PROCESS_CIRCUIT_BREAKERS.get(key)
+    if breaker is None:
+        breaker = ModelCircuitBreaker(
+            primary_model=settings.agent_model,
+            fallback_model=settings.agent_fallback_model,
+            failure_threshold=settings.circuit_breaker_failure_threshold,
+            failure_window_seconds=settings.circuit_breaker_window_seconds,
+            open_duration_seconds=settings.circuit_breaker_open_seconds,
+        )
+        _PROCESS_CIRCUIT_BREAKERS[key] = breaker
+    return breaker
+
+
+def reset_process_circuit_breakers() -> None:
+    """Clear per-process circuit breakers (intended for test isolation)."""
+    _PROCESS_CIRCUIT_BREAKERS.clear()
 
 
 def _clock_from_settings(settings: AgentSettings) -> Clock:
@@ -36,6 +69,47 @@ def _clock_from_settings(settings: AgentSettings) -> Clock:
     return SystemClock()
 
 
+def build_resilient_model(
+    settings: AgentSettings,
+    *,
+    primary_llm: BaseLlm | None = None,
+    fallback_llm: BaseLlm | None = None,
+    breaker: ModelCircuitBreaker | None = None,
+) -> CircuitBreakerLlm:
+    """Wrap primary and fallback models in a per-instance CircuitBreakerLlm."""
+    resolved_primary = primary_llm or LLMRegistry.new_llm(settings.agent_model)
+    resolved_fallback = fallback_llm or LLMRegistry.new_llm(settings.agent_fallback_model)
+    resolved_breaker = breaker or ModelCircuitBreaker(
+        primary_model=settings.agent_model,
+        fallback_model=settings.agent_fallback_model,
+        failure_threshold=settings.circuit_breaker_failure_threshold,
+        failure_window_seconds=settings.circuit_breaker_window_seconds,
+        open_duration_seconds=settings.circuit_breaker_open_seconds,
+    )
+    return CircuitBreakerLlm(
+        model=settings.agent_model,
+        primary_llm=resolved_primary,
+        fallback_llm=resolved_fallback,
+        breaker=resolved_breaker,
+        first_token_timeout_seconds=settings.first_token_timeout_seconds,
+    )
+
+
+def _chain_callbacks[CallbackT](
+    guardrail: CallbackT | list[CallbackT],
+    extra: CallbackT | list[CallbackT] | None,
+) -> CallbackT | list[CallbackT]:
+    """Chain caller callbacks AFTER Riverbend guardrails (first-non-None-wins in ADK)."""
+    if extra is None:
+        return guardrail
+    chained: list[CallbackT] = list(guardrail) if isinstance(guardrail, list) else [guardrail]
+    if isinstance(extra, list):
+        chained.extend(extra)
+    else:
+        chained.append(extra)
+    return chained
+
+
 def build_agent(
     settings: AgentSettings,
     channel_profile: Channel = Channel.WEB,
@@ -43,7 +117,12 @@ def build_agent(
     api_client: SchedulingApiClient | None = None,
     clock: Clock | None = None,
     model: str | BaseLlm | None = None,
+    circuit_breaker: ModelCircuitBreaker | None = None,
+    classifier: SafetyClassifier | None = None,
+    model_armor: ModelArmorScreener | None = None,
     before_agent_callback: BeforeAgentCallback | None = None,
+    after_agent_callback: AfterAgentCallback | None = None,
+    before_model_callback: BeforeModelCallback | None = None,
     before_tool_callback: BeforeToolCallback | None = None,
     after_tool_callback: AfterToolCallback | None = None,
     on_tool_error_callback: OnToolErrorCallback | None = None,
@@ -52,7 +131,8 @@ def build_agent(
 
     Configured with parameterized model IDs (`AGENT_MODEL` / `AGENT_FALLBACK_MODEL`),
     `BuiltInPlanner(thinking_level=LOW)` (never `MINIMAL`), dynamic Denver calendar
-    instructions, and all 12 structured scheduling tools.
+    instructions, all 12 structured scheduling tools, and deterministic M6 guardrail
+    callbacks over ``riverbend_agent.policy``.
     """
     resolved_clock = clock if clock is not None else _clock_from_settings(settings)
     resolved_client = (
@@ -80,7 +160,21 @@ def build_agent(
             include_thoughts=False,
         )
     )
-    selected_model: str | BaseLlm = model if model is not None else settings.agent_model
+
+    if model is not None:
+        selected_model: str | BaseLlm = model
+    else:
+        resolved_breaker = circuit_breaker or _get_process_circuit_breaker(settings)
+        selected_model = build_resilient_model(settings, breaker=resolved_breaker)
+
+    default_classifier, default_armor = build_default_screeners(settings)
+    callbacks = build_agent_callbacks(
+        settings=settings,
+        clock=resolved_clock,
+        sealer=sealer,
+        classifier=classifier if classifier is not None else default_classifier,
+        model_armor=model_armor if model_armor is not None else default_armor,
+    )
 
     return LlmAgent(
         name="riverbend_scheduling_assistant",
@@ -91,17 +185,26 @@ def build_agent(
         instruction=instruction_provider,
         tools=tools,
         planner=planner,
-        before_agent_callback=before_agent_callback,
-        before_tool_callback=before_tool_callback,
-        after_tool_callback=after_tool_callback,
-        on_tool_error_callback=on_tool_error_callback,
+        before_agent_callback=_chain_callbacks(
+            callbacks.before_agent_callback, before_agent_callback
+        ),
+        after_agent_callback=_chain_callbacks(callbacks.after_agent_callback, after_agent_callback),
+        before_model_callback=_chain_callbacks(
+            callbacks.before_model_callback, before_model_callback
+        ),
+        before_tool_callback=_chain_callbacks(callbacks.before_tool_callback, before_tool_callback),
+        after_tool_callback=_chain_callbacks(callbacks.after_tool_callback, after_tool_callback),
+        on_tool_error_callback=_chain_callbacks(
+            callbacks.on_tool_error_callback, on_tool_error_callback
+        ),
     )
 
 
 def reset_root_agent() -> None:
-    """Clear the cached lazy root_agent instance (intended for tests)."""
+    """Clear the cached lazy root_agent instance and per-process circuit breakers (for tests)."""
     global _ROOT_AGENT_CACHE
     _ROOT_AGENT_CACHE = None
+    reset_process_circuit_breakers()
 
 
 def __getattr__(name: str) -> LlmAgent:
@@ -117,5 +220,7 @@ def __getattr__(name: str) -> LlmAgent:
 
 __all__ = [
     "build_agent",
+    "build_resilient_model",
+    "reset_process_circuit_breakers",
     "reset_root_agent",
 ]

@@ -27,7 +27,13 @@ class AgentSettings(BaseSettings):
 
     agent_model: str = Field(default="gemini-4-hydrogen", min_length=1)
     agent_fallback_model: str = Field(default="gemini-3.8-flash", min_length=1)
+    screen_model: str = Field(default="gemini-3.5-flash-lite", min_length=1)
     thinking_level: ThinkingLevelName = Field(default="LOW")
+
+    google_cloud_project: str | None = None
+    google_cloud_location: str | None = None
+    gcp_region: str | None = None
+    model_armor_template_id: str | None = None
 
     scheduling_api_url: str = Field(default="http://localhost:8001", min_length=1)
     id_token_audience: str | None = None
@@ -38,12 +44,34 @@ class AgentSettings(BaseSettings):
     clinic_clock_override: str | None = None
 
     tool_timeout_seconds: float = Field(default=3.0, gt=0.0, le=30.0)
+    screening_timeout_seconds: float = Field(default=0.6, gt=0.0, le=5.0)
+    first_token_timeout_seconds: float = Field(default=8.0, gt=0.0, le=30.0)
+    turn_timeout_seconds: float = Field(default=30.0, gt=0.0, le=40.0)
+    commit_grace_timeout_seconds: float = Field(default=5.0, gt=0.0, le=10.0)
+    commit_reconcile_poll_seconds: float = Field(default=0.2, gt=0.0, le=2.0)
+
+    circuit_breaker_failure_threshold: int = Field(default=5, ge=1, le=20)
+    circuit_breaker_window_seconds: float = Field(default=60.0, gt=0.0, le=600.0)
+    circuit_breaker_open_seconds: float = Field(default=120.0, gt=0.0, le=600.0)
+
+    max_turns_per_session: int = Field(default=40, ge=1, le=200)
+    max_llm_calls_per_turn: int = Field(default=8, ge=1, le=25)
+
     read_max_retries: int = Field(default=2, ge=0, le=5)
     mutation_max_retries: int = Field(default=1, ge=0, le=3)
     pending_action_ttl_minutes: int = Field(default=10, ge=1, le=30)
     max_verification_failures_before_handoff: int = Field(default=3, ge=1, le=10)
 
-    @field_validator("k_service", "id_token_audience", "clinic_clock_override", mode="before")
+    @field_validator(
+        "k_service",
+        "google_cloud_project",
+        "google_cloud_location",
+        "gcp_region",
+        "model_armor_template_id",
+        "id_token_audience",
+        "clinic_clock_override",
+        mode="before",
+    )
     @classmethod
     def _empty_str_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
@@ -109,6 +137,22 @@ class AgentSettings(BaseSettings):
             if not self.id_token_audience:
                 msg = (
                     "ID_TOKEN_AUDIENCE is required outside APP_ENV=local or when K_SERVICE is set."
+                )
+                raise ValueError(msg)
+            missing_gcp: list[str] = []
+            if not self.google_cloud_project:
+                missing_gcp.append("GOOGLE_CLOUD_PROJECT")
+            if not self.google_cloud_location:
+                missing_gcp.append("GOOGLE_CLOUD_LOCATION")
+            if not self.gcp_region:
+                missing_gcp.append("GCP_REGION")
+            if not self.model_armor_template_id:
+                missing_gcp.append("MODEL_ARMOR_TEMPLATE_ID")
+            if missing_gcp:
+                joined = ", ".join(missing_gcp)
+                msg = (
+                    f"{joined} required outside APP_ENV=local or when K_SERVICE is set "
+                    "(never silently fall back to no-op screening/Model Armor)."
                 )
                 raise ValueError(msg)
         if self.clinic_clock_override is not None:

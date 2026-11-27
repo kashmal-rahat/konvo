@@ -629,7 +629,7 @@ async def test_client_backoff_honors_retry_after_and_fails_fast_if_exceeds_deadl
     assert len(types) == 1
     assert sleeps == [1.0]
 
-    # Retry-After > remaining deadline raises SchedulingApiTimeoutError immediately without sleeping
+    # Retry-After > remaining deadline re-raises SchedulingApiError with retry_after_seconds
     sleeps.clear()
     respx.get(f"{BASE_URL}/v1/appointment-types").mock(
         return_value=httpx.Response(503, headers={"Retry-After": "10"}, text="overloaded")
@@ -641,8 +641,10 @@ async def test_client_backoff_honors_retry_after_and_fails_fast_if_exceeds_deadl
         read_max_retries=1,
         sleep_fn=_record_sleep,
     ) as client:
-        with pytest.raises(SchedulingApiTimeoutError):
+        with pytest.raises(SchedulingApiError) as exc_retry_after:
             await client.list_appointment_types()
+    assert exc_retry_after.value.status_code == 503
+    assert exc_retry_after.value.retry_after_seconds == 10
     assert sleeps == []
 
 

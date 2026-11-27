@@ -34,10 +34,19 @@ def test_build_agent_registers_all_12_tools_and_thinking_level_low(
     local_settings: AgentSettings,
     frozen_clock: FixedClock,
 ) -> None:
-    """build_agent configures model, BuiltInPlanner(LOW), InstructionProvider, and all 12 tools."""
+    """Default build_agent wraps model in CircuitBreakerLlm (shared per process) + 12 tools."""
+    from riverbend_agent.resilience import CircuitBreakerLlm
+
+    agent_module.reset_root_agent()
     built = build_agent(local_settings, Channel.WEB, clock=frozen_clock)
+    built_2 = build_agent(local_settings, Channel.WEB, clock=frozen_clock)
     assert isinstance(built, LlmAgent)
-    assert built.model == "gemini-4-hydrogen"
+    assert isinstance(built.model, CircuitBreakerLlm)
+    assert built.model.primary_llm.model == "gemini-4-hydrogen"
+    assert built.model.fallback_llm.model == "gemini-3.8-flash"
+    assert built.model.first_token_timeout_seconds == local_settings.first_token_timeout_seconds
+    assert isinstance(built_2.model, CircuitBreakerLlm)
+    assert built.model.breaker is built_2.model.breaker
     assert isinstance(built.planner, BuiltInPlanner)
     assert built.planner.thinking_config.thinking_level == types.ThinkingLevel.LOW
 
@@ -80,8 +89,11 @@ def test_root_agent_lazy_export_uses_env_settings(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("AGENT_MODEL", "gemini-4-hydrogen")
     monkeypatch.delenv("K_SERVICE", raising=False)
 
+    from riverbend_agent.resilience import CircuitBreakerLlm
+
     root = agent_module.root_agent
     assert isinstance(root, LlmAgent)
+    assert isinstance(root.model, CircuitBreakerLlm)
     assert agent_module.root_agent is root
 
     with pytest.raises(AttributeError):

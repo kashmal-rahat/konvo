@@ -8,11 +8,12 @@ from typing import Any
 from google.adk.tools.tool_context import ToolContext
 from pydantic import ValidationError
 
+from riverbend_agent.policy.redaction import redact_pii_for_logs
 from riverbend_agent.state import (
-    get_temp_clinic_contact,
+    get_clinic_contact,
     get_temp_request_context,
     mark_handoff_requested,
-    set_temp_clinic_contact,
+    set_clinic_contact,
 )
 from riverbend_agent.tools._common import (
     ToolDependencies,
@@ -104,7 +105,7 @@ def build_catalog_tools(deps: ToolDependencies) -> list[ToolFunc]:
         except Exception as exc:
             return map_api_error(exc)
 
-        set_temp_clinic_contact(
+        set_clinic_contact(
             tool_context.state,
             clinic_phone=info.hospital.phone,
             office_hours_summary=format_office_hours_summary(info.office_hours),
@@ -141,13 +142,18 @@ def build_catalog_tools(deps: ToolDependencies) -> list[ToolFunc]:
     async def request_staff_handoff(reason: str, tool_context: ToolContext) -> dict[str, Any]:
         """Record a staff handoff request and return the clinic phone number and office hours.
 
+        Regex redaction scrubs DOBs, confirmation codes, emails, SSNs, and internal tokens
+        from ``reason`` before forwarding, but cannot reliably detect arbitrary free-text
+        patient names — always omit patient names from ``reason``.
+
         Args:
-            reason: Concise non-PII reason the patient needs staff assistance.
+            reason: Concise non-PII reason the patient needs staff assistance (no patient name).
         """
         req_ctx = get_temp_request_context(tool_context.state)
+        redacted_reason = redact_pii_for_logs(reason.strip())
         try:
             payload = CreateHandoffRequest(
-                reason=reason,
+                reason=redacted_reason,
                 conversation_ref=req_ctx.session_ref_hash,
             )
         except ValidationError:
@@ -167,7 +173,7 @@ def build_catalog_tools(deps: ToolDependencies) -> list[ToolFunc]:
         except Exception as exc:
             err = map_api_error(exc)
             err["handoff_recorded"] = False
-            cached = get_temp_clinic_contact(tool_context.state)
+            cached = get_clinic_contact(tool_context.state)
             if cached is not None:
                 err["clinic_phone"] = cached.clinic_phone
                 err["office_hours_summary"] = cached.office_hours_summary

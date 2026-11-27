@@ -44,6 +44,8 @@ def local_settings() -> AgentSettings:
         scheduling_api_url=BASE_URL,
         hash_hmac_key=SecretStr(TEST_HMAC_KEY),
         tool_timeout_seconds=3.0,
+        commit_grace_timeout_seconds=0.05,
+        commit_reconcile_poll_seconds=0.02,
         read_max_retries=2,
         mutation_max_retries=1,
     )

@@ -64,6 +64,7 @@ _KEY_FAILED_VERIFICATIONS = "failed_verifications"
 _KEY_TURN_COUNT = "turn_count"
 _KEY_HANDOFF_REQUESTED = "handoff_requested"
 _KEY_LAST_ACTION_OUTCOME = "last_action_outcome"
+_KEY_CLINIC_CONTACT = "clinic_contact"
 
 # Per-turn ephemeral keys (discarded automatically by ADK after each invocation)
 _TEMP_CLIENT_IP_HASH = "temp:client_ip_hash"
@@ -84,6 +85,7 @@ class VerificationTokenEntry(BaseModel):
     appointment_id: UUID
     token: str = Field(min_length=1, repr=False)
     expires_at: AwareDatetime
+    starts_at: AwareDatetime | None = None
 
     def is_expired(self, now: datetime) -> bool:
         """Return True when the verification token has reached or passed expiry."""
@@ -149,6 +151,7 @@ class AgentSessionState(BaseModel):
     turn_count: int = Field(default=0, ge=0)
     handoff_requested: bool = False
     last_action_outcome: LastActionOutcome | None = None
+    clinic_contact: TempClinicContact | None = None
 
     def has_active_verification(self, now: datetime) -> bool:
         """Return True if at least one verification token is unexpired."""
@@ -168,6 +171,7 @@ def read_session_state(state: ReadableState) -> AgentSessionState:
         _KEY_TURN_COUNT,
         _KEY_HANDOFF_REQUESTED,
         _KEY_LAST_ACTION_OUTCOME,
+        _KEY_CLINIC_CONTACT,
     ):
         if key in state and state[key] is not None:
             payload[key] = state[key]
@@ -219,6 +223,8 @@ def store_verification_token(
     appointment_id: UUID,
     token: str,
     expires_at: datetime,
+    *,
+    starts_at: datetime | None = None,
 ) -> None:
     """Store an opaque appointment verification token (never stores patient name/DOB)."""
     existing = _get(state, _KEY_VERIFICATION_TOKENS)
@@ -227,6 +233,7 @@ def store_verification_token(
         appointment_id=appointment_id,
         token=token,
         expires_at=expires_at,
+        starts_at=starts_at,
     )
     updated[str(appointment_id)] = entry.model_dump(mode="json")
     state[_KEY_VERIFICATION_TOKENS] = updated
@@ -313,6 +320,27 @@ def get_offered_slot_ids(state: ReadableState) -> list[str]:
     if not isinstance(raw, list):
         return []
     return [str(item) for item in raw]
+
+
+def get_offered_slots(state: ReadableState) -> list[OfferedSlotEntry]:
+    """Return all currently tracked OfferedSlotEntry objects."""
+    raw_map = _get(state, _KEY_OFFERED_SLOTS)
+    if not isinstance(raw_map, Mapping):
+        return []
+    return [OfferedSlotEntry.model_validate(item) for item in raw_map.values()]
+
+
+def get_verified_appointment_times(state: ReadableState, *, now: datetime) -> list[datetime]:
+    """Return start timestamps for all currently verified appointments in session state."""
+    tokens = _get(state, _KEY_VERIFICATION_TOKENS)
+    if not isinstance(tokens, Mapping):
+        return []
+    times: list[datetime] = []
+    for raw in tokens.values():
+        entry = VerificationTokenEntry.model_validate(raw)
+        if not entry.is_expired(now) and entry.starts_at is not None:
+            times.append(entry.starts_at)
+    return times
 
 
 def increment_failed_verifications(state: WritableState) -> int:
@@ -465,6 +493,33 @@ def set_temp_clinic_contact(
     state[_TEMP_CLINIC_CONTACT] = contact.model_dump(mode="json")
 
 
+def get_clinic_contact(state: ReadableState) -> TempClinicContact | None:
+    """Read cached non-PII clinic phone/hours (prefers temp:, falls back to session cache)."""
+    temp_contact = get_temp_clinic_contact(state)
+    if temp_contact is not None:
+        return temp_contact
+    raw = _get(state, _KEY_CLINIC_CONTACT)
+    if raw is None:
+        return None
+    return TempClinicContact.model_validate(raw)
+
+
+def set_clinic_contact(
+    state: WritableState,
+    *,
+    clinic_phone: str,
+    office_hours_summary: str,
+) -> None:
+    """Persist grounded non-PII clinic phone and office hours across turns and in temp: state."""
+    contact = TempClinicContact(
+        clinic_phone=clinic_phone,
+        office_hours_summary=office_hours_summary,
+    )
+    serialized = contact.model_dump(mode="json")
+    state[_TEMP_CLINIC_CONTACT] = serialized
+    state[_KEY_CLINIC_CONTACT] = serialized
+
+
 def get_temp_instruction_hash(state: ReadableState) -> str | None:
     """Read the SHA-256 instruction hash recorded for the current turn."""
     val = _get(state, _TEMP_INSTRUCTION_HASH)
@@ -479,6 +534,11 @@ def set_temp_instruction_hash(state: WritableState, digest: str) -> None:
 def get_temp_llm_call_count(state: ReadableState) -> int:
     """Return the per-turn LLM call counter used by M6 abuse caps."""
     return _as_non_negative_int(_get(state, _TEMP_LLM_CALL_COUNT, 0))
+
+
+def reset_temp_llm_call_count(state: WritableState) -> None:
+    """Reset the per-turn LLM call counter to zero at the start of a user turn."""
+    state[_TEMP_LLM_CALL_COUNT] = 0
 
 
 def increment_temp_llm_call_count(state: WritableState) -> int:

@@ -14,6 +14,7 @@ import structlog
 from riverbend_agent.client import (
     SchedulingApiClient,
     SchedulingApiError,
+    SchedulingApiResponseError,
     SchedulingApiTimeoutError,
     SchedulingApiTransportError,
 )
@@ -261,6 +262,16 @@ def map_api_error(
             "code": ErrorCode.SERVICE_UNAVAILABLE.value,
             "retryable": True,
             "message": "The scheduling service timed out. Please try again shortly.",
+        }
+
+    if isinstance(exc, SchedulingApiResponseError):
+        return {
+            "status": "error",
+            "code": ErrorCode.SERVICE_UNAVAILABLE.value,
+            "retryable": True,
+            "message": (
+                "The scheduling service returned an unexpected response. Please try again shortly."
+            ),
         }
 
     if isinstance(exc, SchedulingApiTransportError):
