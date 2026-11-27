@@ -50,9 +50,7 @@ from riverbend_contracts import (
 
 logger = structlog.get_logger(__name__)
 
-_CHAT_MESSAGE_ADAPTER: TypeAdapter[ChatMessageRequest] = TypeAdapter(
-    ChatMessageRequest  # type: ignore[arg-type]
-)
+_CHAT_MESSAGE_ADAPTER: TypeAdapter[ChatMessageRequest] = TypeAdapter(ChatMessageRequest)
 
 _WIDGET_CSP = (
     "default-src 'self'; "
