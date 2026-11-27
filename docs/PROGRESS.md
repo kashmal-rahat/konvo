@@ -14,7 +14,7 @@ Update this file at the end of every milestone session before committing.
 | M6 | Agent guardrails, screening, resilience & `ScriptedLlm` tests | Complete | `6099937` | 2026-11-27 |
 | M7 | Conversation gateway: sessions, lease lock, SSE & button commits | Complete | `23a5d55` | 2026-11-27 |
 | M8 | Embeddable Lit chat widget, WCAG 2.2 AA & Playwright E2E | Complete | `680ccd8` | 2026-11-27 |
-| M8.5 | Shared chat access code gate & reCAPTCHA removal | Complete | — | 2026-11-27 |
+| M8.5 | Shared chat access code gate & reCAPTCHA removal | Complete | `1eae8aa` | 2026-11-27 |
 | M9 | Phase 0 live verifications, eval suite & CI WIF eval gate | Pending | — | — |
 | M10 | Single-project GCP infrastructure (Terraform), security & OTel/SLOs | Pending | — | — |
 | M11 | Single-project deploy pipeline, k6 load tests, transcripts & release docs | Pending | — | — |
