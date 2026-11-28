@@ -509,5 +509,52 @@ test.describe("Riverbend Chat Widget — Full-Stack E2E & WCAG 2.2 AA", () => {
       "Concurrent message"
     );
   });
+
+  test("renders supported Markdown (bold, list, code) in assistant bubbles and keeps user bubbles plain", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    const widget = page.locator("riverbend-chat-widget");
+    await unlockAccessCodeIfRequired(page, widget);
+    const chatInput = widget.locator('[data-testid="chat-input"]');
+    await expect(chatInput).toBeEnabled();
+
+    await page.route("**/v1/chat/sessions/current/messages", async (route) => {
+      const chunks = [
+        "I found your appointment:\n\n",
+        "- **Type:** Follow-up Visit\n",
+        "- **Confirmation Code:** `P5BZN0H5`\n\n",
+        "1. Review the details\n",
+        "2. Click **Confirm**",
+      ];
+      const body =
+        chunks.map((text) => `event: token\ndata: ${JSON.stringify({ text })}\n\n`).join("") +
+        'event: done\ndata: {"degraded":false}\n\n';
+      await route.fulfill({
+        status: 200,
+        contentType: "text/event-stream",
+        body,
+      });
+    });
+
+    await tabUntilFocused(page, chatInput);
+    await page.keyboard.type("Check **my** `P5BZN0H5` visit");
+    await page.keyboard.press("Enter");
+
+    const userBubble = widget.locator('[data-testid="message-user"] .message-bubble').last();
+    await expect(userBubble).toContainText("Check **my** `P5BZN0H5` visit");
+    await expect(userBubble.locator("strong")).toHaveCount(0);
+    await expect(userBubble.locator("code")).toHaveCount(0);
+
+    const astBubble = widget.locator('[data-testid="message-assistant"] .message-bubble').last();
+    await expect(astBubble.locator("strong").first()).toHaveText("Type:");
+    await expect(astBubble.locator("ul > li")).toHaveCount(2);
+    await expect(astBubble.locator("ol > li")).toHaveCount(2);
+    await expect(astBubble.locator("code")).toHaveText("P5BZN0H5");
+    await expect(astBubble).not.toContainText("**");
+    await expect(astBubble).not.toContainText("`");
+
+    await assertNoAxeViolations(page, "assistant Markdown formatting state");
+  });
 });
 

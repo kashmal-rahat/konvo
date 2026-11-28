@@ -749,4 +749,86 @@ describe("RiverbendChatWidget", () => {
       widget.shadowRoot!.querySelector('[data-testid="sr-announcements"]')?.textContent ?? ""
     ).not.toContain(errEl.textContent.trim());
   });
+
+  it("renders safe Markdown only in assistant bubbles (live and history), keeping user and readback cards plain text", async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        messages: [
+          {
+            role: "user",
+            text: "Keep **user** and `code` plain",
+            timestamp: "2026-12-01T16:00:00Z",
+          },
+          {
+            role: "assistant",
+            text: "History:\n\n- **Type:** Follow-up Visit\n- **Code:** `****M2XD`",
+            timestamp: "2026-12-01T16:00:05Z",
+          },
+        ],
+        pending_action: {
+          pending_action_id: "pa-md",
+          action_type: "reschedule",
+          readback: "Reschedule **stay plain** with `raw`",
+          expires_at: "2026-12-01T16:15:00Z",
+        },
+      })
+    );
+
+    widget = document.createElement("riverbend-chat-widget");
+    document.body.appendChild(widget);
+    await flush(widget);
+
+    // History user message stays plain text
+    const histUserBubble = widget.shadowRoot!.querySelector(
+      '[data-testid="message-user"] .message-bubble'
+    )!;
+    expect(histUserBubble.querySelector("strong, code")).toBeNull();
+    expect(histUserBubble.textContent).toBe("Keep **user** and `code` plain");
+
+    // History assistant message renders Markdown
+    const histAstBubble = widget.shadowRoot!.querySelector(
+      '[data-testid="message-assistant"] .message-bubble'
+    )!;
+    expect(histAstBubble.querySelectorAll("ul > li").length).toBe(2);
+    expect(histAstBubble.querySelector("strong")?.textContent).toBe("Type:");
+    expect(histAstBubble.querySelector("code")?.textContent).toBe("****M2XD");
+
+    // Pending readback card stays plain text
+    const pendingRb = widget.shadowRoot!.querySelector('[data-testid="pending-readback"]')!;
+    expect(pendingRb.querySelector("strong, code")).toBeNull();
+    expect(pendingRb.textContent.trim()).toBe("Reschedule **stay plain** with `raw`");
+
+    // Live turn: user bubble stays plain text; assistant streamed bubble renders Markdown
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        { event: "token", data: { text: "I found your **Follow-up" } },
+        { event: "token", data: { text: " Visit**:\n\n- **Code:** `P5BZN0H5`\n" } },
+        { event: "token", data: { text: "1. Click **Confirm**" } },
+        { event: "done", data: { degraded: false } },
+      ])
+    );
+
+    await typeAndSend(widget, "Please **reschedule** `now`");
+
+    const userBubbles = widget.shadowRoot!.querySelectorAll(
+      '[data-testid="message-user"] .message-bubble'
+    );
+    const liveUserBubble = userBubbles[userBubbles.length - 1]!;
+    expect(liveUserBubble.querySelector("strong, code")).toBeNull();
+    expect(liveUserBubble.textContent).toBe("Please **reschedule** `now`");
+
+    const astBubbles = widget.shadowRoot!.querySelectorAll(
+      '[data-testid="message-assistant"] .message-bubble'
+    );
+    const liveAstBubble = astBubbles[astBubbles.length - 1]!;
+    expect(liveAstBubble.querySelector("strong")?.textContent).toBe("Follow-up Visit");
+    expect(liveAstBubble.querySelector("ul > li code")?.textContent).toBe("P5BZN0H5");
+    expect(liveAstBubble.querySelector("ol > li strong")?.textContent).toBe("Confirm");
+    expect(liveAstBubble.textContent).not.toContain("**");
+    expect(liveAstBubble.textContent).not.toContain("`");
+
+    // Zero axe violations on Markdown-rendered widget state
+    const results = await axe.run(widget.shadowRoot as unknown as Element);
+    expect(results.violations).toEqual([]);
+  });
 });

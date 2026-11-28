@@ -1,4 +1,5 @@
 import { LitElement, html, nothing, type PropertyValues, type TemplateResult } from "lit";
+import { renderSafeMarkdown } from "./markdown.js";
 import { ChatApiClient, ChatApiError } from "./sse-client.js";
 import { widgetStyles } from "./styles.js";
 import type {
@@ -668,7 +669,9 @@ export class RiverbendChatWidget extends LitElement {
       <div class="message-row ${message.role}" data-testid="message-${message.role}">
         <span class="message-sender">${senderLabel}</span>
         ${message.text
-          ? html`<div class="message-bubble">${message.text}</div>`
+          ? message.role === "assistant"
+            ? html`<div class="message-bubble">${renderSafeMarkdown(message.text)}</div>`
+            : html`<div class="message-bubble">${message.text}</div>`
           : nothing}
         ${message.slots && message.slots.length > 0
           ? html`

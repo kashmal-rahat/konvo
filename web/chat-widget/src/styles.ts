@@ -202,22 +202,61 @@ export const widgetStyles = css`
   .message-bubble {
     padding: 0.75rem 0.95rem;
     border-radius: 12px;
-    white-space: pre-wrap;
     word-break: break-word;
     font-size: 0.9375rem;
   }
 
   .message-row.user .message-bubble {
+    white-space: pre-wrap;
     background-color: #0f4c81;
     color: #ffffff;
     border-bottom-right-radius: 4px;
   }
 
   .message-row.assistant .message-bubble {
+    white-space: normal;
     background-color: #ffffff;
     color: #0f172a;
     border: 1px solid #cbd5e1;
     border-bottom-left-radius: 4px;
+  }
+
+  .message-row.assistant .message-bubble p {
+    margin: 0;
+  }
+
+  .message-row.assistant .message-bubble p + p,
+  .message-row.assistant .message-bubble p + ul,
+  .message-row.assistant .message-bubble p + ol,
+  .message-row.assistant .message-bubble ul + p,
+  .message-row.assistant .message-bubble ol + p,
+  .message-row.assistant .message-bubble ul + ol,
+  .message-row.assistant .message-bubble ol + ul {
+    margin-top: 0.5rem;
+  }
+
+  .message-row.assistant .message-bubble ul,
+  .message-row.assistant .message-bubble ol {
+    margin: 0;
+    padding-left: 1.25rem;
+  }
+
+  .message-row.assistant .message-bubble li + li {
+    margin-top: 0.25rem;
+  }
+
+  .message-row.assistant .message-bubble strong {
+    font-weight: 700;
+  }
+
+  .message-row.assistant .message-bubble code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.875em;
+    color: #0f172a;
+    background-color: #f1f5f9;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    padding: 0.05rem 0.35rem;
   }
 
   .slots-group {
