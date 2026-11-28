@@ -61,6 +61,7 @@ export interface ActionOutcomePayload {
 
 export interface DoneSsePayload {
   degraded: boolean;
+  pending_active?: boolean;
   banner?: string;
   outcome?: ActionOutcomePayload;
 }

@@ -141,9 +141,11 @@ async def test_side_question_clears_stale_proposal_and_blocks_old_button_confirm
         ev_prop = await _send_text(client, "Jane Doe, 1990-05-15")
         pa = next(p for name, p in ev_prop if name == "pending_action")
         old_id = pa["pending_action_id"]
+        assert [p for name, p in ev_prop if name == "done"][-1]["pending_active"] is True
 
         # Unrelated typed side question -> clears stale pending_action at turn end
-        await _send_text(client, "Is parking free?")
+        ev_side = await _send_text(client, "Is parking free?")
+        assert [p for name, p in ev_side if name == "done"][-1]["pending_active"] is False
 
         # /history must not return the cleared pending action
         hist = await client.get("/v1/chat/sessions/current/history")
@@ -154,6 +156,7 @@ async def test_side_question_clears_stale_proposal_and_blocks_old_button_confirm
         ev_btn = await _send_button(client, "confirm", old_id)
         done = [p for name, p in ev_btn if name == "done"][-1]
         assert done["outcome"]["status"] == "failed"
+        assert done["pending_active"] is False
         assert len(sched_container.repo._appointments) == 0
 
 
@@ -191,14 +194,18 @@ async def test_repropose_on_old_slot_replaces_pending_and_rejects_old_id() -> No
         pa2_id = next(p for name, p in ev_p2 if name == "pending_action")["pending_action_id"]
         assert pa2_id != pa1_id
 
-        # Old PA1 button confirm is rejected without writing
+        # Old PA1 button confirm is rejected without writing; PA2 stays active
         ev_old = await _send_button(client, "confirm", pa1_id)
-        assert [p for name, p in ev_old if name == "done"][-1]["outcome"]["status"] == "failed"
+        done_old = [p for name, p in ev_old if name == "done"][-1]
+        assert done_old["outcome"]["status"] == "failed"
+        assert done_old["pending_active"] is True
         assert len(sched_container.repo._appointments) == 0
 
         # New PA2 button confirm succeeds (zero LLM calls, zero functionCall events)
         ev_new = await _send_button(client, "confirm", pa2_id)
-        assert [p for name, p in ev_new if name == "done"][-1]["outcome"]["status"] == "succeeded"
+        done_new = [p for name, p in ev_new if name == "done"][-1]
+        assert done_new["outcome"]["status"] == "succeeded"
+        assert done_new["pending_active"] is False
         assert len(sched_container.repo._appointments) == 1
 
 
@@ -227,9 +234,12 @@ async def test_qualified_yes_clears_pending_and_blocks_button_confirm() -> None:
         )
         pa_id = next(p for name, p in ev_prop if name == "pending_action")["pending_action_id"]
 
-        await _send_text(client, "Yes, but make it 3pm")
+        ev_qual = await _send_text(client, "Yes, but make it 3pm")
+        assert [p for name, p in ev_qual if name == "done"][-1]["pending_active"] is False
         ev_btn = await _send_button(client, "confirm", pa_id)
-        assert [p for name, p in ev_btn if name == "done"][-1]["outcome"]["status"] == "failed"
+        done_btn = [p for name, p in ev_btn if name == "done"][-1]
+        assert done_btn["outcome"]["status"] == "failed"
+        assert done_btn["pending_active"] is False
         assert len(sched_container.repo._appointments) == 0
 
 
@@ -324,7 +334,8 @@ async def test_timeout_cancel_and_degraded_clear_prior_stale_proposal() -> None:
                 ),
             )
 
-            await _send_text(client, "Is parking free?")
+            ev_fail = await _send_text(client, "Is parking free?")
+            assert [p for name, p in ev_fail if name == "done"][-1]["pending_active"] is False
             after = await gw.session_service.get_session(
                 app_name=gw.settings.adk_app_name, user_id=sid, session_id=sid
             )
@@ -637,7 +648,8 @@ async def test_timeout_or_error_does_not_clear_proposal_created_in_same_turn() -
                 ),
             )
 
-            await _send_text(client, "Book that slot for Pat Current, 1990-05-14")
+            ev_same = await _send_text(client, "Book that slot for Pat Current, 1990-05-14")
+            assert [p for name, p in ev_same if name == "done"][-1]["pending_active"] is True
             after = await gw.session_service.get_session(
                 app_name=gw.settings.adk_app_name, user_id=sid, session_id=sid
             )
@@ -710,7 +722,12 @@ async def test_defense_in_depth_stale_button_confirm_and_clear_error_resilience(
         done = [p for name, p in ev_btn if name == "done"][-1]
         assert done["outcome"]["status"] == "failed"
         assert done["outcome"]["code"] == "pending_action_expired"
+        assert done["pending_active"] is False
         assert len(sched_container.repo._appointments) == 0
+
+        # Non-matching decline when no pending action exists -> pending_active is False
+        ev_dec = await _send_button(client, "decline", "nonexistent-id")
+        assert [p for name, p in ev_dec if name == "done"][-1]["pending_active"] is False
 
         after = await gw.session_service.get_session(
             app_name=gw.settings.adk_app_name, user_id=sid, session_id=sid
@@ -718,7 +735,32 @@ async def test_defense_in_depth_stale_button_confirm_and_clear_error_resilience(
         assert after is not None
         assert get_pending_action(after.state) is None
 
-    # Best-effort helper tolerates session-service failures without crashing a turn
+    # Missing session on stream_button_turn -> pending_active is False
+    lease_missing = await gw.chat_service.acquire_turn_lease("missing-session-id")
+    from riverbend_contracts import ChatActionEventInput, ChatActionEventType
+
+    missing_chunks = [
+        chunk
+        async for chunk in gw.chat_service.stream_button_turn(
+            ctx=TurnRequestContext(
+                session_id="missing-session-id",
+                session_ref_hash="a" * 64,
+                client_ip_hash="b" * 64,
+            ),
+            action=ChatActionEventInput(
+                event=ChatActionEventType.CONFIRM,
+                pending_action_id="pa-missing",
+            ),
+            lease=lease_missing,
+        )
+    ]
+    missing_events = _parse_sse("".join(missing_chunks))
+    assert [p for name, p in missing_events if name == "done"][-1]["pending_active"] is False
+
+    # Missing session on _is_pending_action_active -> False
+    assert await gw.chat_service._is_pending_action_active("missing-session-id") is False
+
+    # Best-effort helpers tolerate session-service failures without crashing a turn
     original_get = gw.session_service.get_session
 
     async def _boom(*_args: object, **_kwargs: object) -> None:
@@ -727,5 +769,6 @@ async def test_defense_in_depth_stale_button_confirm_and_clear_error_resilience(
     gw.session_service.get_session = _boom
     try:
         await gw.chat_service._clear_stale_pending_action("any-session")
+        assert await gw.chat_service._is_pending_action_active("any-session") is False
     finally:
         gw.session_service.get_session = original_get

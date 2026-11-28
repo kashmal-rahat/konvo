@@ -19,6 +19,7 @@ from riverbend_contracts import (
     BookAppointmentRequest,
     ChatActionEventInput,
     ChatActionEventType,
+    ChatDoneSsePayload,
     ChatHistoryItem,
     ChatHistoryResponse,
     ChatMessageRequest,
@@ -453,3 +454,33 @@ def test_chat_session_create_request_and_access_code_error_codes() -> None:
 
     with pytest.raises(ValidationError):
         ChatSessionCreateRequest.model_validate({"access_code": "   "})
+
+
+@pytest.mark.unit
+def test_chat_done_sse_payload_contract() -> None:
+    """ChatDoneSsePayload serializes pending_active, excludes None optionals, forbids extras."""
+    minimal = ChatDoneSsePayload()
+    assert minimal.degraded is False
+    assert minimal.pending_active is False
+    assert minimal.banner is None
+    assert minimal.outcome is None
+    assert minimal.model_dump(mode="json", exclude_none=True) == {
+        "degraded": False,
+        "pending_active": False,
+    }
+
+    rich = ChatDoneSsePayload(
+        degraded=True,
+        pending_active=True,
+        banner="Temporarily unavailable.",
+        outcome={"status": "succeeded", "confirmation_code": "7KQ4M2XD"},
+    )
+    assert rich.model_dump(mode="json", exclude_none=True) == {
+        "degraded": True,
+        "pending_active": True,
+        "banner": "Temporarily unavailable.",
+        "outcome": {"status": "succeeded", "confirmation_code": "7KQ4M2XD"},
+    }
+
+    with pytest.raises(ValidationError):
+        ChatDoneSsePayload.model_validate({"degraded": False, "pending_active": False, "extra": 1})

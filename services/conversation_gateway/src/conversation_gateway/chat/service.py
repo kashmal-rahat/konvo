@@ -54,6 +54,7 @@ from riverbend_agent.tools._common import ToolDependencies
 from riverbend_contracts import (
     ChatActionEventInput,
     ChatActionEventType,
+    ChatDoneSsePayload,
     ChatHistoryItem,
     ChatHistoryResponse,
     ChatSseEventType,
@@ -501,7 +502,7 @@ class ChatService:
                     {"code": ErrorCode.SESSION_EXPIRED.value, "message": "Session not found."},
                 )
                 outcome.result = "session_expired"
-                yield format_sse_event(ChatSseEventType.DONE, {"degraded": False})
+                yield self._format_done_event(degraded=False, pending_active=False)
                 return
 
             now = self._clock.now()
@@ -555,9 +556,10 @@ class ChatService:
             msg = "There is no matching pending change to cancel. How else can I help you?"
             yield format_sse_event(ChatSseEventType.TOKEN, {"text": msg})
             outcome_holder.result = "ok"
-            yield format_sse_event(
-                ChatSseEventType.DONE,
-                {"degraded": False, "outcome": {"status": "declined"}},
+            yield self._format_done_event(
+                degraded=False,
+                pending_active=await self._is_pending_action_active(ctx.session_id),
+                outcome={"status": "declined"},
             )
             return
 
@@ -577,14 +579,12 @@ class ChatService:
         )
         yield format_sse_event(ChatSseEventType.TOKEN, {"text": msg})
         outcome_holder.result = "ok"
-        yield format_sse_event(
-            ChatSseEventType.DONE,
-            {
-                "degraded": False,
-                "outcome": {
-                    "status": "declined",
-                    "action_type": pending.action_type.value,
-                },
+        yield self._format_done_event(
+            degraded=False,
+            pending_active=await self._is_pending_action_active(ctx.session_id),
+            outcome={
+                "status": "declined",
+                "action_type": pending.action_type.value,
             },
         )
 
@@ -620,9 +620,10 @@ class ChatService:
             yield format_sse_event(ChatSseEventType.TOKEN, {"text": msg})
             card_outcome = {"status": "failed", "code": decision.code or "invalid"}
             outcome_holder.result = classify_commit_outcome(card_outcome)
-            yield format_sse_event(
-                ChatSseEventType.DONE,
-                {"degraded": False, "outcome": card_outcome},
+            yield self._format_done_event(
+                degraded=False,
+                pending_active=await self._is_pending_action_active(ctx.session_id),
+                outcome=card_outcome,
             )
             return
 
@@ -677,9 +678,10 @@ class ChatService:
         )
         yield format_sse_event(ChatSseEventType.TOKEN, {"text": safe_msg})
         outcome_holder.result = classify_commit_outcome(outcome_meta)
-        yield format_sse_event(
-            ChatSseEventType.DONE,
-            {"degraded": False, "outcome": outcome_meta},
+        yield self._format_done_event(
+            degraded=False,
+            pending_active=await self._is_pending_action_active(ctx.session_id),
+            outcome=outcome_meta,
         )
 
     async def stream_text_turn(
@@ -875,9 +877,10 @@ class ChatService:
                                 error_type=type(persist_exc).__name__,
                             )
                         outcome_result = classify_commit_outcome(outcome_meta)
-                        yield format_sse_event(
-                            ChatSseEventType.DONE,
-                            {"degraded": False, "outcome": outcome_meta},
+                        yield self._format_done_event(
+                            degraded=False,
+                            pending_active=await self._is_pending_action_active(ctx.session_id),
+                            outcome=outcome_meta,
                         )
                         return
 
@@ -896,9 +899,10 @@ class ChatService:
                             outcome_meta=outcome_meta,
                         )
                         outcome_result = classify_commit_outcome(outcome_meta)
-                        yield format_sse_event(
-                            ChatSseEventType.DONE,
-                            {"degraded": False, "outcome": outcome_meta},
+                        yield self._format_done_event(
+                            degraded=False,
+                            pending_active=await self._is_pending_action_active(ctx.session_id),
+                            outcome=outcome_meta,
                         )
                         return
 
@@ -926,7 +930,10 @@ class ChatService:
                             ),
                         },
                     )
-                    yield format_sse_event(ChatSseEventType.DONE, {"degraded": False})
+                    yield self._format_done_event(
+                        degraded=False,
+                        pending_active=await self._is_pending_action_active(ctx.session_id),
+                    )
                     return
                 except Exception as exc:
                     if trailing := _flush_step():
@@ -961,21 +968,20 @@ class ChatService:
                             ChatSseEventType.TOKEN,
                             {"text": f"\n\n{self._degraded.banner()}"},
                         )
-                        yield format_sse_event(
-                            ChatSseEventType.DONE,
-                            {
-                                "degraded": True,
-                                "banner": self._degraded.banner(),
-                                "outcome": outcome_meta,
-                            },
+                        yield self._format_done_event(
+                            degraded=True,
+                            pending_active=await self._is_pending_action_active(ctx.session_id),
+                            banner=self._degraded.banner(),
+                            outcome=outcome_meta,
                         )
                         return
                     await self._clear_stale_pending_action(ctx.session_id)
                     fallback_text = self._degraded.reply(user_text)
                     yield format_sse_event(ChatSseEventType.TOKEN, {"text": fallback_text})
-                    yield format_sse_event(
-                        ChatSseEventType.DONE,
-                        {"degraded": True, "banner": self._degraded.banner()},
+                    yield self._format_done_event(
+                        degraded=True,
+                        pending_active=await self._is_pending_action_active(ctx.session_id),
+                        banner=self._degraded.banner(),
                     )
                     return
 
@@ -1005,19 +1011,23 @@ class ChatService:
             if not emitted_pending_action and held_slots_payload is not None:
                 yield format_sse_event(ChatSseEventType.SLOTS, held_slots_payload)
 
-            done_payload: dict[str, Any] = {"degraded": False}
+            done_outcome: dict[str, Any] | None = None
             if last_commit_telemetry_result is not None:
                 action_type = _resolve_action_type(last_commit_telemetry_result)
                 _, outcome_meta = _format_button_outcome_message(
                     action_type, last_commit_telemetry_result
                 )
                 if last_commit_result is not None:
-                    done_payload["outcome"] = outcome_meta
+                    done_outcome = outcome_meta
                 outcome_result = classify_commit_outcome(outcome_meta)
             else:
                 outcome_result = "ok"
 
-            yield format_sse_event(ChatSseEventType.DONE, done_payload)
+            yield self._format_done_event(
+                degraded=False,
+                pending_active=await self._is_pending_action_active(ctx.session_id),
+                outcome=done_outcome,
+            )
         except (asyncio.CancelledError, GeneratorExit):
             outcome_result = "cancelled"
             raise
@@ -1033,6 +1043,45 @@ class ChatService:
             )
             with contextlib.suppress(Exception):
                 await self.release_turn_lease(lease)
+
+    @staticmethod
+    def _format_done_event(
+        *,
+        degraded: bool,
+        pending_active: bool,
+        banner: str | None = None,
+        outcome: dict[str, Any] | None = None,
+    ) -> str:
+        payload = ChatDoneSsePayload(
+            degraded=degraded,
+            pending_active=pending_active,
+            banner=banner,
+            outcome=outcome,
+        )
+        return format_sse_event(
+            ChatSseEventType.DONE,
+            payload.model_dump(mode="json", exclude_none=True),
+        )
+
+    async def _is_pending_action_active(self, session_id: str) -> bool:
+        """Return whether the persisted session holds an unexpired pending action."""
+        try:
+            async with asyncio.timeout(5.0):
+                session = await self._session_service.get_session(
+                    app_name=self._settings.adk_app_name,
+                    user_id=session_id,
+                    session_id=session_id,
+                )
+        except Exception as exc:
+            logger.warning(
+                "pending_active_check_failed",
+                error_type=type(exc).__name__,
+            )
+            return False
+        if session is None:
+            return False
+        pending = get_pending_action(session.state)
+        return pending is not None and not pending.is_expired(self._clock.now())
 
     async def _clear_stale_pending_action(self, session_id: str) -> None:
         """Best-effort clear of any pending action left over from an earlier typed turn."""

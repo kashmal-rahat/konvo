@@ -831,4 +831,76 @@ describe("RiverbendChatWidget", () => {
     const results = await axe.run(widget.shadowRoot as unknown as Element);
     expect(results.violations).toEqual([]);
   });
+
+  it("syncs the Confirm card with done.pending_active and announces removal only when a card was open", async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        messages: [],
+        pending_action: {
+          pending_action_id: "pa-sync-1",
+          action_type: "book",
+          readback: "Book Follow-up Visit on Tue Dec 1, 2026, 10:00 AM MST.",
+          expires_at: "2026-12-01T16:15:00Z",
+        },
+      })
+    );
+
+    widget = document.createElement("riverbend-chat-widget");
+    document.body.appendChild(widget);
+    await flush(widget);
+
+    expect(widget.shadowRoot!.querySelector('[data-testid="pending-action-card"]')).not.toBeNull();
+
+    // 1. done with missing pending_active -> backward-compatible: keeps card open
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        { event: "token", data: { text: "Still here." } },
+        { event: "done", data: { degraded: false } },
+      ])
+    );
+    await typeAndSend(widget, "Hello");
+    expect(widget.shadowRoot!.querySelector('[data-testid="pending-action-card"]')).not.toBeNull();
+
+    // 2. done with pending_active: true -> keeps card open
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        { event: "token", data: { text: "Proposal still active." } },
+        { event: "done", data: { degraded: false, pending_active: true } },
+      ])
+    );
+    await typeAndSend(widget, "Still active?");
+    expect(widget.shadowRoot!.querySelector('[data-testid="pending-action-card"]')).not.toBeNull();
+
+    // 3. done with pending_active: false while card is open -> clears card AND announces removal
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        { event: "token", data: { text: "Parking is free in the visitor garage." } },
+        { event: "done", data: { degraded: false, pending_active: false } },
+      ])
+    );
+    await typeAndSend(widget, "Is parking free?");
+    expect(widget.shadowRoot!.querySelector('[data-testid="pending-action-card"]')).toBeNull();
+    const srAfterClear =
+      widget.shadowRoot!.querySelector('[data-testid="sr-announcements"]')?.textContent ?? "";
+    expect(srAfterClear.toLowerCase()).toContain("no longer active");
+
+    // 4. done with pending_active: false when NO card is open -> does NOT announce removal
+    widget.remove();
+    fetchMock.mockResolvedValueOnce(jsonResponse({ messages: [], pending_action: null }));
+    widget = document.createElement("riverbend-chat-widget");
+    document.body.appendChild(widget);
+    await flush(widget);
+
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        { event: "token", data: { text: "We open at 8:00 AM." } },
+        { event: "done", data: { degraded: false, pending_active: false } },
+      ])
+    );
+    await typeAndSend(widget, "What are your hours?");
+    expect(widget.shadowRoot!.querySelector('[data-testid="pending-action-card"]')).toBeNull();
+    expect(
+      (widget.shadowRoot!.querySelector('[data-testid="sr-announcements"]')?.textContent ?? "").trim()
+    ).toBe("");
+  });
 });

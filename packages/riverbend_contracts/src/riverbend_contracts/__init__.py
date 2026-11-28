@@ -2,6 +2,7 @@
 
 from riverbend_contracts.chat import (
     ChatActionEventInput,
+    ChatDoneSsePayload,
     ChatHistoryItem,
     ChatHistoryResponse,
     ChatMessageRequest,
@@ -77,6 +78,7 @@ __all__ = [
     "Channel",
     "ChatActionEventInput",
     "ChatActionEventType",
+    "ChatDoneSsePayload",
     "ChatHistoryItem",
     "ChatHistoryResponse",
     "ChatMessageRequest",

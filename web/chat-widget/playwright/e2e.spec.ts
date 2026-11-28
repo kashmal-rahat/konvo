@@ -556,5 +556,71 @@ test.describe("Riverbend Chat Widget — Full-Stack E2E & WCAG 2.2 AA", () => {
 
     await assertNoAxeViolations(page, "assistant Markdown formatting state");
   });
+
+  test("removes the Confirm card after a typed side question and still commits when Confirm is clicked immediately", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    const widget = page.locator("riverbend-chat-widget");
+    await unlockAccessCodeIfRequired(page, widget);
+    const chatInput = widget.locator('[data-testid="chat-input"]');
+    await expect(chatInput).toBeEnabled();
+
+    // 1. Trigger a proposal card
+    await chatInput.fill("I want to book a Follow-up Visit");
+    await page.keyboard.press("Enter");
+    const firstSlot = widget
+      .locator('[data-testid="slots-group"]')
+      .last()
+      .locator('[data-testid="slot-card"]')
+      .first();
+    await expect(firstSlot).toBeVisible();
+    await firstSlot.click();
+    await expect(widget.locator('[data-testid="message-assistant"]').last()).toContainText(
+      /name and date of birth/i
+    );
+
+    await chatInput.fill("Alex Rivera, 1991-04-20");
+    await page.keyboard.press("Enter");
+    const pendingCard = widget.locator('[data-testid="pending-action-card"]');
+    await expect(pendingCard).toBeVisible();
+
+    // 2. Ask an unrelated side question -> server clears pending action and widget removes card
+    await chatInput.fill("Is parking free?");
+    await page.keyboard.press("Enter");
+    await expect(pendingCard).toBeHidden();
+    await expect(widget.locator('[data-testid="message-assistant"]').last()).toContainText(
+      /parking/i
+    );
+
+    // Reloading confirms /history does not bring the cleared Confirm card back
+    await page.reload();
+    await expect(chatInput).toBeEnabled();
+    await expect(widget.locator('[data-testid="pending-action-card"]')).toBeHidden();
+
+    // 3. Propose again and click Confirm immediately -> still books cleanly
+    await chatInput.fill("I want to book a Follow-up Visit");
+    await page.keyboard.press("Enter");
+    const secondSlot = widget
+      .locator('[data-testid="slots-group"]')
+      .last()
+      .locator('[data-testid="slot-card"]')
+      .first();
+    await expect(secondSlot).toBeVisible();
+    await secondSlot.click();
+    await expect(widget.locator('[data-testid="message-assistant"]').last()).toContainText(
+      /name and date of birth/i
+    );
+
+    await chatInput.fill("Morgan Taylor, 1991-04-20");
+    await page.keyboard.press("Enter");
+    await expect(pendingCard).toBeVisible();
+
+    await widget.locator('[data-testid="confirm-action-btn"]').click();
+    await expect(pendingCard).toBeHidden();
+    const outcomeCard = widget.locator('[data-testid="outcome-card"]').last();
+    await expect(outcomeCard).toBeVisible();
+    await assertNoAxeViolations(page, "stale pending card removal and immediate confirm state");
+  });
 });
 

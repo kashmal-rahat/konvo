@@ -101,6 +101,10 @@ The public `conversation-gateway` serves the embeddable widget and browser chat 
 | `POST` | `/v1/chat/sessions/current/messages` | `{text}` **or** `{event: "confirm"\|"decline", pending_action_id}` | `200 text/event-stream` (`token`, `slots`, `pending_action`, `handoff`, `done`, `error`) | `401`, `403`, `409`, `422`, `429` |
 | `POST` | `/v1/chat/sessions/current:end` | — | `200 {"session_active": false}` + cookie cleared | `403` |
 
+### Streaming SSE `done` Event (`ChatDoneSsePayload`)
+- Every turn (typed text, Confirm/Decline buttons, timeout, degraded fallback, and `session_expired`) terminates with `event: done` carrying `{degraded: bool, pending_active: bool, banner?: str, outcome?: object}`.
+- `pending_active` is computed from persisted session state **after** all turn state updates (including stale-proposal clearing at the end of any typed turn that neither commits nor creates a new pending action). When `pending_active` is `false`, the widget removes any displayed confirmation card.
+
 ### Shared Chat Access Code Gate (`POST /v1/chat/sessions`)
 - Controlled by `CHAT_ACCESS_MODE` (`required` by default in code; `disabled` must be set explicitly, e.g., local Compose). Outside `APP_ENV=local` or on Cloud Run (`K_SERVICE`), `CHAT_ACCESS_CODE` must be at least 12 characters after normalisation or the gateway refuses to start and fails `/health/ready`.
 - **Check order:** `Origin` CSRF → per-IP session-creation rate limit → per-IP access-code lockout → access-code verification → session creation.

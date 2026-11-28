@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, TypeAlias
+from typing import Annotated, Any, Literal, TypeAlias
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Discriminator, Field, Tag
 
@@ -98,3 +98,14 @@ class ChatHistoryResponse(BaseModel):
 
     messages: list[ChatHistoryItem]
     pending_action: PendingActionSummary | None = None
+
+
+class ChatDoneSsePayload(BaseModel):
+    """Payload for the terminal `done` SSE event on POST /v1/chat/sessions/current/messages."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    degraded: bool = False
+    pending_active: bool = False
+    banner: str | None = None
+    outcome: dict[str, Any] | None = None

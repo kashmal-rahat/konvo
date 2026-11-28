@@ -480,6 +480,12 @@ export class RiverbendChatWidget extends LitElement {
             );
           }
         }
+        if (sseEvent.data.pending_active === false && this.pendingAction !== null) {
+          this.pendingAction = null;
+          if (!outcome) {
+            this.announce("Pending confirmation card is no longer active and has been closed.");
+          }
+        }
         break;
       }
     }
