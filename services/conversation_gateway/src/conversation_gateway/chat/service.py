@@ -704,6 +704,7 @@ class ChatService:
         saw_partial_text_in_step = False
         first_token_logged = False
         proposed_in_turn = False
+        held_slots_payload: dict[str, Any] | None = None
         last_commit_result: dict[str, Any] | None = None
         last_commit_telemetry_result: dict[str, Any] | None = None
         outcome_result: TurnOutcomeResult = "error"
@@ -780,16 +781,13 @@ class ChatService:
                                         and resp.get("status") == "ok"
                                         and resp.get("slots")
                                     ):
-                                        yield format_sse_event(
-                                            ChatSseEventType.SLOTS,
-                                            {
-                                                "type_id": resp.get("type_id"),
-                                                "time_zone": resp.get("time_zone"),
-                                                "days": resp.get("days", []),
-                                                "slots": resp.get("slots", []),
-                                                "next_cursor": resp.get("next_cursor"),
-                                            },
-                                        )
+                                        held_slots_payload = {
+                                            "type_id": resp.get("type_id"),
+                                            "time_zone": resp.get("time_zone"),
+                                            "days": resp.get("days", []),
+                                            "slots": resp.get("slots", []),
+                                            "next_cursor": resp.get("next_cursor"),
+                                        }
                                     elif (
                                         fname in _PROPOSE_TOOL_NAMES
                                         and resp.get("status") == "pending_confirmation"
@@ -973,7 +971,9 @@ class ChatService:
                     )
                     return
 
-            # Emit pending_action card directly from stored PendingAction state (never prose)
+            # Emit pending_action card directly from stored PendingAction state (never prose),
+            # suppressing any intermediate availability lookup slots from the same turn.
+            emitted_pending_action = False
             if proposed_in_turn:
                 latest = await self._session_service.get_session(
                     app_name=self._settings.adk_app_name,
@@ -987,6 +987,10 @@ class ChatService:
                             ChatSseEventType.PENDING_ACTION,
                             pending.to_summary().model_dump(mode="json"),
                         )
+                        emitted_pending_action = True
+
+            if not emitted_pending_action and held_slots_payload is not None:
+                yield format_sse_event(ChatSseEventType.SLOTS, held_slots_payload)
 
             done_payload: dict[str, Any] = {"degraded": False}
             if last_commit_telemetry_result is not None:
