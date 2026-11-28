@@ -24,6 +24,7 @@ build/
 *.tfstate.*
 terraform.tfvars
 *.auto.tfvars
+backend.hcl
 crash.log
 
 # Node / Frontend

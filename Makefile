@@ -16,6 +16,7 @@ lint:
 	uv run ruff format --check .
 	uv run lint-imports
 	actionlint
+	@if command -v terraform >/dev/null 2>&1; then terraform fmt -check -recursive infra/terraform; fi
 	@if [ -f web/chat-widget/package.json ]; then cd web/chat-widget && npm run lint; fi
 
 typecheck:
@@ -38,7 +39,7 @@ test:
 	uv run coverage report --include="services/scheduling_api/src/scheduling_api/domain/*" --fail-under=100
 	uv run coverage report --include="services/scheduling_api/src/scheduling_api/*" --fail-under=90
 	uv run coverage report --include="packages/riverbend_agent/src/riverbend_agent/*" --fail-under=90
-	uv run coverage report --include="services/conversation_gateway/src/conversation_gateway/*" --fail-under=80
+	uv run coverage report --include="services/conversation_gateway/src/conversation_gateway/*" --fail-under=90
 	@if [ -f web/chat-widget/package.json ]; then \
 		cd web/chat-widget && npm run build && npm run test:ci; \
 	fi

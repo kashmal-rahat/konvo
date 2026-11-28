@@ -48,17 +48,20 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        owned_container: AppContainer | None = None
         if container is not None:
             app.state.container = container
-            yield
-            return
-
-        prod_container = await build_postgres_container(settings=resolved_settings)
-        app.state.container = prod_container
+        else:
+            owned_container = await build_postgres_container(settings=resolved_settings)
+            app.state.container = owned_container
         try:
             yield
         finally:
-            await prod_container.close()
+            if owned_container is not None:
+                await owned_container.close()
+            tp: TracerProvider | None = getattr(app.state, "tracer_provider", None)
+            if tp is not None:
+                tp.shutdown()
 
     app = FastAPI(
         title="Riverbend Scheduling API",
@@ -112,5 +115,7 @@ def create_app(
 
     app.openapi = _custom_openapi  # type: ignore[method-assign]
 
-    configure_telemetry(app, resolved_settings, tracer_provider=tracer_provider)
+    app.state.tracer_provider = configure_telemetry(
+        app, resolved_settings, tracer_provider=tracer_provider
+    )
     return app

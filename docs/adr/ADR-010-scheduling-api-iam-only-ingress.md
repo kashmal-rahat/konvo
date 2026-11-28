@@ -47,9 +47,11 @@ Revision 4 chose the DNS-zone route with `PRIVATE_RANGES_ONLY` egress, because i
 
 ### Compensating controls (M10 acceptance criteria)
 
-1. A nightly WIF check fails if the invoker policy contains any principal other than the gateway service account, including `allUsers` or `allAuthenticatedUsers`.
-2. No service-account keys: CI fails if `infra/terraform/` defines a `google_service_account_key`, and a log-based alert fires on any `CreateServiceAccountKey` audit entry. (The project has no GCP Organization, so the org policy that blocks key creation is unavailable.) Who may hold key-admin or token-creator roles is kept to a minimum.
-3. Live smoke tests: gateway → `scheduling-api` succeeds; a request without a token and a request with a valid token for another service account are both refused with `403` and do not reach the container.
+1. A nightly WIF check (`infra/scripts/check_invoker_policy.sh`) fails if `scheduling-api` has `invoker_iam_disabled=true`, if its `roles/run.invoker` binding contains any principal other than the gateway service account (including `allUsers` or `allAuthenticatedUsers`), or if any project-level or ancestor (folder/organization) IAM binding grants `run.routes.invoke` to any principal other than the gateway SA (and project Owner / Google-managed Cloud Run service agent).
+2. **Least-privilege CI deploy role (M10 review fix B2):** Predefined `roles/run.developer` includes `run.routes.invoke` (verified via `gcloud iam roles describe roles/run.developer`), which would let `riverbend-ci-deploy` invoke `scheduling-api`. Instead of granting project-level `roles/run.developer`, Terraform defines a project custom role (`riverbendCloudRunDeployer`) containing only the Cloud Run deploy/read permissions M11 needs and explicitly omitting `run.routes.invoke` and `run.jobs.run`. Live smoke testing verifies a valid ID token for `riverbend-ci-deploy` receives `403` from Cloud Run before reaching `scheduling-api`.
+3. No service-account keys: CI fails if `infra/terraform/` defines a `google_service_account_key`, and a log-based alert fires on any `CreateServiceAccountKey` audit entry. Who may hold key-admin or token-creator roles is kept to a minimum.
+   * **Org Policy note (owner decision, 2026-11-28):** Enforcing the organization policy constraint `constraints/iam.disableServiceAccountKeyCreation` on the project is intentionally deferred for now; v1 relies on the CI `google_service_account_key` grep gate and the CRITICAL `CreateServiceAccountKey` Cloud Audit Log alert. Enforcing the org policy remains recommended before handling real patient data.
+4. Live smoke tests: gateway → `scheduling-api` succeeds; a request without a token and requests with valid ID tokens for other service accounts (`riverbend-ci-evals`, `riverbend-ci-deploy`) are all refused with `403` and do not reach the container.
 
 ## Consequences
 

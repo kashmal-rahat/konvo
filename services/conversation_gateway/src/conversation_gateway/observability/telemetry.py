@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from urllib.parse import urlparse
 
+import google.auth
 from fastapi import FastAPI
+from google.auth.transport.requests import AuthorizedSession
 from opentelemetry import propagate, trace
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import (
+    BatchSpanProcessor,
     ConsoleSpanExporter,
     SimpleSpanProcessor,
     SpanExporter,
@@ -97,6 +102,30 @@ def current_trace_id() -> str | None:
     return f"{ctx.trace_id:032x}"
 
 
+def _is_google_telemetry_endpoint(endpoint: str) -> bool:
+    parsed = urlparse(endpoint)
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme.lower() == "https" and (
+        host == "telemetry.googleapis.com" or host.endswith(".googleapis.com")
+    )
+
+
+def _build_otlp_exporter(
+    settings: GatewaySettings,
+) -> tuple[OTLPSpanExporter, str | None]:
+    endpoint = settings.otel_otlp_traces_endpoint
+    project_id = settings.google_cloud_project
+    session: AuthorizedSession | None = None
+    if _is_google_telemetry_endpoint(endpoint):
+        credentials, detected_project = google.auth.default(
+            scopes=["https://www.googleapis.com/auth/cloud-platform"]
+        )
+        if not project_id and isinstance(detected_project, str) and detected_project:
+            project_id = detected_project
+        session = AuthorizedSession(credentials)  # type: ignore[no-untyped-call]
+    return OTLPSpanExporter(endpoint=endpoint, session=session), project_id
+
+
 def configure_telemetry(
     app: FastAPI,
     settings: GatewaySettings,
@@ -108,21 +137,33 @@ def configure_telemetry(
     propagate.set_global_textmap(TraceContextTextMapPropagator())
 
     if tracer_provider is None:
-        resource = Resource.create(
-            {
-                "service.name": settings.service_name,
-                "service.version": settings.release,
-            }
-        )
+        resource_attrs: dict[str, str] = {
+            "service.name": settings.service_name,
+            "service.version": settings.release,
+        }
+        otlp_exporter: OTLPSpanExporter | None = None
+        if settings.otel_exporter == "otlp":
+            otlp_exporter, resolved_project = _build_otlp_exporter(settings)
+            if resolved_project:
+                resource_attrs["gcp.project_id"] = resolved_project
+        elif settings.google_cloud_project:
+            resource_attrs["gcp.project_id"] = settings.google_cloud_project
+
+        resource = Resource.create(resource_attrs)
         tracer_provider = TracerProvider(resource=resource)
         if settings.otel_exporter == "console":
             tracer_provider.add_span_processor(
                 SimpleSpanProcessor(AllowListSpanExporter(ConsoleSpanExporter()))
             )
+        elif otlp_exporter is not None:
+            tracer_provider.add_span_processor(
+                BatchSpanProcessor(AllowListSpanExporter(otlp_exporter))
+            )
+            trace.set_tracer_provider(tracer_provider)
 
     FastAPIInstrumentor.instrument_app(
         app,
         tracer_provider=tracer_provider,
-        excluded_urls="healthz,readyz",
+        excluded_urls="health/live,health/ready",
     )
     return tracer_provider

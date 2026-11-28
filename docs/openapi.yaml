@@ -7,13 +7,13 @@ info:
     and RFC 9457 problem responses.
   version: 1.0.0
 paths:
-  /healthz:
+  /health/live:
     get:
       tags:
       - Health
       summary: Liveness probe
       description: Return 200 ok when the HTTP process is alive.
-      operationId: healthz_healthz_get
+      operationId: health_live_health_live_get
       responses:
         '200':
           description: Successful Response
@@ -21,13 +21,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HealthResponse'
-  /readyz:
+  /health/ready:
     get:
       tags:
       - Health
       summary: Readiness probe
       description: Verify database and catalog readiness; return 503 problem+json if degraded.
-      operationId: readyz_readyz_get
+      operationId: health_ready_health_ready_get
       responses:
         '200':
           description: Successful Response

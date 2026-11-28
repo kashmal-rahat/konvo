@@ -240,6 +240,9 @@ def create_app(
         finally:
             if hasattr(app.state, "container") and app.state.container is not None:
                 await app.state.container.close()
+            tp: TracerProvider | None = getattr(app.state, "tracer_provider", None)
+            if tp is not None:
+                tp.shutdown()
 
     app = FastAPI(
         title="Riverbend Conversation Gateway",
@@ -271,7 +274,7 @@ def create_app(
         return response
 
     register_exception_handlers(app)
-    configure_telemetry(app, settings, tracer_provider=tracer_provider)
+    app.state.tracer_provider = configure_telemetry(app, settings, tracer_provider=tracer_provider)
     resolved_meter_provider = meter_provider or metrics.get_meter_provider()
     access_code_attempts_counter = resolved_meter_provider.get_meter(
         "conversation_gateway"
@@ -287,12 +290,12 @@ def create_app(
         access_code_attempts_counter.add(1, {"result": result})
         logger.info("chat_access_code_attempt", result=result, client_ip_hash=client_ip_hash)
 
-    @app.get("/healthz", response_model=HealthResponse, tags=["health"])
-    async def healthz() -> HealthResponse:
+    @app.get("/health/live", response_model=HealthResponse, tags=["health"])
+    async def health_live() -> HealthResponse:
         return HealthResponse(status="ok", service=settings.service_name)
 
-    @app.get("/readyz", response_model=HealthResponse, tags=["health"])
-    async def readyz(
+    @app.get("/health/ready", response_model=HealthResponse, tags=["health"])
+    async def health_ready(
         gw: GatewayContainer = Depends(_get_container),  # noqa: B008
     ) -> Response:
         ok_guards, reason = validate_startup_guards(
@@ -300,7 +303,7 @@ def create_app(
             credential_checker=gw.credential_checker,
         )
         if not ok_guards:
-            logger.warning("gateway_readyz_guard_failed", reason=reason)
+            logger.warning("gateway_health_ready_guard_failed", reason=reason)
             return JSONResponse(
                 status_code=503,
                 content={
@@ -311,7 +314,7 @@ def create_app(
             )
         db_ok = await gw.db_health_check()
         if not db_ok:
-            logger.warning("gateway_readyz_db_unavailable")
+            logger.warning("gateway_health_ready_db_unavailable")
             return JSONResponse(
                 status_code=503,
                 content={

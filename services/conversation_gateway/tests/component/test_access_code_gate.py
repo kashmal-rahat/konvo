@@ -373,7 +373,7 @@ async def test_access_code_never_appears_in_logs_or_otel_spans(
 
 
 @pytest.mark.unit
-async def test_readyz_fails_outside_local_when_access_code_missing_or_short() -> None:
+async def test_health_ready_fails_outside_local_when_access_code_missing_or_short() -> None:
     clock = FixedClock(FROZEN_NOW)
     api_client = _make_scheduling_client(clock)
 
@@ -407,10 +407,10 @@ async def test_readyz_fails_outside_local_when_access_code_missing_or_short() ->
         transport=httpx.ASGITransport(app=app),
         base_url=ORIGIN,
     ) as client:
-        assert (await client.get("/readyz")).status_code == 200
-        # Simulate missing/short secret detected by /readyz guard
+        assert (await client.get("/health/ready")).status_code == 200
+        # Simulate missing/short secret detected by /health/ready guard
         prod_settings.chat_access_code = SecretStr("TOO-SHORT")
-        ready_resp = await client.get("/readyz")
+        ready_resp = await client.get("/health/ready")
         assert ready_resp.status_code == 503
         assert "TOO-SHORT" not in ready_resp.text
 

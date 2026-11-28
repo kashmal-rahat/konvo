@@ -507,11 +507,11 @@ async def test_slow_drip_button_commit_past_grace_records_unknown_and_releases_l
         assert lock_store.active_lock_count() == 0
 
 
-# --- Finding 7: /readyz does not leak internal guard reason in response body ---
+# --- Finding 7: /health/ready does not leak internal guard reason in response body ---
 
 
 @pytest.mark.unit
-async def test_readyz_returns_generic_not_ready_detail_without_guard_reason() -> None:
+async def test_health_ready_returns_generic_not_ready_detail_without_guard_reason() -> None:
     prod_settings = GatewaySettings(
         app_env="production",
         llm_mode=LlmMode.LIVE,
@@ -544,7 +544,7 @@ async def test_readyz_returns_generic_not_ready_detail_without_guard_reason() ->
         base_url=ORIGIN,
     ) as client:
         creds_ok = False
-        r = await client.get("/readyz")
+        r = await client.get("/health/ready")
         assert r.status_code == 503
         body = r.json()
         assert body["detail"] == "not ready"

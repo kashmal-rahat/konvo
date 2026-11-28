@@ -1709,3 +1709,134 @@ async def test_atomic_idempotency_for_confirm_reschedule_and_cancel(
     assert x_replay.record.http_status == 200
     assert x_replay.record.event_type == "cancelled"
     assert x_replay.record.appointment_id == appt_id
+
+
+@pytest.mark.integration
+async def test_bootstrap_grants_enforces_least_privilege_and_revokes_audit_mutations(
+    postgres_url: str,
+    db_engine: AsyncEngine,
+) -> None:
+    """S2 + M7: PG17 non-owner role gets SELECT-only catalog and REVOKE on appointment_events."""
+    from scheduling_api.adapters.persistence.bootstrap_grants import apply_scheduling_grants
+
+    runtime_role = "riverbend_app_runtime"
+    async with db_engine.begin() as conn:
+        db_name = str(await conn.scalar(text("SELECT current_database()")))
+        await conn.execute(
+            text(
+                """
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles WHERE rolname = 'riverbend_app_runtime'
+                    ) THEN
+                        CREATE ROLE "riverbend_app_runtime"
+                            NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
+                    END IF;
+                END
+                $$;
+                """
+            )
+        )
+
+    await apply_scheduling_grants(
+        db_config=DatabaseConfig(database_url=postgres_url, statement_timeout_ms=5000),
+        db_name=db_name,
+        app_iam_user=runtime_role,
+    )
+
+    appt_id = UUID("01930000-0000-7000-8000-000000009001")
+    handoff_id = UUID("01930000-0000-7000-8000-000000009003")
+
+    async with db_engine.begin() as conn:
+        await conn.execute(text('SET LOCAL ROLE "riverbend_app_runtime"'))
+
+        # 1. Seeded catalog tables: SELECT works; INSERT/UPDATE/DELETE fail
+        types_count = await conn.scalar(text("SELECT count(*) FROM appointment_types"))
+        resources_count = await conn.scalar(text("SELECT count(*) FROM resources"))
+        assert types_count == 4
+        assert resources_count == 1
+
+        for bad_catalog_sql in (
+            "INSERT INTO appointment_types (id, name, duration_minutes) VALUES ('x', 'X', 10)",
+            "UPDATE appointment_types SET duration_minutes = 99 WHERE id = 'lab-work'",
+            "DELETE FROM appointment_types WHERE id = 'lab-work'",
+            (
+                "UPDATE resources SET name = 'Tampered' "
+                "WHERE id = '01930000-0000-7000-8000-000000000001'"
+            ),
+        ):
+            with pytest.raises(DBAPIError, match="permission denied"):
+                async with conn.begin_nested():
+                    await conn.execute(text(bad_catalog_sql))
+
+        # 2. Mutable tables CRUD + INSERT/SELECT on appointment_events succeed
+        await conn.execute(
+            text(
+                """
+                INSERT INTO appointments (
+                    id, resource_id, type_id, starts_at, ends_at,
+                    patient_name, patient_name_key, patient_dob,
+                    confirmation_code, status, version, created_at, updated_at
+                ) VALUES (
+                    :id, :rid, 'follow-up',
+                    '2026-12-02T16:00:00Z'::timestamptz, '2026-12-02T16:30:00Z'::timestamptz,
+                    'Jane Doe', 'jane doe', '1985-04-12'::date,
+                    '23456789', 'booked', 1, now(), now()
+                )
+                """
+            ),
+            {"id": appt_id, "rid": DEFAULT_RESOURCE_ID},
+        )
+        await conn.execute(
+            text("UPDATE appointments SET status = 'confirmed', version = 2 WHERE id = :id"),
+            {"id": appt_id},
+        )
+        status_val = await conn.scalar(
+            text("SELECT status FROM appointments WHERE id = :id"),
+            {"id": appt_id},
+        )
+        assert status_val == "confirmed"
+
+        await conn.execute(
+            text(
+                """
+                INSERT INTO handoff_requests (id, reason, conversation_ref, status, created_at)
+                VALUES (:id, 'billing question', 'sess-hash', :status, now())
+                """
+            ),
+            {"id": handoff_id, "status": HandoffStatus.RECORDED.value},
+        )
+
+        event_id = int(
+            await conn.scalar(
+                text(
+                    """
+                    INSERT INTO appointment_events (
+                        appointment_id, event_type, actor, at, before_state, after_state
+                    ) VALUES (
+                        :aid, 'created', 'gateway', now(), NULL, '{}'::jsonb
+                    ) RETURNING id
+                    """
+                ),
+                {"aid": appt_id},
+            )
+        )
+        ev_count = await conn.scalar(
+            text("SELECT count(*) FROM appointment_events WHERE id = :eid"),
+            {"eid": event_id},
+        )
+        assert ev_count == 1
+
+        # 3. UPDATE, DELETE, and TRUNCATE on appointment_events fail at PostgreSQL privilege check
+        for bad_audit_sql, params in (
+            (
+                "UPDATE appointment_events SET event_type = 'tampered' WHERE id = :eid",
+                {"eid": event_id},
+            ),
+            ("DELETE FROM appointment_events WHERE id = :eid", {"eid": event_id}),
+            ("TRUNCATE TABLE appointment_events", {}),
+        ):
+            with pytest.raises(DBAPIError, match="permission denied"):
+                async with conn.begin_nested():
+                    await conn.execute(text(bad_audit_sql), params)

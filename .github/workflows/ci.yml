@@ -275,7 +275,7 @@ jobs:
           uv run coverage report --include="services/scheduling_api/src/scheduling_api/domain/*" --fail-under=100
           uv run coverage report --include="services/scheduling_api/src/scheduling_api/*" --fail-under=90
           uv run coverage report --include="packages/riverbend_agent/src/riverbend_agent/*" --fail-under=90
-          uv run coverage report --include="services/conversation_gateway/src/conversation_gateway/*" --fail-under=80
+          uv run coverage report --include="services/conversation_gateway/src/conversation_gateway/*" --fail-under=90
 
       - name: Upload integration test results
         if: always()
@@ -345,3 +345,44 @@ jobs:
         with:
           name: widget-test-results
           path: test-results/junit/widget-*.xml
+
+  terraform:
+    name: Infrastructure — Terraform Validate, Policy & Trivy IaC
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.10.5"
+          terraform_wrapper: false
+
+      - name: Check Terraform formatting
+        run: terraform fmt -check -recursive infra/terraform
+
+      - name: Enforce zero service-account keys in Terraform (ADR-010)
+        run: |
+          if grep -rnE '^\s*resource\s+"google_service_account_key"' infra/terraform/; then
+            echo "ERROR: google_service_account_key is forbidden in infra/terraform/ (ADR-010)." >&2
+            exit 1
+          fi
+          echo "OK: zero google_service_account_key resources in infra/terraform/."
+
+      - name: Initialize Terraform (no backend) and validate
+        working-directory: infra/terraform
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
+
+      - name: Trivy IaC misconfiguration scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: infra/terraform
+          severity: CRITICAL,HIGH
+          exit-code: "1"

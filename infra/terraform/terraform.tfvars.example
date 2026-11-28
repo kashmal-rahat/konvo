@@ -1,0 +1,25 @@
+# Copy to gitignored terraform.tfvars and populate with your single GCP project's values.
+# NEVER commit terraform.tfvars or real project IDs/emails/billing IDs.
+
+project_id        = "your-gcp-project-id"
+gcp_region        = "us-central1"
+genai_location    = "us"
+github_repository = "your-github-owner/your-repo"
+
+# Digest-pinned images pushed to Artifact Registry in your single GCP project
+scheduling_api_image       = "us-central1-docker.pkg.dev/your-gcp-project-id/riverbend/scheduling-api@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+conversation_gateway_image = "us-central1-docker.pkg.dev/your-gcp-project-id/riverbend/conversation-gateway@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+# Hardening flag (default false in v1; tested live once in M10 and verified in CI plan with true)
+enable_sql_ha           = false
+sql_deletion_protection = true
+
+# Always-on cost guardrail (alongside Cloud Run max-instances and per-session/per-IP limits)
+billing_account_id    = "000000-000000-000000"
+monthly_budget_amount = 50
+
+# Required email notification channel for SLO, operational, and security alerts
+alert_email = "ops-alerts@example.com"
+
+# Optional GCS Terraform state bucket (grants read-only objectViewer to ci-nightly SA)
+tf_state_bucket = "replace-with-your-gcp-project-id-tfstate"

@@ -122,7 +122,11 @@ class GatewaySettings(BaseSettings):
     clinic_time_zone: str = Field(default="America/Denver", min_length=1)
     clinic_clock_override: str | None = None
     log_level: str = Field(default="INFO")
-    otel_exporter: Literal["none", "console"] = Field(default="none")
+    otel_exporter: Literal["none", "console", "otlp"] = Field(default="none")
+    otel_otlp_traces_endpoint: str = Field(
+        default="https://telemetry.googleapis.com/v1/traces",
+        min_length=1,
+    )
     port: int = Field(default=8000, ge=1, le=65535)
 
     @field_validator(
@@ -271,6 +275,14 @@ class GatewaySettings(BaseSettings):
             if not self.scheduling_api_url.startswith("https://"):
                 msg = (
                     "SCHEDULING_API_URL must use https:// outside APP_ENV=local "
+                    "or when K_SERVICE is set."
+                )
+                raise ValueError(msg)
+            if self.otel_exporter == "otlp" and not self.otel_otlp_traces_endpoint.startswith(
+                "https://"
+            ):
+                msg = (
+                    "OTEL_OTLP_TRACES_ENDPOINT must use https:// outside APP_ENV=local "
                     "or when K_SERVICE is set."
                 )
                 raise ValueError(msg)

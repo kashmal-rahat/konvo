@@ -143,7 +143,7 @@ def test_settings_fail_safe_defaults_and_cloud_run_guards() -> None:
     with pytest.raises(ValidationError):
         make_local_settings(clinic_clock_override="2026-12-01T09:00:00")
 
-    # OTEL_EXPORTER=otlp is rejected until M10 wires OTLP exporter
+    # Invalid OTEL_EXPORTER values are rejected while "otlp" is accepted
     with pytest.raises(ValidationError):
         SchedulingApiSettings(
             app_env="local",
@@ -151,8 +151,17 @@ def test_settings_fail_safe_defaults_and_cloud_run_guards() -> None:
             slot_token_hmac_key=SecretStr(TEST_SLOT_KEY),
             appointment_token_hmac_key=SecretStr(TEST_APPT_KEY),
             hash_hmac_key=SecretStr(TEST_HASH_KEY),
-            otel_exporter="otlp",  # type: ignore[arg-type]
+            otel_exporter="invalid-exporter",  # type: ignore[arg-type]
         )
+    otlp_ok = SchedulingApiSettings(
+        app_env="local",
+        seed_data_path=SEED_PATH,
+        slot_token_hmac_key=SecretStr(TEST_SLOT_KEY),
+        appointment_token_hmac_key=SecretStr(TEST_APPT_KEY),
+        hash_hmac_key=SecretStr(TEST_HASH_KEY),
+        otel_exporter="otlp",
+    )
+    assert otlp_ok.otel_exporter == "otlp"
 
 
 @pytest.mark.unit
@@ -206,8 +215,8 @@ async def test_gateway_oidc_auth_and_trusted_header_isolation() -> None:
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
         # Probes remain open without Authorization
-        assert (await client.get("/healthz")).status_code == 200
-        assert (await client.get("/readyz")).status_code == 200
+        assert (await client.get("/health/live")).status_code == 200
+        assert (await client.get("/health/ready")).status_code == 200
 
         # Missing or invalid ID tokens -> 401 unauthenticated (never patient verification_failed)
         for auth_header in (
@@ -602,3 +611,135 @@ def test_google_certs_transport_caches_by_cache_control_max_age() -> None:
     r3 = transport(certs_url, method="GET")
     assert r3.data == b'{"kid1": "cert-pem"}'
     assert len(calls) == 2
+
+
+@pytest.mark.unit
+def test_otlp_exporter_wraps_allow_list_in_batch_processor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OTEL_EXPORTER=otlp builds BatchSpanProcessor(AllowListSpanExporter(OTLPSpanExporter))."""
+    from fastapi import FastAPI
+    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
+
+    from scheduling_api.adapters.http import telemetry as sched_telemetry
+
+    fake_creds = object()
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    monkeypatch.setattr(
+        "scheduling_api.adapters.http.telemetry.google.auth.default",
+        lambda scopes=None: (fake_creds, "detected-proj"),
+    )
+    settings = SchedulingApiSettings(
+        app_env="local",
+        seed_data_path=SEED_PATH,
+        slot_token_hmac_key=SecretStr(TEST_SLOT_KEY),
+        appointment_token_hmac_key=SecretStr(TEST_APPT_KEY),
+        hash_hmac_key=SecretStr(TEST_HASH_KEY),
+        otel_exporter="otlp",
+        google_cloud_project="explicit-proj",
+    )
+    app = FastAPI()
+    provider = sched_telemetry.configure_telemetry(app, settings)
+    try:
+        assert provider.resource.attributes["gcp.project_id"] == "explicit-proj"
+        processors = provider._active_span_processor._span_processors
+        assert len(processors) == 1
+        assert isinstance(processors[0], BatchSpanProcessor)
+        assert isinstance(processors[0].span_exporter, sched_telemetry.AllowListSpanExporter)
+        assert isinstance(processors[0].span_exporter._inner, OTLPSpanExporter)
+    finally:
+        provider.shutdown()
+
+    # ADC detected project fallback when google_cloud_project is omitted
+    adc_settings = SchedulingApiSettings(
+        app_env="local",
+        seed_data_path=SEED_PATH,
+        slot_token_hmac_key=SecretStr(TEST_SLOT_KEY),
+        appointment_token_hmac_key=SecretStr(TEST_APPT_KEY),
+        hash_hmac_key=SecretStr(TEST_HASH_KEY),
+        otel_exporter="otlp",
+    )
+    provider_adc = sched_telemetry.configure_telemetry(FastAPI(), adc_settings)
+    try:
+        assert provider_adc.resource.attributes["gcp.project_id"] == "detected-proj"
+    finally:
+        provider_adc.shutdown()
+
+    # Non-OTLP exporter with explicit google_cloud_project tags resource attribute
+    none_with_proj = SchedulingApiSettings(
+        app_env="local",
+        seed_data_path=SEED_PATH,
+        slot_token_hmac_key=SecretStr(TEST_SLOT_KEY),
+        appointment_token_hmac_key=SecretStr(TEST_APPT_KEY),
+        hash_hmac_key=SecretStr(TEST_HASH_KEY),
+        otel_exporter="console",
+        google_cloud_project="proj-console",
+    )
+    provider_console = sched_telemetry.configure_telemetry(FastAPI(), none_with_proj)
+    try:
+        assert provider_console.resource.attributes["gcp.project_id"] == "proj-console"
+        assert provider_console.force_flush() is True
+        console_processors = provider_console._active_span_processor._span_processors
+        assert isinstance(console_processors[0], SimpleSpanProcessor)
+        assert console_processors[0].span_exporter.force_flush() is True
+    finally:
+        provider_console.shutdown()
+
+    # Custom non-Google endpoint and plaintext http://*.googleapis.com skip google.auth.default()
+    non_google_settings = SchedulingApiSettings(
+        app_env="local",
+        seed_data_path=SEED_PATH,
+        slot_token_hmac_key=SecretStr(TEST_SLOT_KEY),
+        appointment_token_hmac_key=SecretStr(TEST_APPT_KEY),
+        hash_hmac_key=SecretStr(TEST_HASH_KEY),
+        otel_exporter="otlp",
+        otel_otlp_traces_endpoint="http://127.0.0.1:4318/v1/traces",
+    )
+    app2 = FastAPI()
+    provider2 = sched_telemetry.configure_telemetry(app2, non_google_settings)
+    try:
+        assert "gcp.project_id" not in provider2.resource.attributes
+    finally:
+        provider2.shutdown()
+
+    assert not sched_telemetry._is_google_telemetry_endpoint(
+        "http://telemetry.googleapis.com/v1/traces"
+    )
+    assert sched_telemetry._is_google_telemetry_endpoint(
+        "https://telemetry.googleapis.com/v1/traces"
+    )
+    with pytest.raises(ValidationError, match="OTEL_OTLP_TRACES_ENDPOINT must use https://"):
+        SchedulingApiSettings(
+            app_env="production",
+            seed_data_path=SEED_PATH,
+            slot_token_hmac_key=SecretStr(TEST_SLOT_KEY),
+            appointment_token_hmac_key=SecretStr(TEST_APPT_KEY),
+            hash_hmac_key=SecretStr(TEST_HASH_KEY),
+            trusted_gateway_sa_email="gateway@example-project.iam.gserviceaccount.com",
+            id_token_audience="https://scheduling-api.example.run.app",
+            otel_exporter="otlp",
+            otel_otlp_traces_endpoint="http://telemetry.googleapis.com/v1/traces",
+        )
+
+
+@pytest.mark.unit
+async def test_scheduling_api_lifespan_shuts_down_tracer_provider() -> None:
+    """M6: FastAPI lifespan shutdown calls tracer_provider.shutdown() to flush spans."""
+    shutdown_called = {"flag": False}
+
+    class _SpyTracerProvider(TracerProvider):
+        def shutdown(self) -> None:
+            shutdown_called["flag"] = True
+            super().shutdown()
+
+    settings = make_local_settings()
+    container = build_in_memory_container(
+        settings=settings,
+        clock=FixedClock(datetime(2026, 12, 1, 9, 0, tzinfo=DENVER)),
+    )
+    provider = _SpyTracerProvider()
+    app = create_app(settings=settings, container=container, tracer_provider=provider)
+    async with app.router.lifespan_context(app):
+        assert shutdown_called["flag"] is False
+    assert shutdown_called["flag"] is True

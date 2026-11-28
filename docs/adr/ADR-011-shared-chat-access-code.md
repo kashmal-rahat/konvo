@@ -38,7 +38,7 @@ Cloud Run IAM cannot do this for a browser chat, because browsers cannot attach 
 
 * `CHAT_ACCESS_MODE` is `required` by default in code; `disabled` must be set explicitly (local compose only).
 * `POST /v1/chat/sessions` takes `{"access_code": ...}` in the body. The gateway normalises it and compares `HMAC(subkey("access_code"), input)` with the HMAC of the Secret Manager value using `hmac.compare_digest`.
-* Outside `APP_ENV=local`, the gateway refuses to start and fails `/readyz` if the mode is `required` and the secret is missing or shorter than 12 characters.
+* Outside `APP_ENV=local`, the gateway refuses to start and fails `/health/ready` if the mode is `required` and the secret is missing or shorter than 12 characters.
 * No code → `403 access_code_required`, which is not counted, so the widget can probe without configuration and page loads never cause a lockout. Wrong code → `403 access_code_invalid` (never a `verification_*` code). Five wrong codes per client-IP hash in 15 minutes → `429 rate_limited` with `Retry-After` until the lockout ends.
 * The code is checked only at session creation, and never stored in the session, ADK state, logs, spans, metric labels or browser storage.
 
@@ -51,10 +51,18 @@ Cloud Run IAM cannot do this for a browser chat, because browsers cannot attach 
 
 ## Related decision: reCAPTCHA Enterprise dropped from v1
 
-Revision 4 planned an optional `enable_recaptcha` Terraform flag (default `false`) with reCAPTCHA Enterprise scoring at session creation, and M7 built a stubbed gateway hook for it. With the access code in place, reCAPTCHA adds little: both run at session creation, and a bot without the code cannot create a session at all. Rate limits, `max-instances`, the Gemini quota cap and the billing budget alert already bound abuse by someone who has the code.
+Revision 4 planned an optional `enable_recaptcha` Terraform flag (default `false`) with reCAPTCHA Enterprise scoring at session creation, and M7 built a stubbed gateway hook for it. With the access code in place, reCAPTCHA adds little: both run at session creation, and a bot without the code cannot create a session at all. In-app per-session and per-IP rate limits, Cloud Run `max-instances`, and the monthly billing budget alert already bound abuse by someone who has the code.
 
 The owner chose (2026-11-27) to drop reCAPTCHA from v1 entirely rather than keep an untested, disabled flag:
 
 * M10 no longer has the `enable_recaptcha` flag, its key, its live low-score test, or its `terraform plan` anti-rot case.
 * M8.5 removes the M7 hook (setting, verifier module, wiring, CORS header and tests), so no dead code remains.
 * `docs/ARCHITECTURE.md` (M11) lists reCAPTCHA as a dropped option. Add it back, with a live test, if the chat is ever made public without an access code.
+
+## M10 Deployment Decision: `conversation-gateway` `invoker_iam_disabled = true` (Owner-Approved, 2026-11-28)
+
+During M10 provisioning, the GCP organization's Domain Restricted Sharing policy (`constraints/iam.allowedPolicyMemberDomains`) blocked granting `roles/run.invoker` to `allUsers` on `conversation-gateway`. With owner approval:
+
+* `conversation-gateway` **only** sets Cloud Run v2 `invoker_iam_disabled = true` (equivalent to `--no-invoker-iam-check`) so unauthenticated patient browsers can load the widget and reach `POST /v1/chat/sessions`, where the shared `CHAT_ACCESS_CODE` gate, Origin CSRF check, and per-IP rate limits enforce access control.
+* `scheduling-api` keeps `invoker_iam_disabled = false` with an authoritative `roles/run.invoker` binding strictly for the `conversation-gateway` SA (enforced by `infra/scripts/check_invoker_policy.sh`, ADR-010).
+* **Org-policy caveat (`constraints/run.managed.requireInvokerIam`):** If the GCP organization later enforces the managed boolean constraint `constraints/run.managed.requireInvokerIam`, Cloud Run will reject deployments with `invoker_iam_disabled = true`. Under that constraint, public browser access requires either a project-level org-policy exemption for `conversation-gateway` or fronting `conversation-gateway` with an External HTTPS Load Balancer / serverless NEG (which is already on the M11 production-hardening path).

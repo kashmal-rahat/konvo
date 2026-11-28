@@ -82,15 +82,19 @@ def _assert_problem(
 
 
 @pytest.mark.unit
-async def test_healthz_and_readyz_probes(harness: HarnessProtocol) -> None:
+async def test_health_live_and_ready_probes(harness: HarnessProtocol) -> None:
     """Health and readiness probes return 200 ok when healthy and 503 when unhealthy."""
-    h = await harness.client.get("/healthz")
+    h = await harness.client.get("/health/live")
     assert h.status_code == 200
     assert h.json() == {"status": "ok", "service": "scheduling-api"}
 
-    r = await harness.client.get("/readyz")
+    r = await harness.client.get("/health/ready")
     assert r.status_code == 200
     assert r.json() == {"status": "ok", "service": "scheduling-api"}
+
+    # Cloud Run reserves *z paths; old /healthz and /readyz routes must not be exposed
+    assert (await harness.client.get("/healthz")).status_code == 404
+    assert (await harness.client.get("/readyz")).status_code == 404
 
     # Simulate unhealthy dependency check
     async def _unhealthy() -> bool:
@@ -107,7 +111,7 @@ async def test_healthz_and_readyz_probes(harness: HarnessProtocol) -> None:
         transport=httpx.ASGITransport(app=unhealthy_app),
         base_url="http://test",
     ) as client:
-        resp = await client.get("/readyz")
+        resp = await client.get("/health/ready")
         _assert_problem(resp, status=503, code=ErrorCode.SERVICE_UNAVAILABLE)
 
 

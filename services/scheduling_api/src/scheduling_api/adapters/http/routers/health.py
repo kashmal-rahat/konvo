@@ -1,4 +1,4 @@
-"""Liveness (/healthz) and readiness (/readyz) probe routes."""
+"""Liveness (/health/live) and readiness (/health/ready) probe routes."""
 
 from __future__ import annotations
 
@@ -13,11 +13,11 @@ router = APIRouter(tags=["Health"])
 
 
 @router.get(
-    "/healthz",
+    "/health/live",
     response_model=HealthResponse,
     summary="Liveness probe",
 )
-async def healthz(
+async def health_live(
     container: AppContainer = Depends(get_container),  # noqa: B008
 ) -> HealthResponse:
     """Return 200 ok when the HTTP process is alive."""
@@ -25,7 +25,7 @@ async def healthz(
 
 
 @router.get(
-    "/readyz",
+    "/health/ready",
     response_model=HealthResponse,
     responses={
         503: {
@@ -40,7 +40,7 @@ async def healthz(
     },
     summary="Readiness probe",
 )
-async def readyz(
+async def health_ready(
     request: Request,
     container: AppContainer = Depends(get_container),  # noqa: B008
 ) -> HealthResponse | JSONResponse:

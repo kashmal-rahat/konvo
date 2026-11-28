@@ -306,7 +306,7 @@ async def test_button_confirm_shielded_across_turn_timeout() -> None:
 
 
 @pytest.mark.unit
-async def test_healthz_readyz_and_csrf_rejection() -> None:
+async def test_health_live_ready_and_csrf_rejection() -> None:
     clock = FixedClock(FROZEN_NOW)
     api_client, _ = _make_scheduling_client(clock)
     db_healthy = True
@@ -326,11 +326,13 @@ async def test_healthz_readyz_and_csrf_rejection() -> None:
         transport=httpx.ASGITransport(app=app),
         base_url=ORIGIN,
     ) as client:
-        assert (await client.get("/healthz")).status_code == 200
-        assert (await client.get("/readyz")).status_code == 200
+        assert (await client.get("/health/live")).status_code == 200
+        assert (await client.get("/health/ready")).status_code == 200
+        assert (await client.get("/healthz")).status_code == 404
+        assert (await client.get("/readyz")).status_code == 404
 
         db_healthy = False
-        r_down = await client.get("/readyz")
+        r_down = await client.get("/health/ready")
         assert r_down.status_code == 503
 
         # Missing or foreign Origin rejected with 403 (never patient verification_failed)
@@ -343,7 +345,7 @@ async def test_healthz_readyz_and_csrf_rejection() -> None:
 
 
 @pytest.mark.unit
-async def test_production_startup_and_readyz_fail_without_credentials() -> None:
+async def test_production_startup_and_health_ready_fail_without_credentials() -> None:
     prod_settings = GatewaySettings(
         app_env="production",
         llm_mode=LlmMode.LIVE,
@@ -363,7 +365,7 @@ async def test_production_startup_and_readyz_fail_without_credentials() -> None:
     with pytest.raises(RuntimeError, match="credentials"):
         create_app(prod_settings, credential_checker=lambda: False)
 
-    # Start with credentials present, then credentials become unavailable -> /readyz fails 503
+    # Start with credentials present, then credentials become unavailable -> /health/ready fails 503
     creds_ok = True
     clock = FixedClock(FROZEN_NOW)
     api_client, _ = _make_scheduling_client(clock)
@@ -379,9 +381,9 @@ async def test_production_startup_and_readyz_fail_without_credentials() -> None:
         transport=httpx.ASGITransport(app=app),
         base_url=ORIGIN,
     ) as client:
-        assert (await client.get("/readyz")).status_code == 200
+        assert (await client.get("/health/ready")).status_code == 200
         creds_ok = False
-        assert (await client.get("/readyz")).status_code == 503
+        assert (await client.get("/health/ready")).status_code == 503
 
 
 @pytest.mark.unit
@@ -577,3 +579,866 @@ def test_uvicorn_pii_formatter_and_button_outcome_formatting() -> None:
         msg, meta = _format_button_outcome_message(atype, payload)
         assert msg
         assert meta["action_type"] == atype.value
+
+
+@pytest.mark.unit
+def test_gateway_otlp_exporter_wraps_allow_list_in_batch_processor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OTEL_EXPORTER=otlp wires BatchSpanProcessor(AllowListSpanExporter(OTLPSpanExporter))."""
+    from fastapi import FastAPI
+    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+    from conversation_gateway.observability import telemetry as gw_telemetry
+
+    fake_creds = object()
+    monkeypatch.setattr(
+        "conversation_gateway.observability.telemetry.google.auth.default",
+        lambda scopes=None: (fake_creds, "detected-proj"),
+    )
+    settings = _settings(
+        otel_exporter="otlp",
+        google_cloud_project="explicit-gw-proj",
+    )
+    app = FastAPI()
+    provider = gw_telemetry.configure_telemetry(app, settings)
+    try:
+        assert provider.resource.attributes["gcp.project_id"] == "explicit-gw-proj"
+        processors = provider._active_span_processor._span_processors
+        assert len(processors) == 1
+        assert isinstance(processors[0], BatchSpanProcessor)
+        assert isinstance(processors[0].span_exporter, gw_telemetry.AllowListSpanExporter)
+        assert isinstance(processors[0].span_exporter._inner, OTLPSpanExporter)
+    finally:
+        provider.shutdown()
+
+
+@pytest.mark.unit
+async def test_gateway_emits_non_pii_ttft_and_turn_outcome_logs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S1: Gateway emits non-PII chat_turn_first_token and chat_turn_outcome logs."""
+    import asyncio
+    from collections.abc import AsyncGenerator
+
+    from google.adk.models.base_llm import BaseLlm
+    from google.adk.models.llm_request import LlmRequest
+    from google.adk.models.llm_response import LlmResponse
+    from google.genai import types
+    from pydantic import ConfigDict
+
+    from conversation_gateway.chat import service as chat_service_mod
+
+    recorded: list[tuple[str, dict[str, object]]] = []
+
+    class _SpyLogger:
+        def info(self, event: str, **kwargs: object) -> None:
+            recorded.append((event, dict(kwargs)))
+
+        def warning(self, event: str, **kwargs: object) -> None:
+            recorded.append((event, dict(kwargs)))
+
+        def error(self, event: str, **kwargs: object) -> None:
+            recorded.append((event, dict(kwargs)))
+
+    monkeypatch.setattr(chat_service_mod, "logger", _SpyLogger())
+
+    # 1. Normal typed turn
+    clock = FixedClock(FROZEN_NOW)
+    api_client, _ = _make_scheduling_client(clock)
+    app_ok = create_app(
+        _settings(llm_mode="stub"),
+        api_client=api_client,
+        clock=clock,
+        classifier=NoopSafetyClassifier(),
+        model_armor=NoopModelArmorScreener(),
+    )
+    pii_prompt = "Hi, my name is Jane Secretpatient born 1984-05-12, where is parking?"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_ok), base_url=ORIGIN
+    ) as client:
+        assert (
+            await client.post("/v1/chat/sessions", headers={"Origin": ORIGIN})
+        ).status_code == 201
+        resp = await client.post(
+            "/v1/chat/sessions/current/messages",
+            headers={"Origin": ORIGIN},
+            json={"text": pii_prompt},
+        )
+        assert resp.status_code == 200
+
+    ttft_events = [kw for ev, kw in recorded if ev == "chat_turn_first_token"]
+    outcome_events = [kw for ev, kw in recorded if ev == "chat_turn_outcome"]
+    assert len(ttft_events) == 1
+    assert isinstance(ttft_events[0]["ttft_ms"], (int, float))
+    assert float(ttft_events[0]["ttft_ms"]) >= 0.0
+    assert ttft_events[0]["turn_mode"] == "typed_text"
+    assert set(ttft_events[0].keys()) <= {"ttft_ms", "turn_mode", "session_ref_hash", "trace_id"}
+
+    assert len(outcome_events) == 1
+    assert outcome_events[0]["result"] == "ok"
+    assert outcome_events[0]["turn_mode"] == "typed_text"
+    assert outcome_events[0]["degraded"] is False
+    assert isinstance(outcome_events[0]["duration_ms"], (int, float))
+    assert set(outcome_events[0].keys()) <= {
+        "result",
+        "turn_mode",
+        "duration_ms",
+        "degraded",
+        "session_ref_hash",
+        "trace_id",
+    }
+    serialized = str(recorded)
+    assert "Secretpatient" not in serialized
+    assert "1984-05-12" not in serialized
+    assert "Lot B" not in serialized
+
+    # 2. Timeout turn -> result="timeout", no fake ttft
+    recorded.clear()
+
+    class _SlowLlm(BaseLlm):
+        model_config = ConfigDict(arbitrary_types_allowed=True)
+
+        async def generate_content_async(
+            self, llm_request: LlmRequest, stream: bool = False
+        ) -> AsyncGenerator[LlmResponse]:
+            _ = (llm_request, stream)
+            await asyncio.sleep(5.0)
+            yield LlmResponse(
+                content=types.Content(role="model", parts=[types.Part.from_text(text="late")]),
+                partial=False,
+                turn_complete=True,
+            )
+
+    app_to = create_app(
+        _settings(
+            llm_mode="live",
+            turn_timeout_seconds=0.1,
+            commit_grace_timeout_seconds=0.2,
+            session_lock_ttl_seconds=10,
+        ),
+        api_client=api_client,
+        clock=clock,
+        model=_SlowLlm(model="slow"),
+        classifier=NoopSafetyClassifier(),
+        model_armor=NoopModelArmorScreener(),
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_to), base_url=ORIGIN
+    ) as client:
+        assert (
+            await client.post("/v1/chat/sessions", headers={"Origin": ORIGIN})
+        ).status_code == 201
+        r_to = await client.post(
+            "/v1/chat/sessions/current/messages",
+            headers={"Origin": ORIGIN},
+            json={"text": "Slow question"},
+        )
+        assert r_to.status_code == 200
+    assert [kw for ev, kw in recorded if ev == "chat_turn_first_token"] == []
+    to_outcomes = [kw for ev, kw in recorded if ev == "chat_turn_outcome"]
+    assert len(to_outcomes) == 1
+    assert to_outcomes[0]["result"] == "timeout"
+
+    # 3. Error / degraded turn -> result="error", degraded=True
+    recorded.clear()
+
+    class _BoomLlm(BaseLlm):
+        model_config = ConfigDict(arbitrary_types_allowed=True)
+
+        async def generate_content_async(
+            self, llm_request: LlmRequest, stream: bool = False
+        ) -> AsyncGenerator[LlmResponse]:
+            _ = stream
+            if llm_request.model != "__never__":
+                raise RuntimeError("upstream outage")
+            yield LlmResponse(
+                content=types.Content(role="model", parts=[types.Part.from_text(text="")]),
+                partial=False,
+                turn_complete=True,
+            )
+
+    app_err = create_app(
+        _settings(llm_mode="live"),
+        api_client=api_client,
+        clock=clock,
+        model=_BoomLlm(model="boom"),
+        classifier=NoopSafetyClassifier(),
+        model_armor=NoopModelArmorScreener(),
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_err), base_url=ORIGIN
+    ) as client:
+        assert (
+            await client.post("/v1/chat/sessions", headers={"Origin": ORIGIN})
+        ).status_code == 201
+        r_err = await client.post(
+            "/v1/chat/sessions/current/messages",
+            headers={"Origin": ORIGIN},
+            json={"text": "Where is parking?"},
+        )
+        assert r_err.status_code == 200
+    assert [kw for ev, kw in recorded if ev == "chat_turn_first_token"] == []
+    err_outcomes = [kw for ev, kw in recorded if ev == "chat_turn_outcome"]
+    assert len(err_outcomes) == 1
+    assert err_outcomes[0]["result"] == "error"
+    assert err_outcomes[0]["degraded"] is True
+
+
+@pytest.mark.unit
+def test_classify_commit_outcome_rules() -> None:
+    """R4: Unified commit outcome classifier handles succeeded, unknown, 4xx, and 5xx."""
+    from conversation_gateway.chat.service import classify_commit_outcome
+
+    assert classify_commit_outcome({"status": "succeeded"}) == "ok"
+    assert classify_commit_outcome({"status": "unknown", "code": "outcome_unknown"}) == "timeout"
+    assert classify_commit_outcome({"status": "failed", "code": "slot_unavailable"}) == "ok"
+    assert classify_commit_outcome({"status": "failed", "code": "slot_expired"}) == "ok"
+    assert classify_commit_outcome({"status": "failed", "code": "verification_expired"}) == "ok"
+    assert classify_commit_outcome({"status": "failed", "code": "invalid"}) == "ok"
+    assert classify_commit_outcome({"status": "failed", "code": "service_unavailable"}) == "error"
+    assert classify_commit_outcome({"status": "failed", "code": "transport_error"}) == "error"
+    assert classify_commit_outcome({"status": "failed", "code": "internal_error"}) == "error"
+    assert classify_commit_outcome({"status": "unexpected"}) == "error"
+
+
+@pytest.mark.unit
+async def test_gateway_turn_outcomes_r2_r3_r5_r6_edge_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R2/R3/R5/R6: Error defaults, disconnect cancel, zero button TTFT, and recovery paths."""
+    import asyncio
+    from collections.abc import AsyncGenerator
+    from datetime import date
+
+    from google.adk.models.base_llm import BaseLlm
+    from google.adk.models.llm_request import LlmRequest
+    from google.adk.models.llm_response import LlmResponse
+    from google.genai import types
+    from pydantic import ConfigDict
+
+    from conversation_gateway.chat import service as chat_service_mod
+    from conversation_gateway.chat.service import TurnRequestContext
+    from riverbend_agent.pending import PendingActionSealer, create_book_pending_action
+    from riverbend_agent.state import set_pending_action
+    from riverbend_contracts import AppointmentTypeId, ChatActionEventInput, ChatActionEventType
+
+    recorded: list[tuple[str, dict[str, object]]] = []
+
+    class _SpyLogger:
+        def info(self, event: str, **kwargs: object) -> None:
+            recorded.append((event, dict(kwargs)))
+
+        def warning(self, event: str, **kwargs: object) -> None:
+            recorded.append((event, dict(kwargs)))
+
+        def error(self, event: str, **kwargs: object) -> None:
+            recorded.append((event, dict(kwargs)))
+
+    monkeypatch.setattr(chat_service_mod, "logger", _SpyLogger())
+
+    clock = FixedClock(FROZEN_NOW)
+    api_client, _ = _make_scheduling_client(clock)
+
+    # (R3 + R2d) Button Decline & Confirm turns emit ZERO chat_turn_first_token and log result="ok"
+    app_btn = create_app(
+        _settings(llm_mode="stub"),
+        api_client=api_client,
+        clock=clock,
+        classifier=NoopSafetyClassifier(),
+        model_armor=NoopModelArmorScreener(),
+    )
+    gw = app_btn.state.container
+    sid = "btn-r3-sess"
+    await gw.chat_service.ensure_adk_session(sid)
+    adk_sess = await gw.session_service.get_session(
+        app_name=gw.settings.adk_app_name, user_id=sid, session_id=sid
+    )
+    assert adk_sess is not None
+    sealer = PendingActionSealer(gw.settings.hash_hmac_key.get_secret_value().encode("utf-8"))
+    slots_resp = await api_client.find_availability(
+        type_id=AppointmentTypeId.LAB_WORK,
+        date_from=FROZEN_NOW.date(),
+        date_to=FROZEN_NOW.date(),
+    )
+    slot = slots_resp.slots[0]
+
+    pending = create_book_pending_action(
+        slot_id=slot.slot_id,
+        type_id=AppointmentTypeId.LAB_WORK,
+        type_name="Lab Work",
+        starts_at=slot.starts_at,
+        ends_at=slot.ends_at,
+        display_time=slot.display_label,
+        patient_name="Jane Doe",
+        patient_dob=date(1985, 4, 12),
+        proposed_at_turn=0,
+        now=FROZEN_NOW,
+        sealer=sealer,
+    )
+    set_pending_action(adk_sess.state, pending)
+
+    # (R3 + R2d) Button Decline & mismatched Decline + Confirm turns emit ZERO TTFT and log "ok"
+    ctx = TurnRequestContext(session_id=sid, session_ref_hash="a" * 64, client_ip_hash="b" * 64)
+    lease = await gw.chat_service.acquire_turn_lease(sid)
+    chunks = [
+        c
+        async for c in gw.chat_service.stream_button_turn(
+            ctx=ctx,
+            action=ChatActionEventInput(
+                event=ChatActionEventType.DECLINE, pending_action_id=pending.pending_action_id
+            ),
+            lease=lease,
+        )
+    ]
+    assert any("event: done" in c for c in chunks)
+    assert [kw for ev, kw in recorded if ev == "chat_turn_first_token"] == []
+    outcomes = [kw for ev, kw in recorded if ev == "chat_turn_outcome"]
+    assert len(outcomes) == 1
+    assert outcomes[0]["result"] == "ok"
+
+    # Mismatched button decline & invalid/expired button confirm both log "ok" and zero TTFT
+    recorded.clear()
+    lease_d2 = await gw.chat_service.acquire_turn_lease(sid)
+    _ = [
+        c
+        async for c in gw.chat_service.stream_button_turn(
+            ctx=ctx,
+            action=ChatActionEventInput(
+                event=ChatActionEventType.DECLINE, pending_action_id="wrong-id"
+            ),
+            lease=lease_d2,
+        )
+    ]
+    assert [kw for ev, kw in recorded if ev == "chat_turn_first_token"] == []
+    assert next(kw for ev, kw in recorded if ev == "chat_turn_outcome")["result"] == "ok"
+
+    recorded.clear()
+    lease_c2 = await gw.chat_service.acquire_turn_lease(sid)
+    _ = [
+        c
+        async for c in gw.chat_service.stream_button_turn(
+            ctx=ctx,
+            action=ChatActionEventInput(
+                event=ChatActionEventType.CONFIRM, pending_action_id="wrong-id"
+            ),
+            lease=lease_c2,
+        )
+    ]
+    assert [kw for ev, kw in recorded if ev == "chat_turn_first_token"] == []
+    assert next(kw for ev, kw in recorded if ev == "chat_turn_outcome")["result"] == "ok"
+
+    # Button turn client disconnect (aclose mid-stream) logs result="cancelled"
+    recorded.clear()
+    set_pending_action(adk_sess.state, pending)
+    lease_bc = await gw.chat_service.acquire_turn_lease(sid)
+    btn_gen = gw.chat_service.stream_button_turn(
+        ctx=ctx,
+        action=ChatActionEventInput(
+            event=ChatActionEventType.DECLINE, pending_action_id=pending.pending_action_id
+        ),
+        lease=lease_bc,
+    )
+    first_btn_chunk = await anext(btn_gen)
+    assert "event: token" in first_btn_chunk
+    await btn_gen.aclose()
+    assert next(kw for ev, kw in recorded if ev == "chat_turn_outcome")["result"] == "cancelled"
+
+    # (R5) Button confirm normal success logs "ok" and zero TTFT
+    recorded.clear()
+    set_pending_action(adk_sess.state, pending)
+    lease_ok = await gw.chat_service.acquire_turn_lease(sid)
+    ok_chunks = [
+        c
+        async for c in gw.chat_service.stream_button_turn(
+            ctx=ctx,
+            action=ChatActionEventInput(
+                event=ChatActionEventType.CONFIRM, pending_action_id=pending.pending_action_id
+            ),
+            lease=lease_ok,
+        )
+    ]
+    assert any("event: done" in c for c in ok_chunks)
+    assert [kw for ev, kw in recorded if ev == "chat_turn_first_token"] == []
+    assert next(kw for ev, kw in recorded if ev == "chat_turn_outcome")["result"] == "ok"
+
+    # (F5 / R6 line 454) Button turn on missing ADK session logs result="session_expired"
+    recorded.clear()
+    missing_ctx = TurnRequestContext(
+        session_id="missing-sess", session_ref_hash="a" * 64, client_ip_hash="b" * 64
+    )
+    lease_m = await gw.chat_service.acquire_turn_lease("missing-sess")
+    _ = [
+        c
+        async for c in gw.chat_service.stream_button_turn(
+            ctx=missing_ctx,
+            action=ChatActionEventInput(event=ChatActionEventType.CONFIRM, pending_action_id="x"),
+            lease=lease_m,
+        )
+    ]
+    assert [kw for ev, kw in recorded if ev == "chat_turn_first_token"] == []
+    assert next(kw for ev, kw in recorded if ev == "chat_turn_outcome")["result"] == (
+        "session_expired"
+    )
+
+    # (R2b) Button confirm raising an unhandled exception logs result="error"
+    recorded.clear()
+    set_pending_action(adk_sess.state, pending)
+
+    async def _boom_append(*args: object, **kwargs: object) -> None:
+        _ = (args, kwargs)
+        raise RuntimeError("session db write failed")
+
+    monkeypatch.setattr(gw.chat_service, "_append_text_only_exchange", _boom_append)
+    lease_e = await gw.chat_service.acquire_turn_lease(sid)
+    with pytest.raises(RuntimeError, match="session db write failed"):
+        async for _ in gw.chat_service.stream_button_turn(
+            ctx=ctx,
+            action=ChatActionEventInput(
+                event=ChatActionEventType.CONFIRM, pending_action_id=pending.pending_action_id
+            ),
+            lease=lease_e,
+        ):
+            pass
+    assert [kw for ev, kw in recorded if ev == "chat_turn_first_token"] == []
+    assert next(kw for ev, kw in recorded if ev == "chat_turn_outcome")["result"] == "error"
+
+    # (R2c) Client disconnect (aclose mid-stream) on typed text turn logs result="cancelled"
+    recorded.clear()
+
+    class _TwoChunkLlm(BaseLlm):
+        model_config = ConfigDict(arbitrary_types_allowed=True)
+
+        async def generate_content_async(
+            self, llm_request: LlmRequest, stream: bool = False
+        ) -> AsyncGenerator[LlmResponse]:
+            _ = (llm_request, stream)
+            yield LlmResponse(
+                content=types.Content(role="model", parts=[types.Part.from_text(text="Part 1 ")]),
+                partial=True,
+                turn_complete=False,
+            )
+            yield LlmResponse(
+                content=types.Content(role="model", parts=[types.Part.from_text(text="Part 2")]),
+                partial=False,
+                turn_complete=True,
+            )
+
+    app_cancel = create_app(
+        _settings(llm_mode="live"),
+        api_client=api_client,
+        clock=clock,
+        model=_TwoChunkLlm(model="two-chunk"),
+        classifier=NoopSafetyClassifier(),
+        model_armor=NoopModelArmorScreener(),
+    )
+    gw_c = app_cancel.state.container
+    await gw_c.chat_service.ensure_adk_session("cancel-sess")
+    lease_c = await gw_c.chat_service.acquire_turn_lease("cancel-sess")
+    gen = gw_c.chat_service.stream_text_turn(
+        ctx=TurnRequestContext(
+            session_id="cancel-sess", session_ref_hash="a" * 64, client_ip_hash="b" * 64
+        ),
+        user_text="Hello",
+        lease=lease_c,
+    )
+    first_chunk = await anext(gen)
+    assert "event: token" in first_chunk
+    await gen.aclose()
+    cancel_outcomes = [kw for ev, kw in recorded if ev == "chat_turn_outcome"]
+    assert len(cancel_outcomes) == 1
+    assert cancel_outcomes[0]["result"] == "cancelled"
+
+    # (R2a) Exception from pending-action get_session after inner try logs result="error"
+    recorded.clear()
+
+    class _ProposeThenDoneLlm(BaseLlm):
+        model_config = ConfigDict(arbitrary_types_allowed=True)
+        calls: int = 0
+
+        async def generate_content_async(
+            self, llm_request: LlmRequest, stream: bool = False
+        ) -> AsyncGenerator[LlmResponse]:
+            _ = (llm_request, stream)
+            self.calls += 1
+            if self.calls == 1:
+                yield LlmResponse(
+                    content=types.Content(
+                        role="model",
+                        parts=[
+                            types.Part.from_function_call(
+                                name="propose_booking",
+                                args={
+                                    "slot_id": slot.slot_id,
+                                    "patient_name": "Jane Doe",
+                                    "patient_dob": "1985-04-12",
+                                },
+                            )
+                        ],
+                    ),
+                    partial=False,
+                    turn_complete=False,
+                )
+            else:
+                yield LlmResponse(
+                    content=types.Content(
+                        role="model",
+                        parts=[types.Part.from_text(text="Please confirm your booking.")],
+                    ),
+                    partial=False,
+                    turn_complete=True,
+                )
+
+    app_pa_err = create_app(
+        _settings(llm_mode="live"),
+        api_client=api_client,
+        clock=clock,
+        model=_ProposeThenDoneLlm(model="propose-err"),
+        classifier=NoopSafetyClassifier(),
+        model_armor=NoopModelArmorScreener(),
+    )
+    gw_p = app_pa_err.state.container
+    await gw_p.chat_service.ensure_adk_session("pa-err-sess")
+    pa_sess = await gw_p.session_service.get_session(
+        app_name=gw_p.settings.adk_app_name, user_id="pa-err-sess", session_id="pa-err-sess"
+    )
+    assert pa_sess is not None
+    # Seed offered slot so propose_booking succeeds and sets proposed_in_turn=True
+    from google.adk.events import Event, EventActions
+
+    from riverbend_agent.state import record_offered_slots
+
+    seed_delta: dict[str, object] = {}
+    record_offered_slots(seed_delta, [slot])
+    await gw_p.session_service.append_event(
+        pa_sess,
+        Event(
+            invocation_id="seed-slot",
+            author="user",
+            actions=EventActions(state_delta=seed_delta),
+        ),
+    )
+
+    orig_get_session = gw_p.session_service.get_session
+    get_calls = {"n": 0}
+
+    async def _fail_on_pending_lookup(*args: object, **kwargs: object) -> object:
+        get_calls["n"] += 1
+        # Runner calls get_session once at start; fail on the post-loop pending_action lookup
+        if get_calls["n"] >= 2:
+            raise RuntimeError("db vanished before pending_action lookup")
+        return await orig_get_session(*args, **kwargs)
+
+    monkeypatch.setattr(gw_p.session_service, "get_session", _fail_on_pending_lookup)
+    lease_p = await gw_p.chat_service.acquire_turn_lease("pa-err-sess")
+    with pytest.raises(RuntimeError, match="db vanished"):
+        async for _ in gw_p.chat_service.stream_text_turn(
+            ctx=TurnRequestContext(
+                session_id="pa-err-sess", session_ref_hash="a" * 64, client_ip_hash="b" * 64
+            ),
+            user_text="Book that slot for Jane Doe 1985-04-12",
+            lease=lease_p,
+        ):
+            pass
+    pa_outcomes = [kw for ev, kw in recorded if ev == "chat_turn_outcome"]
+    assert len(pa_outcomes) == 1
+    assert pa_outcomes[0]["result"] == "error"
+
+    # (R2c inner CancelledError) asyncio.CancelledError during run_async logs result="cancelled"
+    recorded.clear()
+
+    async def _raising_cancel_run_async(*_args: object, **_kwargs: object) -> AsyncGenerator[Event]:
+        if len(_args) < 0:
+            yield Event(invocation_id="never", author="model")  # pragma: no cover
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as mp:
+        mp.setattr(gw.chat_service._runner, "run_async", _raising_cancel_run_async)
+        await gw.chat_service.ensure_adk_session("ce-sess")
+        lease_ce = await gw.chat_service.acquire_turn_lease("ce-sess")
+        with pytest.raises(asyncio.CancelledError):
+            async for _ in gw.chat_service.stream_text_turn(
+                ctx=TurnRequestContext(
+                    session_id="ce-sess", session_ref_hash="a" * 64, client_ip_hash="b" * 64
+                ),
+                user_text="Hello",
+                lease=lease_ce,
+            ):
+                pass
+    assert next(kw for ev, kw in recorded if ev == "chat_turn_outcome")["result"] == "cancelled"
+
+    # (R6) Timeout-after-commit recovery logs classified outcome ("ok")
+    recorded.clear()
+    slot2 = slots_resp.slots[1]
+    pending2 = create_book_pending_action(
+        slot_id=slot2.slot_id,
+        type_id=AppointmentTypeId.LAB_WORK,
+        type_name="Lab Work",
+        starts_at=slot2.starts_at,
+        ends_at=slot2.ends_at,
+        display_time=slot2.display_label,
+        patient_name="Jane Doe",
+        patient_dob=date(1985, 4, 12),
+        proposed_at_turn=0,
+        now=FROZEN_NOW,
+        sealer=sealer,
+    )
+
+    class _CommitThenTimeoutLlm(BaseLlm):
+        model_config = ConfigDict(arbitrary_types_allowed=True)
+        calls: int = 0
+        pending_id: str
+
+        async def generate_content_async(
+            self, llm_request: LlmRequest, stream: bool = False
+        ) -> AsyncGenerator[LlmResponse]:
+            _ = (llm_request, stream)
+            self.calls += 1
+            if self.calls == 1:
+                yield LlmResponse(
+                    content=types.Content(
+                        role="model",
+                        parts=[
+                            types.Part.from_function_call(
+                                name="commit_pending_action",
+                                args={"pending_action_id": self.pending_id},
+                            )
+                        ],
+                    ),
+                    partial=False,
+                    turn_complete=False,
+                )
+            else:
+                await asyncio.sleep(5.0)
+                yield LlmResponse(
+                    content=types.Content(role="model", parts=[types.Part.from_text(text="late")]),
+                    partial=False,
+                    turn_complete=True,
+                )
+
+    app_post_to = create_app(
+        _settings(
+            llm_mode="live",
+            turn_timeout_seconds=0.35,
+            commit_grace_timeout_seconds=0.2,
+            session_lock_ttl_seconds=10,
+        ),
+        api_client=api_client,
+        clock=clock,
+        model=_CommitThenTimeoutLlm(model="commit-to", pending_id=pending2.pending_action_id),
+        classifier=NoopSafetyClassifier(),
+        model_armor=NoopModelArmorScreener(),
+    )
+    gw_pt = app_post_to.state.container
+    await gw_pt.chat_service.ensure_adk_session("post-to-sess")
+    pt_sess = await gw_pt.session_service.get_session(
+        app_name=gw_pt.settings.adk_app_name, user_id="post-to-sess", session_id="post-to-sess"
+    )
+    assert pt_sess is not None
+    pending_delta: dict[str, object] = {}
+    set_pending_action(pending_delta, pending2)
+    await gw_pt.session_service.append_event(
+        pt_sess,
+        Event(
+            invocation_id="seed-pending",
+            author="user",
+            actions=EventActions(state_delta=pending_delta),
+        ),
+    )
+    lease_pt = await gw_pt.chat_service.acquire_turn_lease("post-to-sess")
+    pt_chunks = [
+        c
+        async for c in gw_pt.chat_service.stream_text_turn(
+            ctx=TurnRequestContext(
+                session_id="post-to-sess", session_ref_hash="a" * 64, client_ip_hash="b" * 64
+            ),
+            user_text="Yes, confirm it",
+            lease=lease_pt,
+        )
+    ]
+    assert any("event: done" in c for c in pt_chunks)
+    pt_outcomes = [kw for ev, kw in recorded if ev == "chat_turn_outcome"]
+    assert len(pt_outcomes) == 1
+    assert pt_outcomes[0]["result"] == "ok"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("commit_response", "expected_result"),
+    [
+        (
+            {
+                "status": "error",
+                "action_type": "book",
+                "code": "service_unavailable",
+                "message": "Upstream scheduling API returned 503.",
+            },
+            "error",
+        ),
+        (
+            {
+                "status": "error",
+                "action_type": "book",
+                "code": "slot_unavailable",
+                "message": "That slot was just taken.",
+            },
+            "ok",
+        ),
+        (
+            {
+                "status": "ok",
+                "action_type": "book",
+                "confirmation_code": "23456789",
+                "appointment": {
+                    "id": "01930000-0000-7000-8000-000000000099",
+                    "type_name": "Lab Work",
+                    "display_time": "Tue Dec 1, 10:00 AM MST",
+                    "confirmation_code": "23456789",
+                },
+            },
+            "ok",
+        ),
+    ],
+)
+async def test_typed_turn_commit_outcome_classification_f4(
+    monkeypatch: pytest.MonkeyPatch,
+    commit_response: dict[str, object],
+    expected_result: str,
+) -> None:
+    """F4: Typed turn DONE classifies last_commit_result (5xx->error, business->ok, ok->ok)."""
+    from collections.abc import AsyncGenerator
+    from datetime import date
+
+    from google.adk.events import Event, EventActions
+    from google.adk.models.base_llm import BaseLlm
+    from google.adk.models.llm_request import LlmRequest
+    from google.adk.models.llm_response import LlmResponse
+    from google.genai import types
+    from pydantic import ConfigDict
+
+    from conversation_gateway.chat import service as chat_service_mod
+    from conversation_gateway.chat.service import TurnRequestContext
+    from riverbend_agent.pending import PendingActionSealer, create_book_pending_action
+    from riverbend_agent.state import set_pending_action
+    from riverbend_agent.tools import commit as commit_mod
+    from riverbend_contracts import AppointmentTypeId
+
+    recorded: list[tuple[str, dict[str, object]]] = []
+
+    class _SpyLogger:
+        def info(self, event: str, **kwargs: object) -> None:
+            recorded.append((event, dict(kwargs)))
+
+        def warning(self, event: str, **kwargs: object) -> None:
+            recorded.append((event, dict(kwargs)))
+
+        def error(self, event: str, **kwargs: object) -> None:
+            recorded.append((event, dict(kwargs)))
+
+    monkeypatch.setattr(chat_service_mod, "logger", _SpyLogger())
+
+    clock = FixedClock(FROZEN_NOW)
+    api_client, _ = _make_scheduling_client(clock)
+    slots_resp = await api_client.find_availability(
+        type_id=AppointmentTypeId.LAB_WORK,
+        date_from=date(2026, 12, 1),
+        date_to=date(2026, 12, 1),
+        limit=6,
+    )
+    slot = slots_resp.slots[0]
+    cfg = _settings(llm_mode="live")
+    sealer = PendingActionSealer(cfg.hash_hmac_key.get_secret_value().encode("utf-8"))
+    pending = create_book_pending_action(
+        slot_id=slot.slot_id,
+        type_id=AppointmentTypeId.LAB_WORK,
+        type_name="Lab Work",
+        starts_at=slot.starts_at,
+        ends_at=slot.ends_at,
+        display_time=slot.display_label,
+        patient_name="Jane Doe",
+        patient_dob=date(1985, 4, 12),
+        proposed_at_turn=0,
+        now=FROZEN_NOW,
+        sealer=sealer,
+    )
+
+    async def _fake_execute_pending_action(*_args: object, **_kwargs: object) -> dict[str, object]:
+        return dict(commit_response)
+
+    monkeypatch.setattr(commit_mod, "execute_pending_action", _fake_execute_pending_action)
+
+    class _CommitAndReplyLlm(BaseLlm):
+        model_config = ConfigDict(arbitrary_types_allowed=True)
+        calls: int = 0
+        pending_id: str
+
+        async def generate_content_async(
+            self, llm_request: LlmRequest, stream: bool = False
+        ) -> AsyncGenerator[LlmResponse]:
+            _ = (llm_request, stream)
+            self.calls += 1
+            if self.calls == 1:
+                yield LlmResponse(
+                    content=types.Content(
+                        role="model",
+                        parts=[
+                            types.Part.from_function_call(
+                                name="commit_pending_action",
+                                args={"pending_action_id": self.pending_id},
+                            )
+                        ],
+                    ),
+                    partial=False,
+                    turn_complete=False,
+                )
+            else:
+                yield LlmResponse(
+                    content=types.Content(
+                        role="model", parts=[types.Part.from_text(text="Done processing.")]
+                    ),
+                    partial=False,
+                    turn_complete=True,
+                )
+
+    app = create_app(
+        cfg,
+        api_client=api_client,
+        clock=clock,
+        model=_CommitAndReplyLlm(model="f4-commit", pending_id=pending.pending_action_id),
+        classifier=NoopSafetyClassifier(),
+        model_armor=NoopModelArmorScreener(),
+    )
+    gw = app.state.container
+    sid = "f4-typed-commit"
+    await gw.chat_service.ensure_adk_session(sid)
+    sess = await gw.session_service.get_session(
+        app_name=gw.settings.adk_app_name, user_id=sid, session_id=sid
+    )
+    assert sess is not None
+    delta: dict[str, object] = {}
+    set_pending_action(delta, pending)
+    await gw.session_service.append_event(
+        sess,
+        Event(
+            invocation_id="seed-f4",
+            author="user",
+            actions=EventActions(state_delta=delta),
+        ),
+    )
+
+    lease = await gw.chat_service.acquire_turn_lease(sid)
+    chunks = [
+        c
+        async for c in gw.chat_service.stream_text_turn(
+            ctx=TurnRequestContext(
+                session_id=sid, session_ref_hash="a" * 64, client_ip_hash="b" * 64
+            ),
+            user_text="Yes, confirm it",
+            lease=lease,
+        )
+    ]
+    assert any("event: done" in c for c in chunks)
+    outcomes = [kw for ev, kw in recorded if ev == "chat_turn_outcome"]
+    assert len(outcomes) == 1
+    assert outcomes[0]["result"] == expected_result

@@ -31,7 +31,7 @@ def validate_startup_guards(
     credential_checker: CredentialChecker | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> tuple[bool, str | None]:
-    """Validate fail-safe startup and /readyz guards (stub lock, access code, BAA, credentials).
+    """Validate fail-safe startup and /health/ready guards (stub lock, access code, BAA, creds).
 
     Outside APP_ENV=local (or whenever K_SERVICE is set):
     - LLM_MODE=stub is unconditionally refused.

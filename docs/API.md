@@ -15,7 +15,7 @@ All business routes are versioned under `/v1`. All appointment timestamps are re
 - OpenTelemetry tracing propagates W3C `traceparent` and filters exported span attributes through a strict allow-list (excluding `url.query` and message bodies).
 
 ### Caller Authentication & Trusted Headers
-- **Production / Cloud Run (`APP_ENV != "local"` or `K_SERVICE` set):** Every `/v1/*` endpoint requires `Authorization: Bearer <google-oidc-id-token>` issued by Google for `TRUSTED_GATEWAY_SA_EMAIL` with `email_verified: true` and matching `ID_TOKEN_AUDIENCE`. Failures return **`401 unauthenticated`** with `WWW-Authenticate: Bearer` (distinct from patient `403 verification_failed` so the agent never prompts a patient to re-verify on service-auth errors). Probes (`/healthz`, `/readyz`) are exempt.
+- **Production / Cloud Run (`APP_ENV != "local"` or `K_SERVICE` set):** Every `/v1/*` endpoint requires `Authorization: Bearer <google-oidc-id-token>` issued by Google for `TRUSTED_GATEWAY_SA_EMAIL` with `email_verified: true` and matching `ID_TOKEN_AUDIENCE`. Failures return **`401 unauthenticated`** with `WWW-Authenticate: Bearer` (distinct from patient `403 verification_failed` so the agent never prompts a patient to re-verify on service-auth errors). Probes (`/health/live`, `/health/ready`) are exempt.
   - **Important Cloud Run header requirement:** The gateway **must** send its ID token in `Authorization: Bearer`, **not** in `X-Serverless-Authorization`. Cloud Run documents stripping the cryptographic signature from `X-Serverless-Authorization` before forwarding the request to the container, which causes in-container OIDC verification to fail.
 - **Trusted Gateway Scoping Headers:** `X-Client-Ip-Hash` and `X-Session-Ref-Hash` (64-char lowercase hex domain-separated HMAC-SHA256 digests derived from `HASH_HMAC_KEY`) are honored **only** when the caller is an authenticated gateway service account (or explicitly enabled via `TRUST_LOCAL_GATEWAY_HEADERS=true` in `APP_ENV=local` without `K_SERVICE`). Untrusted callers' headers are silently ignored and derived from the socket peer IP prefix (IPv4 `/24`, IPv6 `/64`).
   - On all five mutating appointment routes (`POST /v1/appointments`, `PATCH /v1/appointments/{id}`, `:cancel`, `:confirm`, `:replace`), a trusted gateway **must** supply a valid `X-Session-Ref-Hash`; omitting it returns **`400 validation_error`** so distinct patient sessions never share a fallback idempotency scope.
@@ -45,8 +45,8 @@ All business routes are versioned under `/v1`. All appointment timestamps are re
 
 | Method | Path | Success | Errors | Description |
 |---|---|---|---|---|
-| `GET` | `/healthz` | `200 HealthResponse` | — | Process liveness probe. |
-| `GET` | `/readyz` | `200 HealthResponse` | `503 service_unavailable` | Readiness probe verifying database connectivity. |
+| `GET` | `/health/live` | `200 HealthResponse` | — | Process liveness probe. |
+| `GET` | `/health/ready` | `200 HealthResponse` | `503 service_unavailable` | Readiness probe verifying database connectivity. |
 
 ### Clinic Catalog, Insurance & Handoffs
 
@@ -102,7 +102,7 @@ The public `conversation-gateway` serves the embeddable widget and browser chat 
 | `POST` | `/v1/chat/sessions/current:end` | — | `200 {"session_active": false}` + cookie cleared | `403` |
 
 ### Shared Chat Access Code Gate (`POST /v1/chat/sessions`)
-- Controlled by `CHAT_ACCESS_MODE` (`required` by default in code; `disabled` must be set explicitly, e.g., local Compose). Outside `APP_ENV=local` or on Cloud Run (`K_SERVICE`), `CHAT_ACCESS_CODE` must be at least 12 characters after normalisation or the gateway refuses to start and fails `/readyz`.
+- Controlled by `CHAT_ACCESS_MODE` (`required` by default in code; `disabled` must be set explicitly, e.g., local Compose). Outside `APP_ENV=local` or on Cloud Run (`K_SERVICE`), `CHAT_ACCESS_CODE` must be at least 12 characters after normalisation or the gateway refuses to start and fails `/health/ready`.
 - **Check order:** `Origin` CSRF → per-IP session-creation rate limit → per-IP access-code lockout → access-code verification → session creation.
 - **Normalisation & comparison:** both input and configured secret are trimmed, stripped of `-` and whitespace, uppercased, and mapped for Crockford look-alikes (`I`/`L` → `1`, `O` → `0`), then compared via `hmac.compare_digest` over domain-separated `HMAC(subkey("access_code"), value)`.
 - **No body or empty `access_code`:** returns **`403 access_code_required`** and is **not** counted toward lockout (allowing the widget to probe cleanly on page load).

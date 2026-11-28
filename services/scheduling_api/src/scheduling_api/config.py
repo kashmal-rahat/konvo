@@ -59,8 +59,9 @@ class SchedulingApiSettings(BaseSettings):
     clinic_clock_override: str | None = None
 
     log_level: str = "INFO"
-    # OTLP / Cloud Trace exporter wiring is scheduled for M10; reject unsupported values early.
-    otel_exporter: Literal["none", "console"] = "none"
+    google_cloud_project: str | None = None
+    otel_exporter: Literal["none", "console", "otlp"] = "none"
+    otel_otlp_traces_endpoint: str = "https://telemetry.googleapis.com/v1/traces"
     service_name: str = "scheduling-api"
     release: str = "dev"
 
@@ -72,6 +73,7 @@ class SchedulingApiSettings(BaseSettings):
         "trusted_gateway_sa_email",
         "id_token_audience",
         "clinic_clock_override",
+        "google_cloud_project",
         mode="before",
     )
     @classmethod
@@ -111,6 +113,14 @@ class SchedulingApiSettings(BaseSettings):
                 msg = (
                     "TRUSTED_GATEWAY_SA_EMAIL and ID_TOKEN_AUDIENCE are required "
                     "outside APP_ENV=local or when K_SERVICE is set."
+                )
+                raise ValueError(msg)
+            if self.otel_exporter == "otlp" and not self.otel_otlp_traces_endpoint.startswith(
+                "https://"
+            ):
+                msg = (
+                    "OTEL_OTLP_TRACES_ENDPOINT must use https:// outside APP_ENV=local "
+                    "or when K_SERVICE is set."
                 )
                 raise ValueError(msg)
         if self.clinic_clock_override is not None:

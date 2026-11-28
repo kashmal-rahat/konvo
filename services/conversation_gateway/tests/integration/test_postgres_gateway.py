@@ -505,3 +505,111 @@ async def test_cross_instance_typed_and_button_serialization_and_purge() -> None
             await sched_http.aclose()
             await handle1.dispose()
             await handle2.dispose()
+
+
+@pytest.mark.integration
+async def test_gateway_bootstrap_grants_enforces_runtime_role_privileges() -> None:
+    """S2: PG17 non-owner role can CRUD gateway tables and prepare ADK tables."""
+    from conversation_gateway.persistence.bootstrap_grants import apply_session_grants
+
+    runtime_role = "riverbend_gw_runtime"
+    migrate_role = "riverbend_db_migrate"
+    with PostgresContainer(POSTGRES_IMAGE) as pg:
+        db_url = _asyncpg_url(pg.get_connection_url())
+
+        admin_handle = await create_database_engine(
+            DatabaseConfig(database_url=db_url, statement_timeout_ms=5000)
+        )
+        try:
+            async with admin_handle.engine.begin() as conn:
+                db_name = str(await conn.scalar(text("SELECT current_database()")))
+                await conn.execute(
+                    text(
+                        f"CREATE ROLE \"{migrate_role}\" LOGIN PASSWORD 'migrate-pw' "
+                        "NOSUPERUSER NOCREATEDB NOCREATEROLE"
+                    )
+                )
+                await conn.execute(
+                    text(
+                        f"CREATE ROLE \"{runtime_role}\" LOGIN PASSWORD 'runtime-pw' "
+                        "NOSUPERUSER NOCREATEDB NOCREATEROLE"
+                    )
+                )
+                await conn.execute(
+                    text(
+                        f'GRANT CONNECT, CREATE ON DATABASE "{db_name}" '
+                        f'TO "{migrate_role}" WITH GRANT OPTION'
+                    )
+                )
+                await conn.execute(
+                    text(
+                        "GRANT USAGE, CREATE ON SCHEMA public "
+                        f'TO "{migrate_role}" WITH GRANT OPTION'
+                    )
+                )
+
+            migrate_url = (
+                f"postgresql+asyncpg://{migrate_role}:migrate-pw@"
+                f"{pg.get_container_host_ip()}:{pg.get_exposed_port(5432)}/{db_name}"
+            )
+            await asyncio.to_thread(_run_alembic, migrate_url, "upgrade", "head")
+
+            await apply_session_grants(
+                db_config=DatabaseConfig(database_url=migrate_url, statement_timeout_ms=5000),
+                db_name=db_name,
+                app_iam_user=runtime_role,
+            )
+
+            # Connect directly as the non-owner runtime role (not superuser)
+            runtime_url = (
+                f"postgresql+asyncpg://{runtime_role}:runtime-pw@"
+                f"{pg.get_container_host_ip()}:{pg.get_exposed_port(5432)}/{db_name}"
+            )
+            runtime_handle = await create_database_engine(
+                DatabaseConfig(database_url=runtime_url, statement_timeout_ms=5000)
+            )
+            try:
+                # 1. ADK DatabaseSessionService.prepare_tables() works under non-owner role
+                ss = DatabaseSessionService(db_engine=runtime_handle.engine)
+                await ss.prepare_tables()
+                created = await ss.create_session(
+                    app_name="riverbend_scheduler",
+                    user_id="grant-test-user",
+                    session_id="grant-test-session",
+                )
+                assert created.id == "grant-test-session"
+
+                # 2. Gateway chat_sessions and session_locks CRUD works under non-owner role
+                store = PostgresChatSessionStore(runtime_handle.engine)
+                await store.create(
+                    session_id="grant-test-session",
+                    session_ref_hash="a" * 64,
+                    now=FROZEN_NOW,
+                )
+                assert await store.get("grant-test-session") is not None
+                await store.touch(
+                    session_id="grant-test-session",
+                    now=FROZEN_NOW + timedelta(seconds=5),
+                )
+                await store.end(
+                    session_id="grant-test-session",
+                    now=FROZEN_NOW + timedelta(seconds=10),
+                )
+
+                locks = PostgresSessionLockStore(runtime_handle.engine)
+                lease = await locks.acquire(
+                    "grant-test-session", ttl_seconds=30, wait_timeout_seconds=1.0
+                )
+                await locks.release(lease)
+
+                # 3. Re-running apply_session_grants as non-superuser db_migrate AFTER ADK
+                #    created tables owned by runtime_role must stay idempotent!
+                await apply_session_grants(
+                    db_config=DatabaseConfig(database_url=migrate_url, statement_timeout_ms=5000),
+                    db_name=db_name,
+                    app_iam_user=runtime_role,
+                )
+            finally:
+                await runtime_handle.dispose()
+        finally:
+            await admin_handle.dispose()

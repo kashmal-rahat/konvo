@@ -1,0 +1,5 @@
+# Copy to gitignored backend.hcl and fill in your single GCP project's state bucket.
+# NEVER commit backend.hcl or real project IDs.
+bucket = "replace-with-your-gcp-project-id-tfstate"
+prefix = "riverbend/state"
+
