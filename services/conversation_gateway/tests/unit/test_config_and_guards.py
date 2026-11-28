@@ -179,3 +179,22 @@ def test_cors_allowed_origins_env_parses_csv_and_json(monkeypatch: pytest.Monkey
     monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "[not-valid-json")
     with pytest.raises(ValidationError, match="CORS_ALLOWED_ORIGINS"):
         GatewaySettings()
+
+
+@pytest.mark.unit
+def test_gateway_settings_project_priority_paygo_and_capacity_open_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("APP_ENV", "local")
+    monkeypatch.setenv("LLM_MODE", "stub")
+    monkeypatch.setenv("HASH_HMAC_KEY", "test-hash-key")
+    monkeypatch.setenv("SESSION_COOKIE_KEY", "test-cookie-key")
+    monkeypatch.setenv("GEMINI_PRIORITY_PAYGO", "true")
+    monkeypatch.setenv("CIRCUIT_BREAKER_CAPACITY_OPEN_SECONDS", "45.0")
+
+    gw_settings = GatewaySettings()
+    assert gw_settings.gemini_priority_paygo is True
+    assert gw_settings.circuit_breaker_capacity_open_seconds == 45.0
+    agent_settings = gw_settings.to_agent_settings()
+    assert agent_settings.gemini_priority_paygo is True
+    assert agent_settings.circuit_breaker_capacity_open_seconds == 45.0

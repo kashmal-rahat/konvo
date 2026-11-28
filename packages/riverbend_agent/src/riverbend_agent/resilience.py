@@ -20,6 +20,8 @@ import structlog
 from google.adk.models.base_llm import BaseLlm
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
+from google.genai import types
+from google.genai.errors import APIError
 from opentelemetry import metrics, trace
 from pydantic import ConfigDict, Field
 
@@ -48,6 +50,49 @@ DEFAULT_FIRST_TOKEN_TIMEOUT_SECONDS = 8.0
 DEFAULT_TURN_TIMEOUT_SECONDS = 30.0
 DEFAULT_COMMIT_GRACE_SECONDS = 5.0
 DEFAULT_RECONCILE_POLL_SECONDS = 0.2
+DEFAULT_CAPACITY_OPEN_DURATION_SECONDS = 60.0
+
+
+def is_capacity_error(exc: BaseException) -> bool:
+    """Return True for Vertex AI / Gemini HTTP 429 capacity errors (by type and code only)."""
+    return isinstance(exc, APIError) and exc.code == 429
+
+
+def _copy_http_options(http_options: types.HttpOptions) -> types.HttpOptions:
+    """Copy mutable containers on HttpOptions without deep-copying live HTTP clients."""
+    updates: dict[str, Any] = {}
+    for name in ("headers", "extra_body", "client_args", "async_client_args"):
+        value = getattr(http_options, name)
+        if value is not None:
+            updates[name] = dict(value)
+    if http_options.retry_options is not None:
+        updates["retry_options"] = http_options.retry_options.model_copy()
+    return http_options.model_copy(update=updates)
+
+
+def _clone_llm_request(llm_request: LlmRequest, *, model_name: str) -> LlmRequest:
+    """Clone an LlmRequest for ``model_name`` without mutating the caller's original request."""
+    copied_http_options = (
+        _copy_http_options(llm_request.config.http_options)
+        if llm_request.config.http_options is not None
+        else None
+    )
+    temp_config = llm_request.config.model_copy(update={"http_options": None})
+    temp_request = llm_request.model_copy(update={"config": temp_config, "tools_dict": {}})
+    cloned = temp_request.model_copy(deep=True)
+    cloned.model = model_name
+    cloned.tools_dict = dict(llm_request.tools_dict)
+    if copied_http_options is not None:
+        cloned.config.http_options = copied_http_options
+    return cloned
+
+
+def _extract_traffic_type(response: LlmResponse) -> str | None:
+    """Extract Vertex AI usage_metadata.traffic_type string if present."""
+    usage = response.usage_metadata
+    if usage is None or usage.traffic_type is None:
+        return None
+    return usage.traffic_type.value
 
 
 class TurnTimeoutError(TimeoutError):
@@ -128,6 +173,7 @@ class ModelCircuitBreaker:
         failure_threshold: int = 5,
         failure_window_seconds: float = 60.0,
         open_duration_seconds: float = 120.0,
+        capacity_open_duration_seconds: float = DEFAULT_CAPACITY_OPEN_DURATION_SECONDS,
         monotonic_fn: Callable[[], float] = time.monotonic,
     ) -> None:
         self._primary_model = primary_model
@@ -135,6 +181,8 @@ class ModelCircuitBreaker:
         self._failure_threshold = failure_threshold
         self._failure_window_seconds = failure_window_seconds
         self._open_duration_seconds = open_duration_seconds
+        self._capacity_open_duration_seconds = capacity_open_duration_seconds
+        self._active_open_duration_seconds = open_duration_seconds
         self._monotonic_fn = monotonic_fn
 
         self._state: CircuitState = CircuitState.CLOSED
@@ -193,7 +241,7 @@ class ModelCircuitBreaker:
         if self._state == CircuitState.OPEN:
             if (
                 self._opened_at is not None
-                and (now - self._opened_at) >= self._open_duration_seconds
+                and (now - self._opened_at) >= self._active_open_duration_seconds
             ):
                 self._transition(CircuitState.HALF_OPEN, reason="open_cooldown_elapsed")
                 self._half_open_probe_in_flight = True
@@ -222,12 +270,24 @@ class ModelCircuitBreaker:
         self._half_open_probe_in_flight = False
         if self._state == CircuitState.HALF_OPEN:
             self._opened_at = None
+            self._active_open_duration_seconds = self._open_duration_seconds
             self._transition(CircuitState.CLOSED, reason="half_open_probe_succeeded")
 
     def release_probe_on_cancel(self, *, is_half_open_probe: bool) -> None:
         """Release the half-open probe slot if an outer turn cancels the probe mid-flight."""
         if is_half_open_probe and self._state == CircuitState.HALF_OPEN:
             self._half_open_probe_in_flight = False
+
+    def record_capacity_failure(self, *, is_primary: bool) -> None:
+        """Immediately open the breaker for ``capacity_open_duration_seconds`` on primary 429."""
+        if not is_primary:
+            return
+        now = self._monotonic_fn()
+        self._half_open_probe_in_flight = False
+        self._opened_at = now
+        self._active_open_duration_seconds = self._capacity_open_duration_seconds
+        self._failure_timestamps.clear()
+        self._transition(CircuitState.OPEN, reason="capacity_exhausted")
 
     def record_failure(self, *, is_primary: bool) -> None:
         """Record a primary model error or first-token timeout; opens breaker at threshold."""
@@ -237,6 +297,7 @@ class ModelCircuitBreaker:
         if self._state == CircuitState.HALF_OPEN:
             self._half_open_probe_in_flight = False
             self._opened_at = now
+            self._active_open_duration_seconds = self._open_duration_seconds
             self._failure_timestamps.clear()
             self._transition(CircuitState.OPEN, reason="half_open_probe_failed")
             return
@@ -245,6 +306,7 @@ class ModelCircuitBreaker:
         self._failure_timestamps.append(now)
         if len(self._failure_timestamps) >= self._failure_threshold:
             self._opened_at = now
+            self._active_open_duration_seconds = self._open_duration_seconds
             self._failure_timestamps.clear()
             self._transition(CircuitState.OPEN, reason="failure_threshold_reached")
 
@@ -259,44 +321,105 @@ class CircuitBreakerLlm(BaseLlm):
     breaker: ModelCircuitBreaker
     first_token_timeout_seconds: float = Field(default=DEFAULT_FIRST_TOKEN_TIMEOUT_SECONDS, gt=0.0)
 
+    async def _run_model_stream(
+        self,
+        *,
+        target_llm: BaseLlm,
+        request: LlmRequest,
+        model_name: str,
+        stream: bool,
+    ) -> AsyncGenerator[LlmResponse]:
+        """Stream from one target LLM, enforcing first-token timeout and logging traffic_type."""
+        span = trace.get_current_span()
+        if span.is_recording():
+            span.set_attribute("riverbend.model_id", model_name)
+
+        last_traffic_type: str | None = None
+        async with contextlib.aclosing(
+            target_llm.generate_content_async(request, stream=stream)
+        ) as agen:
+            try:
+                async with asyncio.timeout(self.first_token_timeout_seconds):
+                    first_response = await anext(agen)
+            except StopAsyncIteration:
+                return
+
+            last_traffic_type = _extract_traffic_type(first_response) or last_traffic_type
+            yield first_response
+
+            async for response in agen:
+                last_traffic_type = _extract_traffic_type(response) or last_traffic_type
+                yield response
+
+            if last_traffic_type is not None:
+                logger.info(
+                    "model_traffic_type",
+                    model=model_name,
+                    traffic_type=last_traffic_type,
+                )
+
     async def generate_content_async(
         self,
         llm_request: LlmRequest,
         stream: bool = False,
     ) -> AsyncGenerator[LlmResponse]:
-        """Generate responses via primary or fallback model with first-token timeout enforcement."""
+        """Generate responses via primary or fallback model with immediate 429/timeout failover."""
         selection = self.breaker.select_model()
         target_llm = self.primary_llm if selection.is_primary else self.fallback_llm
+        target_request = _clone_llm_request(llm_request, model_name=selection.model_name)
 
-        span = trace.get_current_span()
-        if span.is_recording():
-            span.set_attribute("riverbend.model_id", selection.model_name)
-
-        agen = target_llm.generate_content_async(llm_request, stream=stream)
+        yielded_any = False
         recorded_outcome = False
         try:
             try:
-                async with asyncio.timeout(self.first_token_timeout_seconds):
-                    first_response = await anext(agen)
-            except StopAsyncIteration:
-                self.breaker.record_success(is_primary=selection.is_primary)
-                recorded_outcome = True
-                return
-            except TimeoutError:
-                self.breaker.record_failure(is_primary=selection.is_primary)
-                recorded_outcome = True
-                raise
-            except Exception:
-                self.breaker.record_failure(is_primary=selection.is_primary)
-                recorded_outcome = True
-                raise
+                async with contextlib.aclosing(
+                    self._run_model_stream(
+                        target_llm=target_llm,
+                        request=target_request,
+                        model_name=selection.model_name,
+                        stream=stream,
+                    )
+                ) as model_stream:
+                    async for response in model_stream:
+                        yielded_any = True
+                        yield response
+            except Exception as exc:
+                if (
+                    selection.is_primary
+                    and not yielded_any
+                    and (is_capacity_error(exc) or isinstance(exc, TimeoutError))
+                ):
+                    self.breaker.record_capacity_failure(is_primary=True)
+                    recorded_outcome = True
+                    fallback_model = self.breaker.fallback_model
+                    fallback_request = _clone_llm_request(llm_request, model_name=fallback_model)
+                    try:
+                        async with contextlib.aclosing(
+                            self._run_model_stream(
+                                target_llm=self.fallback_llm,
+                                request=fallback_request,
+                                model_name=fallback_model,
+                                stream=stream,
+                            )
+                        ) as fallback_stream:
+                            async for fb_response in fallback_stream:
+                                yield fb_response
+                    except Exception:
+                        logger.warning(
+                            "model_capacity_fallback",
+                            from_model=self.breaker.primary_model,
+                            to_model=fallback_model,
+                            result="error",
+                        )
+                        raise
+                    logger.warning(
+                        "model_capacity_fallback",
+                        from_model=self.breaker.primary_model,
+                        to_model=fallback_model,
+                        result="ok",
+                    )
+                    return
 
-            yield first_response
-
-            try:
-                async for response in agen:
-                    yield response
-            except Exception:
                 self.breaker.record_failure(is_primary=selection.is_primary)
                 recorded_outcome = True
                 raise
@@ -308,8 +431,6 @@ class CircuitBreakerLlm(BaseLlm):
                 self.breaker.release_probe_on_cancel(
                     is_half_open_probe=selection.is_half_open_probe
                 )
-            with contextlib.suppress(Exception):
-                await agen.aclose()
 
 
 async def run_with_turn_budget[T](

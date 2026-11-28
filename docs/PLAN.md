@@ -38,7 +38,7 @@ flowchart LR
     GW[conversation-gateway<br/>Cloud Run · FastAPI · ADK Runner<br/>serves widget + demo page · access-code gate · in-app rate limits]
     API[scheduling-api<br/>Cloud Run · FastAPI · IAM-only invoker: gateway SA]
     SQL[(Cloud SQL Postgres 17<br/>private IP · IAM auth<br/>db: scheduling, db: agent_sessions)]
-    GEM[Gemini on Agent Platform<br/>multi-region 'us' endpoint]
+    GEM[Gemini on Agent Platform<br/>global endpoint by default; 'us' if US residency required]
     MA[Model Armor<br/>us-central1 regional endpoint]
     SM[Secret Manager]
   end
@@ -107,8 +107,9 @@ How we pin it:
 
 | Role | Model | Why |
 |---|---|---|
-| Agent reasoning (text) | **`gemini-4-hydrogen`** (GA 2026-11-12) | Built for fast agentic and tool-calling work; 1M context. `thinking_level=LOW` keeps latency low. Note that `MINIMAL` returns HTTP 400 on this model. |
-| Fallback / A-B candidate | `gemini-3.8-flash` (GA, mature) | Proven and cheaper, and served on the same `us` multi-region. The circuit breaker switches to it (§5.7). |
+| Agent reasoning (text — assessment main model) | **`gemini-3.8-flash`** (GA, mature) | Assessment main model on `GOOGLE_CLOUD_LOCATION=global`, selected because `gemini-4-hydrogen` returned sustained HTTP 429s on both `us` and `global` in 2026-11-28 live probes and testing. Cloud Billing lists the same token price (\$1.65 / \$8.25 per 1M input/output tokens) as Hydrogen. |
+| Intended primary model (to re-test in M9) | `gemini-4-hydrogen` (GA 2026-11-12) | Remains the intended production model (fast agentic tool calling, 1M context, `thinking_level=LOW`; `MINIMAL` returns HTTP 400) and default in code; re-tested in M9 once Vertex AI capacity stabilizes. |
+| Fallback (assessment backup) | `gemini-3.5-flash-lite` (GA) | Verified in Spike 1, Spike 1b (`gemini-3.8-flash` → `gemini-3.5-flash-lite` handoff), and the 15-turn guardrail suite on `global`. The circuit breaker switches to it on primary 429 or first-token timeout (§5.7). |
 | Pre-screen classifier (emergency and medical-advice intent) | `gemini-3.5-flash-lite` plus a deterministic keyword layer | A cheap, fast second opinion before the main model sees the turn. |
 | Prompt-injection / jailbreak screening | Model Armor | A managed service called from the same callback. |
 | Eval judge | `gemini-4-carbon` | A different, stronger model than the one under test, which avoids self-grading bias. |
@@ -120,8 +121,8 @@ How models are selected and configured:
 - The Hydrogen choice is **confirmed by a Phase 0 eval bake-off**. Hydrogen and 3.8-flash run the full evalset 3 times each. The scorecard covers task success, tool-trajectory accuracy, refusal correctness, p50/p95 time to first token, and cost per conversation.
 - Gemini 4 Neon is excluded. It is listed on Agent Platform (`global`, `us`, `eu`), but only "to verified enterprise customers in select regions". It is not in the GA model list, and Google's HIPAA guidance says not to use pre-GA offerings with patient data. Its frontier-level reasoning also isn't needed for about 11 tools.
 - **Two location settings, not one.** Current model pages list Hydrogen, 3.8-flash and 3.5-flash-lite only on `global` and the `us`/`eu` multi-regions, not on `us-central1`.
-  - `GOOGLE_CLOUD_LOCATION=us` is the Gemini endpoint (`aiplatform.us.rep.googleapis.com`). It keeps processing in the US, which `global` would not.
-  - `GCP_REGION=us-central1` is for Cloud Run, Cloud SQL, Model Armor and, in Part 2, the Live models, which need a regional endpoint.
+  - `GOOGLE_CLOUD_LOCATION=global` is the standing default Gemini endpoint (`aiplatform.googleapis.com`) because `us` capacity for Hydrogen was insufficient in testing. If a hospital client requires US data residency, switch to `GOOGLE_CLOUD_LOCATION=us` (`aiplatform.us.rep.googleapis.com`) with a model that has sufficient `us` capacity.
+  - `GCP_REGION=us-central1` stays a US region for Cloud Run, Cloud SQL, Model Armor and, in Part 2, the Live models, which need a regional endpoint.
 
 ### 3.4 Storage: Cloud SQL for PostgreSQL 17
 - **Double-booking is made impossible at the database level.** An exclusion constraint does it: `EXCLUDE USING gist (resource_id WITH =, tstzrange(starts_at, ends_at, '[)') WITH &&) WHERE (status <> 'cancelled')`. No application-level race condition can get past it. This is the main reason for choosing Postgres over Firestore.
@@ -145,7 +146,7 @@ Cloud Run was chosen over Agent Platform's Agent Runtime (formerly Agent Engine)
 - The web chat needs its own HTTP surface: SSE streaming, cookie sessions, CSRF protection, widget serving and custom rate limits. Cloud Run gives full control over all of that.
 - The Part 2 voice channel needs WebSockets and long-lived workers. ADK's LiveKit guide documents Cloud Run with `--no-cpu-throttling` and `--min-instances=1`.
 - One platform for both services means one IAM model, one network setup and one deployment pipeline. Networking (revision 5, [ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)):
-  - Both services use **Direct VPC egress (`PRIVATE_RANGES_ONLY`)** on a `/26`+ subnet, **only** so they can reach the private-IP Cloud SQL instance. Gemini (`aiplatform.us.rep.googleapis.com`), Model Armor (`modelarmor.<region>.rep.googleapis.com`) and `scheduling-api`'s `*.run.app` URL are reached over Google's standard public endpoints, not the VPC. No Cloud DNS private zone for `run.app` and no Private Google Access are required.
+  - Both services use **Direct VPC egress (`PRIVATE_RANGES_ONLY`)** on a `/26`+ subnet, **only** so they can reach the private-IP Cloud SQL instance. Gemini (`aiplatform.googleapis.com` on `global` by default, or `aiplatform.us.rep.googleapis.com` when `us` is configured), Model Armor (`modelarmor.<region>.rep.googleapis.com`) and `scheduling-api`'s `*.run.app` URL are reached over Google's standard public endpoints, not the VPC. No Cloud DNS private zone for `run.app` and no Private Google Access are required.
   - `scheduling-api` uses **ingress `all` with IAM-only invocation**: the only principal holding `roles/run.invoker` on it is the `conversation-gateway` service account, set through an **authoritative** Terraform IAM policy (never `allUsers` or `allAuthenticatedUsers`). Cloud Run rejects calls without a valid Google identity token for an authorised principal before they reach the container, and the service also verifies the caller's ID token itself (M4, §6).
   - Rejected alternative (revision 4): internal-only ingress, which per current Cloud Run docs needs the caller's traffic to "route through a VPC network that's considered internal" (here, Private Google Access plus a private DNS zone resolving `run.app` to `private.googleapis.com`). It adds a network layer of defence but is the most fragile part of the setup. It remains the documented production hardening path before real patient data (§3.7, §14).
 - Cloud Run is covered by the Google Cloud BAA. `max-instances` caps compute spend on the public gateway URL.
@@ -417,7 +418,7 @@ The tools take only what they need. Patient data passes as arguments and stays o
   - Whole turn: **30 s hard cancel** (`asyncio.timeout(30)`), guaranteeing no live turn outlives the 45 s session lease
   - **Commit write protection:** `commit_pending_action` and the gateway's button commit are shielded from mid-flight turn cancellation (`asyncio.shield` with a dedicated 5 s write/reconciliation grace deadline, well inside the 45 s lease). If a write outcome is unknown after a timeout or cancel, the caller reconciles by retrying with the **same `Idempotency-Key`** (treating `409 idempotency_in_progress` as "wait briefly and retry within the 5 s grace window") before updating `pending_action` and `last_action_outcome`; if reconciliation still cannot confirm the outcome, it tells the patient the status could not be confirmed (never falsely claiming a write failed when it may have succeeded).
 - **Retries:** API client reads retry twice with jittered backoff. Mutations retry only with the same `Idempotency-Key`.
-- **Model failover:** a **per-instance** circuit breaker on the primary model opens after 5 consecutive errors or timeouts within 60 s, and moves traffic to `AGENT_FALLBACK_MODEL` for 2 minutes, then half-opens. Keeping breaker state per instance avoids per-turn DB writes and is documented in `docs/ARCHITECTURE.md`. The `model_id` on each trace shows which model served the turn.
+- **Model failover:** a **per-instance** circuit breaker on the primary model (`CircuitBreakerLlm`) switches immediately within the same turn to `AGENT_FALLBACK_MODEL` (using a cloned `LlmRequest` with `.model` set to the fallback model, zero primary retries) when the primary fails before the first yielded response with HTTP `429` (`APIError` `code == 429`) or a first-token `TimeoutError`, holding that instance on `AGENT_FALLBACK_MODEL` for `CIRCUIT_BREAKER_CAPACITY_OPEN_SECONDS` (default 60 s) before a single half-open probe. Non-429, non-timeout errors keep the 5-consecutive-failures-in-60 s threshold and open for 120 s; mid-stream errors after the first response never switch models. Optional Vertex AI Priority PayGo headers (`GEMINI_PRIORITY_PAYGO`, default `false`) are plumbed on agent model calls only (never the Flash-Lite classifier or eval judge) and `usage_metadata.traffic_type` is logged once per model response. Keeping breaker state per instance avoids per-turn DB writes and is documented in `docs/ARCHITECTURE.md`. The `model_id` on each trace shows which model served the turn.
 - **Degraded UX:** if both models or the scheduling API are unavailable, the gateway skips the model and returns a fixed message with the phone number and office hours. The widget shows a non-blocking banner. Static FAQ answers (hours, address, parking, phone) are served straight from the clinic catalogue, so they still work during a model outage.
 
 ---
@@ -478,7 +479,7 @@ Controls:
     - No explicit context caches are created.
   - Use no Grounding with Google Search, and no Live session resumption (see §5.6).
   - Confirm the hospital's agreement exempts it from abuse-monitoring prompt logging. Google's docs say Cloud Master Agreement customers are exempt by default.
-- Data stays in the US: compute in `us-central1`, Gemini on the `us` multi-region. Google's default AES-256 encryption at rest protects Cloud SQL and Cloud Logging buckets (satisfying HIPAA encryption at rest). Direct VPC egress (`PRIVATE_RANGES_ONLY`) isolates private-IP Cloud SQL traffic while using standard Google API endpoints for Gemini (`us`), Model Armor (`us-central1`) and the IAM-protected `scheduling-api` URL. External HTTPS LB + Cloud Armor + CDN, VPC-SC + PSC (requires a GCP Organization), CMEK, and a network layer in front of `scheduling-api` are documented in `docs/ARCHITECTURE.md` as the production hardening path.
+- Compute and storage stay in the US (`us-central1`); Gemini uses `GOOGLE_CLOUD_LOCATION=global` by default because `us` capacity for Hydrogen was insufficient in testing, and switches to `us` (`aiplatform.us.rep.googleapis.com`) with a model that has `us` capacity when US data residency is required. Project-level `cacheConfig` (`EPHEMERAL`) applies across all regions including `global`. Google's default AES-256 encryption at rest protects Cloud SQL and Cloud Logging buckets (satisfying HIPAA encryption at rest). Direct VPC egress (`PRIVATE_RANGES_ONLY`) isolates private-IP Cloud SQL traffic while using standard Google API endpoints for Gemini (`global` default, or `us`), Model Armor (`us-central1`) and the IAM-protected `scheduling-api` URL. External HTTPS LB + Cloud Armor + CDN, VPC-SC + PSC (requires a GCP Organization), CMEK, and a network layer in front of `scheduling-api` are documented in `docs/ARCHITECTURE.md` as the production hardening path.
 - **Access control is identity-based, not network-based, in v1** ([ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)). HIPAA 164.312(a) (access control) and (e) (transmission security) are met by Cloud Run IAM, in-service ID-token verification, patient verification tokens and TLS on every hop. This is an engineering judgement to confirm with the hospital's security officer before real patient data; restoring the network layer is the documented upgrade.
 - Least-privilege service accounts per service. **Workload Identity Federation** for GitHub; no service-account keys anywhere (enforced by a CI check and a key-creation alert, §3.7).
 - The public chat requires the shared access code at session creation (§6). It limits who can reach the agent during the synthetic-data phase. It is not patient authentication; patient verification (§4.4) still gates every appointment read and change.
@@ -606,7 +607,7 @@ unit ─────────┤  layers 1, 2, 5, 6  (no network, < 2 min)
 integration ──┤  layer 3 (Testcontainers), layer 4 (Schemathesis)
 widget ───────┤  vitest, axe, playwright (docker compose)
 evals-live ───┘  layer 7, full evalset × 1 run, sharded (xdist). WIF auth (google-github-actions/auth),
-                 Gemini on the 'us' multi-region; needs: unit
+                 Gemini on GOOGLE_CLOUD_LOCATION (global default; 'us' if US residency required); needs: unit
                  (scoped SA: aiplatform.user only, same single GCP project). main and nightly: num_runs=5 + pass^k report
 report ─────── merges JUnit + coverage + eval summaries, uploads them, posts the job summary
 build (main) ─ docker buildx, SBOM (syft), provenance attestation, push to Artifact Registry
@@ -648,7 +649,7 @@ konvo/
 
 `.env.example` (placeholders only):
 - `APP_ENV=local`, `LLM_MODE=live` (set `stub` explicitly in local compose/tests only)
-- `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION=us` (Gemini multi-region), `GCP_REGION=us-central1` (Cloud Run, Cloud SQL, Model Armor, Live), `GOOGLE_GENAI_USE_ENTERPRISE=TRUE`
+- `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION=global` (Gemini endpoint; set `us` if US data residency is required), `GCP_REGION=us-central1` (Cloud Run, Cloud SQL, Model Armor, Live), `GOOGLE_GENAI_USE_ENTERPRISE=TRUE`
 - `AGENT_MODEL=gemini-4-hydrogen`, `AGENT_FALLBACK_MODEL=gemini-3.8-flash`, `SCREEN_MODEL`, `EVAL_JUDGE_MODEL`
 - `CLOUD_SQL_INSTANCE` (connection name), `DB_IAM_USER`, `SCHEDULING_DB_NAME`, `SESSION_DB_NAME`, `SCHEDULING_API_URL`. There is no password and no static URL in production. A `DATABASE_URL` override exists for local docker compose only.
 - `SLOT_TOKEN_HMAC_KEY`, `APPOINTMENT_TOKEN_HMAC_KEY`, `HASH_HMAC_KEY`, `SESSION_COOKIE_KEY`
@@ -676,15 +677,15 @@ konvo/
 ## 13. Open items to verify in Phase 0
 
 1. **BAA coverage** against the hospital's executed BAA. The product-level list is confirmed (§7). Still to confirm: whether newly GA models (Hydrogen, GA 2026-11-12) are covered, and the abuse-monitoring exemption under the hospital's agreement.
-2. **Hydrogen on the `us` multi-region.** Model pages list `global`, `us` and `eu` only. Confirm quota and latency there, and confirm that `cacheConfig` disables durable caching for Hydrogen (ZDR, §7).
+2. **Hydrogen endpoint and ZDR.** Model pages list Hydrogen on `global`, `us` and `eu`. Testing showed `us` capacity for Hydrogen was insufficient, so `global` is the standing default (switch to `us` with a model that has `us` capacity if US data residency is required). Confirm quota and latency on `global`, and confirm that project-level `cacheConfig` (`EPHEMERAL`) applies to `global` as well as regional endpoints (ZDR, §7).
 3. **The exact ADK pin** (≥ 2.13.0; currently 2.15.1). Tool confirmation is settled: ADK's built-in confirmation is rejected (§5.3).
 4. **Cloud SQL Python Connector with asyncpg and `enable_iam_auth=True`**, passed to `DatabaseSessionService(db_engine=...)`. Google's IAM-login samples show pg8000 only. The fallback is the Auth Proxy sidecar with `--auto-iam-authn`.
 5. **A one-day `CascadeLive` prototype under both `run_async` and `run_live`.** It checks:
    - which ADK callbacks fire, including whether the inner text model fires the model callbacks
    - that `policy/` screening works from the transcript and `LiveEgress` hooks
    - time to first audio
-6. **Eval criteria that call the Gen AI evals service** (`safety_v1`, `multi_turn_*`): authentication from GitHub Actions through WIF with `GOOGLE_CLOUD_LOCATION=us`, and whether that service accepts the multi-region location or needs a regional one. If it needs a regional one, eval jobs set a separate location for it.
-7. **Direct VPC egress (`PRIVATE_RANGES_ONLY`) + standard Google API endpoints:** confirm `aiplatform.us.rep.googleapis.com`, `modelarmor.us-central1.rep.googleapis.com` and the IAM-protected `scheduling-api` `*.run.app` URL are reachable alongside private-IP Cloud SQL from Cloud Run, and that `scheduling-api` refuses unauthenticated callers and callers using any other service account (verified in M10).
+6. **Eval criteria that call the Gen AI evals service** (`safety_v1`, `multi_turn_*`): authentication from GitHub Actions through WIF with `GOOGLE_CLOUD_LOCATION=global` (or `us` if configured), and whether that service accepts `global` or needs a regional location. If it needs a regional one, eval jobs set a separate location for it.
+7. **Direct VPC egress (`PRIVATE_RANGES_ONLY`) + standard Google API endpoints:** confirm Gemini (`aiplatform.googleapis.com` on `global`, or `aiplatform.us.rep.googleapis.com` on `us`), `modelarmor.us-central1.rep.googleapis.com` and the IAM-protected `scheduling-api` `*.run.app` URL are reachable alongside private-IP Cloud SQL from Cloud Run, and that `scheduling-api` refuses unauthenticated callers and callers using any other service account (verified in M10).
 8. **Text-only history after a button commit:** confirm that Hydrogen accepts a history with gateway-written `model` text events, and keeps answering coherently on the next typed turn.
 
 ## 14. Assumptions to record in `docs/ASSUMPTIONS.md` (gaps in the brief)

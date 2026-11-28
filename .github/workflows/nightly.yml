@@ -87,7 +87,7 @@ jobs:
         env:
           TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
           TF_VAR_gcp_region: ${{ vars.GCP_REGION }}
-          TF_VAR_genai_location: ${{ vars.GENAI_LOCATION || 'us' }}
+          TF_VAR_genai_location: ${{ vars.GENAI_LOCATION || 'global' }}
           TF_VAR_github_repository: ${{ github.repository }}
           TF_VAR_scheduling_api_image: ${{ vars.SCHEDULING_API_IMAGE }}
           TF_VAR_conversation_gateway_image: ${{ vars.CONVERSATION_GATEWAY_IMAGE }}
@@ -113,7 +113,7 @@ jobs:
         env:
           TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
           TF_VAR_gcp_region: ${{ vars.GCP_REGION }}
-          TF_VAR_genai_location: ${{ vars.GENAI_LOCATION || 'us' }}
+          TF_VAR_genai_location: ${{ vars.GENAI_LOCATION || 'global' }}
           TF_VAR_github_repository: ${{ github.repository }}
           TF_VAR_scheduling_api_image: ${{ vars.SCHEDULING_API_IMAGE }}
           TF_VAR_conversation_gateway_image: ${{ vars.CONVERSATION_GATEWAY_IMAGE }}

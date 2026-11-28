@@ -257,6 +257,7 @@ async def test_flash_lite_safety_classifier_parses_structured_json_and_enforces_
     assert recorded_calls[0]["model"] == "gemini-3.5-flash-lite"
     # Rules live in system_instruction; user text is wrapped in explicit delimiters
     assert getattr(recorded_calls[0]["config"], "system_instruction", None)
+    assert getattr(recorded_calls[0]["config"], "http_options", None) is None
     assert "<user_message>" in recorded_calls[0]["contents"]
     assert "</user_message>" in recorded_calls[0]["contents"]
     assert "Should I take ibuprofen?" in recorded_calls[0]["contents"]

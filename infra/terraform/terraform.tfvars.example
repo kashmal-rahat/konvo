@@ -3,7 +3,8 @@
 
 project_id        = "your-gcp-project-id"
 gcp_region        = "us-central1"
-genai_location    = "us"
+# `global` by default; set "us" if US data residency is required (after confirming `us` model capacity)
+genai_location    = "global"
 github_repository = "your-github-owner/your-repo"
 
 # Digest-pinned images pushed to Artifact Registry in your single GCP project
@@ -13,6 +14,11 @@ conversation_gateway_image = "us-central1-docker.pkg.dev/your-gcp-project-id/riv
 # Hardening flag (default false in v1; tested live once in M10 and verified in CI plan with true)
 enable_sql_ha           = false
 sql_deletion_protection = true
+
+# Assessment-readiness flags (defaults: false / 0; set true / 1 in gitignored terraform.tfvars during assessment week)
+gemini_priority_paygo        = false
+gateway_min_instances        = 0
+scheduling_api_min_instances = 0
 
 # Always-on cost guardrail (alongside Cloud Run max-instances and per-session/per-IP limits)
 billing_account_id    = "000000-000000-000000"

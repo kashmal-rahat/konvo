@@ -31,3 +31,26 @@ Executed live against the single GCP project (`GOOGLE_CLOUD_LOCATION=us`, `GOOGL
 * Button commits incur zero LLM token cost and zero model latency.
 * Subsequent typed turns remain conversationally coherent across multi-step booking/reschedule/cancel/confirm/replace flows.
 
+## Addendum: Cross-Model History Verification (`gemini-4-hydrogen` → `gemini-3.8-flash`, 2026-11-29)
+
+Because the per-instance circuit breaker switches a session mid-conversation from `gemini-4-hydrogen` to `gemini-3.8-flash` on a primary `429` or first-token timeout, we verified that `gemini-3.8-flash` accepts prior `gemini-4-hydrogen` tool-calling turns (including `thought_signature` parts) plus gateway text-only button-commit events using [`docs/adr/spikes/spike1b_cross_model_history.py`](spikes/spike1b_cross_model_history.py) on `GOOGLE_CLOUD_LOCATION=global` (`GOOGLE_GENAI_USE_ENTERPRISE=TRUE`, `BuiltInPlanner(ThinkingConfig(thinking_level=LOW, include_thoughts=False))`):
+
+```text
+Config: location=global, primary=gemini-4-hydrogen, fallback=gemini-3.8-flash, priority_paygo=False
+    [gemini-4-hydrogen] call attempt 1/15 HTTP=200 in 3.31s traffic_type=ON_DEMAND thought_signatures=1
+    [gemini-4-hydrogen] call attempt 1/15 HTTP=200 in 1.00s traffic_type=ON_DEMAND thought_signatures=1
+Turn 1 [gemini-4-hydrogen] HTTP=200 (4.51s) tools=['fake_propose_booking'] traffic_type=['ON_DEMAND', 'ON_DEMAND']: I have prepared the following booking proposal: Book Follow-up Visit on Tue Dec 1 10:30 AM MST for Jane Doe. Please confirm if you would like me to proceed.
+Session history before switch: 6 events, 2 part(s) with thought_signature
+Turn 2 [gemini-3.8-flash] HTTP=200 (4.13s) tools=['fake_get_clinic_hours'] traffic_type=['ON_DEMAND', 'ON_DEMAND']: Your confirmation code is **7KQ4-M2XD**.
+
+Our office hours are:
+- Mon–Wed & Fri: 8:00 AM – 5:00 PM
+- Thu: 8:00 AM – 7:00 PM
+- Sat: 9:00 AM – 1:00 PM (Mountain Time)
+- Sun: Closed
+SPIKE 1B PASSED (cross-model Hydrogen -> Flash history accepted, 0 errors)
+```
+
+**Observed result:** HTTP 200 on both models, zero `thought_signature` or HTTP 400 errors; `gemini-3.8-flash` accepted 6 prior events (including 2 parts with `thought_signature` from Hydrogen plus gateway text-only button-commit events), recalled `7KQ4-M2XD`, and invoked `fake_get_clinic_hours` cleanly.
+
+

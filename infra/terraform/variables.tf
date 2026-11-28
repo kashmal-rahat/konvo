@@ -19,9 +19,9 @@ variable "gcp_region" {
 }
 
 variable "genai_location" {
-  description = "Multi-region Vertex AI / Agent Platform location for Gemini models (must stay 'us' for US residency)."
+  description = "Vertex AI / Agent Platform location for Gemini models (`global` by default; set `us` if US data residency is required, after confirming the chosen model has `us` capacity)."
   type        = string
-  default     = "us"
+  default     = "global"
 }
 
 variable "github_repository" {
@@ -84,16 +84,44 @@ variable "screen_model" {
   default     = "gemini-3.5-flash-lite"
 }
 
+variable "gemini_priority_paygo" {
+  description = "Enable Vertex AI Priority PayGo headers on conversation-gateway agent model calls (1.8x token cost; off by default)."
+  type        = bool
+  default     = false
+}
+
 variable "gateway_max_instances" {
   description = "Upper bound on conversation-gateway Cloud Run instances (cost guardrail)."
   type        = number
   default     = 5
 }
 
+variable "gateway_min_instances" {
+  description = "Minimum warm Cloud Run instances for conversation-gateway (0 scales to zero; 1 eliminates cold starts)."
+  type        = number
+  default     = 0
+
+  validation {
+    condition     = var.gateway_min_instances >= 0 && var.gateway_min_instances <= var.gateway_max_instances && var.gateway_min_instances == floor(var.gateway_min_instances)
+    error_message = "gateway_min_instances must be an integer between 0 and gateway_max_instances."
+  }
+}
+
 variable "scheduling_api_max_instances" {
   description = "Upper bound on scheduling-api Cloud Run instances (cost guardrail)."
   type        = number
   default     = 5
+}
+
+variable "scheduling_api_min_instances" {
+  description = "Minimum warm Cloud Run instances for scheduling-api (0 scales to zero; 1 eliminates cold starts)."
+  type        = number
+  default     = 0
+
+  validation {
+    condition     = var.scheduling_api_min_instances >= 0 && var.scheduling_api_min_instances <= var.scheduling_api_max_instances && var.scheduling_api_min_instances == floor(var.scheduling_api_min_instances)
+    error_message = "scheduling_api_min_instances must be an integer between 0 and scheduling_api_max_instances."
+  }
 }
 
 variable "cors_allowed_origins" {

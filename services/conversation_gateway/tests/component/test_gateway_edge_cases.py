@@ -1442,3 +1442,103 @@ async def test_typed_turn_commit_outcome_classification_f4(
     outcomes = [kw for ev, kw in recorded if ev == "chat_turn_outcome"]
     assert len(outcomes) == 1
     assert outcomes[0]["result"] == expected_result
+
+
+@pytest.mark.unit
+async def test_primary_429_followed_by_fallback_429_logs_degraded_and_outcome_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """(d) Primary 429 -> fallback 429 raises to gateway degraded mode & chat_turn_outcome error."""
+    from collections.abc import AsyncGenerator
+
+    from google.adk.models.base_llm import BaseLlm
+    from google.adk.models.google_llm import _ResourceExhaustedError
+    from google.adk.models.llm_request import LlmRequest
+    from google.adk.models.llm_response import LlmResponse
+    from google.genai.errors import ClientError
+    from pydantic import ConfigDict
+
+    from conversation_gateway.chat import service as chat_service_mod
+    from conversation_gateway.chat.service import TurnRequestContext
+    from riverbend_agent.resilience import CircuitBreakerLlm, ModelCircuitBreaker
+
+    recorded: list[tuple[str, dict[str, object]]] = []
+
+    class _SpyLogger:
+        def info(self, event: str, **kwargs: object) -> None:
+            recorded.append((event, dict(kwargs)))
+
+        def warning(self, event: str, **kwargs: object) -> None:
+            recorded.append((event, dict(kwargs)))
+
+        def error(self, event: str, **kwargs: object) -> None:
+            recorded.append((event, dict(kwargs)))
+
+    monkeypatch.setattr(chat_service_mod, "logger", _SpyLogger())
+
+    class _Always429Llm(BaseLlm):
+        model_config = ConfigDict(arbitrary_types_allowed=True)
+        calls: int = 0
+
+        async def generate_content_async(
+            self,
+            llm_request: LlmRequest,
+            stream: bool = False,
+        ) -> AsyncGenerator[LlmResponse]:
+            _ = (llm_request, stream)
+            self.calls += 1
+            if self.calls < 0:  # pragma: no cover
+                yield LlmResponse()
+            ce = ClientError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}})
+            raise _ResourceExhaustedError(ce)
+
+    primary = _Always429Llm(model="gemini-4-hydrogen")
+    fallback = _Always429Llm(model="gemini-3.8-flash")
+    breaker = ModelCircuitBreaker(
+        primary_model="gemini-4-hydrogen",
+        fallback_model="gemini-3.8-flash",
+        capacity_open_duration_seconds=60.0,
+    )
+    wrapper = CircuitBreakerLlm(
+        model="gemini-4-hydrogen",
+        primary_llm=primary,
+        fallback_llm=fallback,
+        breaker=breaker,
+        first_token_timeout_seconds=1.0,
+    )
+
+    clock = FixedClock(FROZEN_NOW)
+    api_client, _ = _make_scheduling_client(clock)
+    app = create_app(
+        _settings(llm_mode="live"),
+        api_client=api_client,
+        clock=clock,
+        model=wrapper,
+        classifier=NoopSafetyClassifier(),
+        model_armor=NoopModelArmorScreener(),
+    )
+    gw = app.state.container
+    sid = "both-429-sess"
+    await gw.chat_service.ensure_adk_session(sid)
+    lease = await gw.chat_service.acquire_turn_lease(sid)
+    chunks = [
+        c
+        async for c in gw.chat_service.stream_text_turn(
+            ctx=TurnRequestContext(
+                session_id=sid, session_ref_hash="a" * 64, client_ip_hash="b" * 64
+            ),
+            user_text="What are your hours?",
+            lease=lease,
+        )
+    ]
+
+    assert primary.calls == 1
+    assert fallback.calls == 1
+    assert any('"degraded":true' in c for c in chunks)
+    degraded_events = [kw for ev, kw in recorded if ev == "chat_turn_degraded_fallback"]
+    assert len(degraded_events) == 1
+    assert degraded_events[0]["error_type"] == "_ResourceExhaustedError"
+    outcomes = [kw for ev, kw in recorded if ev == "chat_turn_outcome"]
+    assert len(outcomes) == 1
+    assert outcomes[0]["result"] == "error"
+    assert outcomes[0]["degraded"] is True

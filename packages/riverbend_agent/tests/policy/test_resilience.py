@@ -144,15 +144,18 @@ def test_circuit_breaker_transitions_closed_open_half_open_and_rolling_window() 
 
 
 async def test_circuit_breaker_llm_enforces_first_token_timeout_and_fails_over() -> None:
-    """Slow first token triggers TimeoutError within budget and opens breaker to fallback."""
+    """Slow primary first token times out within budget and immediately switches to fallback."""
+    now = [3000.0]
     primary = FakeStreamingLlm(model="gemini-4-hydrogen", first_chunk_delay=0.5)
     fallback = FakeStreamingLlm(model="gemini-3.8-flash", chunks=["from fallback"])
     breaker = ModelCircuitBreaker(
         primary_model="gemini-4-hydrogen",
         fallback_model="gemini-3.8-flash",
-        failure_threshold=2,
+        failure_threshold=5,
         failure_window_seconds=60.0,
         open_duration_seconds=120.0,
+        capacity_open_duration_seconds=60.0,
+        monotonic_fn=lambda: now[0],
     )
     wrapper = CircuitBreakerLlm(
         model="gemini-4-hydrogen",
@@ -162,20 +165,61 @@ async def test_circuit_breaker_llm_enforces_first_token_timeout_and_fails_over()
         first_token_timeout_seconds=0.08,
     )
 
-    for _ in range(2):
-        start = time.monotonic()
-        with pytest.raises(TimeoutError):
-            async for _chunk in wrapper.generate_content_async(LlmRequest(), stream=True):
-                pass
-        assert (time.monotonic() - start) < 0.3
-
-    assert breaker.state == CircuitState.OPEN
-    responses = [chunk async for chunk in wrapper.generate_content_async(LlmRequest(), stream=True)]
+    start = time.monotonic()
+    responses = [
+        chunk
+        async for chunk in wrapper.generate_content_async(
+            LlmRequest(model="gemini-4-hydrogen"), stream=True
+        )
+    ]
+    assert (time.monotonic() - start) < 0.3
+    assert _breaker_state(breaker) == CircuitState.OPEN
+    assert primary.call_count == 1
+    assert fallback.call_count == 1
     assert len(responses) == 1
     assert responses[0].content is not None
     assert responses[0].content.parts is not None
     assert responses[0].content.parts[0].text == "from fallback"
-    assert fallback.call_count == 1
+
+    # Next call within 60 s stays on fallback without calling primary
+    now[0] += 30.0
+    responses2 = [
+        chunk
+        async for chunk in wrapper.generate_content_async(
+            LlmRequest(model="gemini-4-hydrogen"), stream=True
+        )
+    ]
+    assert len(responses2) == 1
+    assert primary.call_count == 1
+    assert fallback.call_count == 2
+
+    # When fallback ALSO times out after a primary first-token timeout, TimeoutError propagates
+    slow_primary = FakeStreamingLlm(model="gemini-4-hydrogen", first_chunk_delay=0.5)
+    slow_fallback = FakeStreamingLlm(model="gemini-3.8-flash", first_chunk_delay=0.5)
+    breaker2 = ModelCircuitBreaker(
+        primary_model="gemini-4-hydrogen",
+        fallback_model="gemini-3.8-flash",
+        capacity_open_duration_seconds=60.0,
+    )
+    wrapper2 = CircuitBreakerLlm(
+        model="gemini-4-hydrogen",
+        primary_llm=slow_primary,
+        fallback_llm=slow_fallback,
+        breaker=breaker2,
+        first_token_timeout_seconds=0.06,
+    )
+
+    async def _drain_both_timeout() -> None:
+        async for _chunk in wrapper2.generate_content_async(
+            LlmRequest(model="gemini-4-hydrogen"), stream=True
+        ):
+            pass
+
+    with pytest.raises(TimeoutError):
+        await _drain_both_timeout()
+    assert slow_primary.call_count == 1
+    assert slow_fallback.call_count == 1
+    assert _breaker_state(breaker2) == CircuitState.OPEN
 
 
 async def test_run_with_turn_budget_hard_cancels_slow_turn() -> None:
@@ -588,3 +632,443 @@ async def test_shielded_commit_reraise_cancel_false_returns_reconciled_and_unkno
     task2.cancel()
     unknown_res = await task2
     assert unknown_res["status"] == "unknown"
+
+
+class RecordingStreamingLlm(BaseLlm):
+    """Fake BaseLlm recording every LlmRequest.model/headers and optional header mutation."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    chunks: list[str] = Field(default_factory=lambda: ["ok"])
+    raise_error: Exception | None = None
+    raise_after_first_chunk: Exception | None = None
+    mutate_headers: bool = False
+    traffic_type: types.TrafficType | None = None
+    recorded_models: list[str | None] = Field(default_factory=list)
+    recorded_headers: list[dict[str, str]] = Field(default_factory=list)
+    call_count: int = 0
+
+    async def generate_content_async(
+        self,
+        llm_request: LlmRequest,
+        stream: bool = False,
+    ) -> AsyncGenerator[LlmResponse]:
+        _ = stream
+        self.call_count += 1
+        self.recorded_models.append(llm_request.model)
+        if llm_request.config.http_options and llm_request.config.http_options.headers:
+            self.recorded_headers.append(dict(llm_request.config.http_options.headers))
+        else:
+            self.recorded_headers.append({})
+        if self.mutate_headers:
+            if llm_request.config.http_options is None:
+                llm_request.config.http_options = types.HttpOptions(headers={})
+            if llm_request.config.http_options.headers is None:
+                llm_request.config.http_options.headers = {}
+            llm_request.config.http_options.headers["x-goog-api-client"] = "mutated-by-primary"
+        if self.raise_error is not None:
+            raise self.raise_error
+        for idx, text in enumerate(self.chunks):
+            is_last = idx == len(self.chunks) - 1
+            usage = (
+                types.GenerateContentResponseUsageMetadata(traffic_type=self.traffic_type)
+                if self.traffic_type is not None
+                else None
+            )
+            yield LlmResponse(
+                content=types.Content(role="model", parts=[types.Part.from_text(text=text)]),
+                partial=(not is_last),
+                usage_metadata=usage,
+            )
+            if idx == 0 and self.raise_after_first_chunk is not None:
+                raise self.raise_after_first_chunk
+
+
+def _make_429_error(*, adk_wrapped: bool = True) -> Exception:
+    from google.adk.models.google_llm import _ResourceExhaustedError
+    from google.genai.errors import ClientError
+
+    ce = ClientError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}})
+    return _ResourceExhaustedError(ce) if adk_wrapped else ce
+
+
+async def test_p0_fallback_receives_fallback_model_and_never_mutates_original_request() -> None:
+    """P0: Open breaker passes cloned LlmRequest with fallback model & preserves http_options."""
+    primary = RecordingStreamingLlm(model="gemini-4-hydrogen", mutate_headers=True)
+    fallback = RecordingStreamingLlm(model="gemini-3.8-flash", chunks=["fallback reply"])
+    breaker = ModelCircuitBreaker(
+        primary_model="gemini-4-hydrogen",
+        fallback_model="gemini-3.8-flash",
+        failure_threshold=1,
+    )
+    breaker.record_failure(is_primary=True)
+    assert breaker.state == CircuitState.OPEN
+
+    wrapper = CircuitBreakerLlm(
+        model="gemini-4-hydrogen",
+        primary_llm=primary,
+        fallback_llm=fallback,
+        breaker=breaker,
+        first_token_timeout_seconds=1.0,
+    )
+
+    async with httpx.AsyncClient() as live_client:
+        original_req = LlmRequest(
+            model="gemini-4-hydrogen",
+            contents=[types.Content(role="user", parts=[types.Part.from_text(text="hi")])],
+            config=types.GenerateContentConfig(
+                http_options=types.HttpOptions(
+                    headers={"X-Vertex-AI-LLM-Shared-Request-Type": "priority"},
+                    retry_options=types.HttpRetryOptions(attempts=1),
+                    httpx_async_client=live_client,
+                )
+            ),
+        )
+        chunks = [c async for c in wrapper.generate_content_async(original_req, stream=True)]
+
+    assert len(chunks) == 1
+    assert fallback.recorded_models == ["gemini-3.8-flash"]
+    assert fallback.recorded_headers == [{"X-Vertex-AI-LLM-Shared-Request-Type": "priority"}]
+    # record_capacity_failure(is_primary=False) is a safe no-op
+    breaker.record_capacity_failure(is_primary=False)
+    assert _breaker_state(breaker) == CircuitState.OPEN
+    # Original request was not mutated
+    assert original_req.model == "gemini-4-hydrogen"
+    assert original_req.config.http_options is not None
+    assert original_req.config.http_options.headers == {
+        "X-Vertex-AI-LLM-Shared-Request-Type": "priority"
+    }
+
+
+async def test_capacity_429_switches_immediately_holds_60s_and_half_open_recovers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """(a)(b)(c) Primary 429 switches immediately to fallback, holds 60s, then half-open probes."""
+    from opentelemetry import trace as otel_trace
+
+    from riverbend_agent import resilience as resilience_mod
+
+    logs: list[tuple[str, str, dict[str, object]]] = []
+
+    class _SpyLogger:
+        def info(self, event: str, **kwargs: object) -> None:
+            logs.append(("info", event, dict(kwargs)))
+
+        def warning(self, event: str, **kwargs: object) -> None:
+            logs.append(("warning", event, dict(kwargs)))
+
+    span_attrs: dict[str, object] = {}
+
+    class _SpySpan:
+        def is_recording(self) -> bool:
+            return True
+
+        def set_attribute(self, key: str, value: object) -> None:
+            span_attrs[key] = value
+
+    monkeypatch.setattr(resilience_mod, "logger", _SpyLogger())
+    monkeypatch.setattr(otel_trace, "get_current_span", lambda: _SpySpan())
+
+    now = [1000.0]
+    primary = RecordingStreamingLlm(
+        model="gemini-4-hydrogen",
+        raise_error=_make_429_error(adk_wrapped=True),
+        mutate_headers=True,
+    )
+    fallback = RecordingStreamingLlm(
+        model="gemini-3.8-flash",
+        chunks=["hi ", "from flash"],
+        traffic_type=types.TrafficType.ON_DEMAND,
+    )
+    breaker = ModelCircuitBreaker(
+        primary_model="gemini-4-hydrogen",
+        fallback_model="gemini-3.8-flash",
+        failure_threshold=5,
+        failure_window_seconds=60.0,
+        open_duration_seconds=120.0,
+        capacity_open_duration_seconds=60.0,
+        monotonic_fn=lambda: now[0],
+    )
+    wrapper = CircuitBreakerLlm(
+        model="gemini-4-hydrogen",
+        primary_llm=primary,
+        fallback_llm=fallback,
+        breaker=breaker,
+        first_token_timeout_seconds=1.0,
+    )
+
+    # (a) Primary 429 before first token -> immediate fallback in same call, no primary retry
+    req1 = LlmRequest(
+        model="gemini-4-hydrogen",
+        config=types.GenerateContentConfig(
+            http_options=types.HttpOptions(
+                headers={
+                    "X-Vertex-AI-LLM-Shared-Request-Type": "priority",
+                    "X-Vertex-AI-LLM-Request-Type": "shared",
+                }
+            )
+        ),
+    )
+    out1 = [c async for c in wrapper.generate_content_async(req1, stream=True)]
+    text1 = "".join(
+        part.text
+        for chunk in out1
+        if chunk.content and chunk.content.parts
+        for part in chunk.content.parts
+        if part.text
+    )
+    assert text1 == "hi from flash"
+    assert primary.call_count == 1
+    assert fallback.call_count == 1
+    assert fallback.recorded_models == ["gemini-3.8-flash"]
+    assert "x-goog-api-client" not in fallback.recorded_headers[0]
+    assert fallback.recorded_headers[0]["X-Vertex-AI-LLM-Shared-Request-Type"] == "priority"
+    assert req1.model == "gemini-4-hydrogen"
+    assert req1.config.http_options is not None
+    assert "x-goog-api-client" not in (req1.config.http_options.headers or {})
+    assert _breaker_state(breaker) == CircuitState.OPEN
+    assert span_attrs["riverbend.model_id"] == "gemini-3.8-flash"
+
+    cap_events = [kw for _lvl, ev, kw in logs if ev == "model_capacity_fallback"]
+    assert cap_events == [
+        {
+            "from_model": "gemini-4-hydrogen",
+            "to_model": "gemini-3.8-flash",
+            "result": "ok",
+        }
+    ]
+    # traffic_type logged strictly once for the multi-chunk response, with model + traffic_type only
+    tt_events = [kw for _lvl, ev, kw in logs if ev == "model_traffic_type"]
+    assert tt_events == [{"model": "gemini-3.8-flash", "traffic_type": "ON_DEMAND"}]
+    assert any(ev == "model_circuit_breaker_transition" for _lvl, ev, _kw in logs)
+
+    # (b) Next call within 60 s goes straight to fallback; primary is NOT called
+    now[0] += 59.0
+    out2 = [c async for c in wrapper.generate_content_async(LlmRequest(model="gemini-4-hydrogen"))]
+    assert len(out2) == 2
+    assert primary.call_count == 1
+    assert fallback.call_count == 2
+    assert fallback.recorded_models[-1] == "gemini-3.8-flash"
+
+    # While open, a fallback 429 raises directly (does NOT switch back to primary)
+    fallback.raise_error = _make_429_error(adk_wrapped=False)
+    with pytest.raises(Exception, match="429"):
+        async for _chunk in wrapper.generate_content_async(LlmRequest(model="gemini-4-hydrogen")):
+            pass
+    assert primary.call_count == 1
+    fallback.raise_error = None
+
+    # (c) After 60 s, half-open probe calls primary and closes breaker on success
+    now[0] += 1.0  # total 60.0s elapsed
+    primary.raise_error = None
+    primary.chunks = ["back on hydrogen"]
+    primary.traffic_type = types.TrafficType.ON_DEMAND_PRIORITY
+    logs.clear()
+    span_attrs.clear()
+    out3 = [c async for c in wrapper.generate_content_async(LlmRequest(model="gemini-4-hydrogen"))]
+    assert len(out3) == 1
+    assert primary.call_count == 2
+    assert primary.recorded_models[-1] == "gemini-4-hydrogen"
+    assert _breaker_state(breaker) == CircuitState.CLOSED
+    assert span_attrs.get("riverbend.model_id") == "gemini-4-hydrogen"
+    tt_events3 = [kw for _lvl, ev, kw in logs if ev == "model_traffic_type"]
+    assert tt_events3 == [{"model": "gemini-4-hydrogen", "traffic_type": "ON_DEMAND_PRIORITY"}]
+
+
+async def test_primary_429_and_fallback_429_raises_and_logs_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """(d) Primary 429 followed by fallback 429 raises and logs model_capacity_fallback error."""
+    from riverbend_agent import resilience as resilience_mod
+
+    logs: list[tuple[str, dict[str, object]]] = []
+
+    class _SpyLogger:
+        def info(self, event: str, **kwargs: object) -> None:
+            logs.append((event, dict(kwargs)))
+
+        def warning(self, event: str, **kwargs: object) -> None:
+            logs.append((event, dict(kwargs)))
+
+    monkeypatch.setattr(resilience_mod, "logger", _SpyLogger())
+
+    primary = RecordingStreamingLlm(
+        model="gemini-4-hydrogen",
+        raise_error=_make_429_error(adk_wrapped=True),
+    )
+    fallback = RecordingStreamingLlm(
+        model="gemini-3.8-flash",
+        raise_error=_make_429_error(adk_wrapped=True),
+    )
+    breaker = ModelCircuitBreaker(
+        primary_model="gemini-4-hydrogen",
+        fallback_model="gemini-3.8-flash",
+        capacity_open_duration_seconds=60.0,
+    )
+    wrapper = CircuitBreakerLlm(
+        model="gemini-4-hydrogen",
+        primary_llm=primary,
+        fallback_llm=fallback,
+        breaker=breaker,
+        first_token_timeout_seconds=1.0,
+    )
+
+    with pytest.raises(Exception, match="429"):
+        async for _chunk in wrapper.generate_content_async(LlmRequest(model="gemini-4-hydrogen")):
+            pass
+
+    assert primary.call_count == 1
+    assert fallback.call_count == 1
+    assert breaker.state == CircuitState.OPEN
+    cap_events = [kw for ev, kw in logs if ev == "model_capacity_fallback"]
+    assert cap_events == [
+        {
+            "from_model": "gemini-4-hydrogen",
+            "to_model": "gemini-3.8-flash",
+            "result": "error",
+        }
+    ]
+
+
+async def test_non_429_error_keeps_five_failure_rule_with_no_immediate_switch() -> None:
+    """(e) Non-429 errors (e.g. APIError 503) never switch immediately; 5 in 60s -> 120s."""
+    from google.genai.errors import ServerError
+
+    now = [2000.0]
+    primary = RecordingStreamingLlm(
+        model="gemini-4-hydrogen",
+        raise_error=ServerError(503, {"error": {"code": 503, "status": "UNAVAILABLE"}}),
+    )
+    fallback = RecordingStreamingLlm(model="gemini-3.8-flash", chunks=["fb"])
+    breaker = ModelCircuitBreaker(
+        primary_model="gemini-4-hydrogen",
+        fallback_model="gemini-3.8-flash",
+        failure_threshold=5,
+        failure_window_seconds=60.0,
+        open_duration_seconds=120.0,
+        capacity_open_duration_seconds=60.0,
+        monotonic_fn=lambda: now[0],
+    )
+    wrapper = CircuitBreakerLlm(
+        model="gemini-4-hydrogen",
+        primary_llm=primary,
+        fallback_llm=fallback,
+        breaker=breaker,
+        first_token_timeout_seconds=1.0,
+    )
+
+    for _ in range(4):
+        with pytest.raises(ServerError):
+            async for _chunk in wrapper.generate_content_async(
+                LlmRequest(model="gemini-4-hydrogen")
+            ):
+                pass
+    assert _breaker_state(breaker) == CircuitState.CLOSED
+    assert fallback.call_count == 0
+
+    with pytest.raises(ServerError):
+        async for _chunk in wrapper.generate_content_async(LlmRequest(model="gemini-4-hydrogen")):
+            pass
+    assert _breaker_state(breaker) == CircuitState.OPEN
+    assert fallback.call_count == 0
+
+    # Must stay OPEN past 60s (normal open_duration is 120s, not 60s)
+    now[0] += 65.0
+    assert breaker.select_model().is_primary is False
+    now[0] += 55.0
+    assert breaker.select_model().is_primary is True
+
+
+async def test_error_after_first_token_never_switches_even_on_429() -> None:
+    """(f) Any error after the first yielded response never switches models mid-stream."""
+    primary = RecordingStreamingLlm(
+        model="gemini-4-hydrogen",
+        chunks=["first", "second"],
+        raise_after_first_chunk=_make_429_error(adk_wrapped=True),
+    )
+    fallback = RecordingStreamingLlm(model="gemini-3.8-flash", chunks=["should-not-run"])
+    breaker = ModelCircuitBreaker(
+        primary_model="gemini-4-hydrogen",
+        fallback_model="gemini-3.8-flash",
+        failure_threshold=5,
+        capacity_open_duration_seconds=60.0,
+    )
+    wrapper = CircuitBreakerLlm(
+        model="gemini-4-hydrogen",
+        primary_llm=primary,
+        fallback_llm=fallback,
+        breaker=breaker,
+        first_token_timeout_seconds=1.0,
+    )
+
+    yielded: list[LlmResponse] = []
+
+    async def _drain() -> None:
+        async for chunk in wrapper.generate_content_async(
+            LlmRequest(model="gemini-4-hydrogen"), stream=True
+        ):
+            yielded.append(chunk)
+
+    with pytest.raises(Exception, match="429"):
+        await _drain()
+
+    assert len(yielded) == 1
+    assert primary.call_count == 1
+    assert fallback.call_count == 0
+    assert breaker.state == CircuitState.CLOSED
+
+
+async def test_run_model_stream_closes_inner_generator_via_aclosing_on_cancel() -> None:
+    """Cancelling an in-flight stream closes the inner LLM async generator deterministically."""
+    inner_closed = asyncio.Event()
+    started_streaming = asyncio.Event()
+
+    class _CancellableStreamLlm(BaseLlm):
+        async def generate_content_async(
+            self,
+            llm_request: LlmRequest,
+            stream: bool = False,
+        ) -> AsyncGenerator[LlmResponse]:
+            _ = (llm_request, stream)
+            try:
+                yield LlmResponse(
+                    content=types.Content(
+                        role="model", parts=[types.Part.from_text(text="chunk1")]
+                    ),
+                    partial=True,
+                )
+                started_streaming.set()
+                await asyncio.sleep(10.0)
+                yield LlmResponse(  # pragma: no cover
+                    content=types.Content(
+                        role="model", parts=[types.Part.from_text(text="chunk2")]
+                    ),
+                    partial=False,
+                )
+            finally:
+                inner_closed.set()
+
+    breaker = ModelCircuitBreaker(
+        primary_model="gemini-4-hydrogen",
+        fallback_model="gemini-3.8-flash",
+    )
+    wrapper = CircuitBreakerLlm(
+        model="gemini-4-hydrogen",
+        primary_llm=_CancellableStreamLlm(model="gemini-4-hydrogen"),
+        fallback_llm=FakeStreamingLlm(model="gemini-3.8-flash"),
+        breaker=breaker,
+        first_token_timeout_seconds=1.0,
+    )
+
+    async def _consume() -> None:
+        async for _chunk in wrapper.generate_content_async(
+            LlmRequest(model="gemini-4-hydrogen"), stream=True
+        ):
+            pass
+
+    task = asyncio.create_task(_consume())
+    await asyncio.wait_for(started_streaming.wait(), timeout=1.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert inner_closed.is_set()

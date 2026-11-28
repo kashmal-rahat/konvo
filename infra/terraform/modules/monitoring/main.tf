@@ -455,14 +455,14 @@ resource "google_monitoring_alert_policy" "circuit_breaker_open" {
   notification_channels = local.notification_channels
 
   conditions {
-    display_name = "Primary model circuit breaker transitioned to OPEN"
+    display_name = "Primary model circuit breaker opened more than 5 times in 30 minutes"
     condition_threshold {
       filter          = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.circuit_breaker_open.name}\" AND resource.type=\"cloud_run_revision\""
       comparison      = "COMPARISON_GT"
-      threshold_value = 0
+      threshold_value = 5
       duration        = "0s"
       aggregations {
-        alignment_period     = "300s"
+        alignment_period     = "1800s"
         per_series_aligner   = "ALIGN_SUM"
         cross_series_reducer = "REDUCE_SUM"
       }

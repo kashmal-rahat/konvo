@@ -232,6 +232,7 @@ module "scheduling_api" {
   service_account_email = module.iam.scheduling_api_sa_email
   network_name          = module.network.network_name
   subnetwork_name       = module.network.egress_subnet_name
+  min_instance_count    = var.scheduling_api_min_instances
   max_instance_count    = var.scheduling_api_max_instances
   cpu                   = "1"
   memory                = "512Mi"
@@ -277,6 +278,7 @@ module "conversation_gateway" {
   service_account_email = module.iam.conversation_gateway_sa_email
   network_name          = module.network.network_name
   subnetwork_name       = module.network.egress_subnet_name
+  min_instance_count    = var.gateway_min_instances
   max_instance_count    = var.gateway_max_instances
   cpu                   = "1"
   memory                = "1Gi"
@@ -297,6 +299,7 @@ module "conversation_gateway" {
     AGENT_MODEL                 = var.agent_model
     AGENT_FALLBACK_MODEL        = var.agent_fallback_model
     SCREEN_MODEL                = var.screen_model
+    GEMINI_PRIORITY_PAYGO       = var.gemini_priority_paygo ? "true" : "false"
     MODEL_ARMOR_TEMPLATE_ID     = google_model_armor_template.prompt_guard.template_id
     CLOUD_SQL_INSTANCE          = module.sql.connection_name
     DB_IAM_USER                 = module.sql.conversation_gateway_db_user

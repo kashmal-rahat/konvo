@@ -111,3 +111,159 @@ def test_build_agent_uses_clock_override_when_configured(
     )
     built = build_agent(overridden, Channel.WEB)
     assert isinstance(built, LlmAgent)
+
+
+def test_build_agent_priority_paygo_headers_on_off_and_merge(
+    local_settings: AgentSettings,
+    frozen_clock: FixedClock,
+) -> None:
+    """Priority PayGo headers are attached only when enabled and preserve existing config fields."""
+    off_agent = build_agent(local_settings, Channel.WEB, clock=frozen_clock)
+    assert (
+        off_agent.generate_content_config is None
+        or off_agent.generate_content_config.http_options is None
+    )
+
+    priority_settings = local_settings.model_copy(update={"gemini_priority_paygo": True})
+    on_agent = build_agent(priority_settings, Channel.WEB, clock=frozen_clock)
+    assert on_agent.generate_content_config is not None
+    assert on_agent.generate_content_config.http_options is not None
+    assert on_agent.generate_content_config.http_options.headers == {
+        "X-Vertex-AI-LLM-Shared-Request-Type": "priority",
+        "X-Vertex-AI-LLM-Request-Type": "shared",
+    }
+
+    # Merge into base config that has no http_options yet
+    no_http_cfg = types.GenerateContentConfig(temperature=0.3)
+    merged_no_http = build_agent(
+        priority_settings,
+        Channel.WEB,
+        clock=frozen_clock,
+        generate_content_config=no_http_cfg,
+    )
+    assert merged_no_http.generate_content_config is not None
+    assert merged_no_http.generate_content_config.temperature == 0.3
+    assert merged_no_http.generate_content_config.http_options is not None
+    assert merged_no_http.generate_content_config.http_options.headers == {
+        "X-Vertex-AI-LLM-Shared-Request-Type": "priority",
+        "X-Vertex-AI-LLM-Request-Type": "shared",
+    }
+
+    base_config = types.GenerateContentConfig(
+        temperature=0.2,
+        http_options=types.HttpOptions(headers={"X-Custom-Test": "keep-me"}),
+    )
+    merged_agent = build_agent(
+        priority_settings,
+        Channel.WEB,
+        clock=frozen_clock,
+        generate_content_config=base_config,
+    )
+    assert merged_agent.generate_content_config is not None
+    assert merged_agent.generate_content_config.temperature == 0.2
+    assert merged_agent.generate_content_config.http_options is not None
+    assert merged_agent.generate_content_config.http_options.headers == {
+        "X-Custom-Test": "keep-me",
+        "X-Vertex-AI-LLM-Shared-Request-Type": "priority",
+        "X-Vertex-AI-LLM-Request-Type": "shared",
+    }
+    # Original caller config must not be mutated
+    assert base_config.http_options is not None
+    assert base_config.http_options.headers == {"X-Custom-Test": "keep-me"}
+
+
+async def test_priority_paygo_headers_reach_both_primary_and_fallback_via_runner(
+    local_settings: AgentSettings,
+    frozen_clock: FixedClock,
+) -> None:
+    """ADK Runner delivers Priority PayGo headers and correct model name to primary and fallback."""
+    from collections.abc import AsyncGenerator
+
+    from google.adk.models.base_llm import BaseLlm
+    from google.adk.models.google_llm import _ResourceExhaustedError
+    from google.adk.models.llm_request import LlmRequest
+    from google.adk.models.llm_response import LlmResponse
+    from google.adk.runners import Runner
+    from google.adk.sessions import InMemorySessionService
+    from google.genai.errors import ClientError
+    from pydantic import ConfigDict, Field
+
+    from riverbend_agent.agent import build_resilient_model
+    from riverbend_agent.resilience import ModelCircuitBreaker
+
+    class _RecordingLlm(BaseLlm):
+        model_config = ConfigDict(arbitrary_types_allowed=True)
+        recorded_models: list[str | None] = Field(default_factory=list)
+        recorded_headers: list[dict[str, str]] = Field(default_factory=list)
+        raise_429: bool = False
+
+        async def generate_content_async(
+            self,
+            llm_request: LlmRequest,
+            stream: bool = False,
+        ) -> AsyncGenerator[LlmResponse]:
+            _ = stream
+            self.recorded_models.append(llm_request.model)
+            headers = (
+                dict(llm_request.config.http_options.headers)
+                if llm_request.config.http_options and llm_request.config.http_options.headers
+                else {}
+            )
+            self.recorded_headers.append(headers)
+            if llm_request.config.http_options and llm_request.config.http_options.headers:
+                llm_request.config.http_options.headers["x-primary-mutated"] = "yes"
+            if self.raise_429:
+                ce = ClientError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}})
+                raise _ResourceExhaustedError(ce)
+            yield LlmResponse(
+                content=types.Content(role="model", parts=[types.Part.from_text(text="hello")]),
+                usage_metadata=types.GenerateContentResponseUsageMetadata(
+                    traffic_type=types.TrafficType.ON_DEMAND_PRIORITY,
+                ),
+            )
+
+    priority_settings = local_settings.model_copy(update={"gemini_priority_paygo": True})
+    primary = _RecordingLlm(model=priority_settings.agent_model, raise_429=True)
+    fallback = _RecordingLlm(model=priority_settings.agent_fallback_model, raise_429=False)
+    breaker = ModelCircuitBreaker(
+        primary_model=priority_settings.agent_model,
+        fallback_model=priority_settings.agent_fallback_model,
+        capacity_open_duration_seconds=60.0,
+    )
+    wrapper = build_resilient_model(
+        priority_settings,
+        primary_llm=primary,
+        fallback_llm=fallback,
+        breaker=breaker,
+    )
+    agent = build_agent(
+        priority_settings,
+        Channel.WEB,
+        clock=frozen_clock,
+        model=wrapper,
+    )
+    session_service = InMemorySessionService()
+    await session_service.create_session(app_name="test", user_id="u1", session_id="s1")
+    runner = Runner(agent=agent, app_name="test", session_service=session_service)
+
+    texts: list[str] = []
+    async for ev in runner.run_async(
+        user_id="u1",
+        session_id="s1",
+        new_message=types.Content(role="user", parts=[types.Part.from_text(text="Hi")]),
+    ):
+        if ev.content and ev.content.parts:
+            for p in ev.content.parts:
+                if p.text:
+                    texts.append(p.text)
+
+    assert "".join(texts) == "hello"
+    expected_headers = {
+        "X-Vertex-AI-LLM-Shared-Request-Type": "priority",
+        "X-Vertex-AI-LLM-Request-Type": "shared",
+    }
+    assert primary.recorded_models == [priority_settings.agent_model]
+    assert fallback.recorded_models == [priority_settings.agent_fallback_model]
+    assert primary.recorded_headers == [expected_headers]
+    assert fallback.recorded_headers == [expected_headers]
+    assert "x-primary-mutated" not in fallback.recorded_headers[0]

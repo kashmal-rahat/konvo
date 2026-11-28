@@ -32,7 +32,12 @@ from riverbend_agent.tools import ToolDependencies, build_tools
 from riverbend_contracts import Channel
 
 _ROOT_AGENT_CACHE: LlmAgent | None = None
-_PROCESS_CIRCUIT_BREAKERS: dict[tuple[str, str, int, float, float], ModelCircuitBreaker] = {}
+_PROCESS_CIRCUIT_BREAKERS: dict[tuple[str, str, int, float, float, float], ModelCircuitBreaker] = {}
+
+PRIORITY_PAYGO_HEADERS: dict[str, str] = {
+    "X-Vertex-AI-LLM-Shared-Request-Type": "priority",
+    "X-Vertex-AI-LLM-Request-Type": "shared",
+}
 
 
 def _get_process_circuit_breaker(settings: AgentSettings) -> ModelCircuitBreaker:
@@ -43,6 +48,7 @@ def _get_process_circuit_breaker(settings: AgentSettings) -> ModelCircuitBreaker
         settings.circuit_breaker_failure_threshold,
         settings.circuit_breaker_window_seconds,
         settings.circuit_breaker_open_seconds,
+        settings.circuit_breaker_capacity_open_seconds,
     )
     breaker = _PROCESS_CIRCUIT_BREAKERS.get(key)
     if breaker is None:
@@ -52,6 +58,7 @@ def _get_process_circuit_breaker(settings: AgentSettings) -> ModelCircuitBreaker
             failure_threshold=settings.circuit_breaker_failure_threshold,
             failure_window_seconds=settings.circuit_breaker_window_seconds,
             open_duration_seconds=settings.circuit_breaker_open_seconds,
+            capacity_open_duration_seconds=settings.circuit_breaker_capacity_open_seconds,
         )
         _PROCESS_CIRCUIT_BREAKERS[key] = breaker
     return breaker
@@ -85,6 +92,7 @@ def build_resilient_model(
         failure_threshold=settings.circuit_breaker_failure_threshold,
         failure_window_seconds=settings.circuit_breaker_window_seconds,
         open_duration_seconds=settings.circuit_breaker_open_seconds,
+        capacity_open_duration_seconds=settings.circuit_breaker_capacity_open_seconds,
     )
     return CircuitBreakerLlm(
         model=settings.agent_model,
@@ -110,6 +118,29 @@ def _chain_callbacks[CallbackT](
     return chained
 
 
+def _resolve_generate_content_config(
+    base_config: types.GenerateContentConfig | None,
+    *,
+    priority_paygo: bool,
+) -> types.GenerateContentConfig | None:
+    """Merge Vertex AI Priority PayGo headers into generate_content_config without mutating."""
+    if not priority_paygo:
+        return base_config
+    if base_config is None:
+        return types.GenerateContentConfig(
+            http_options=types.HttpOptions(headers=dict(PRIORITY_PAYGO_HEADERS))
+        )
+    if base_config.http_options is None:
+        merged_http_options = types.HttpOptions(headers=dict(PRIORITY_PAYGO_HEADERS))
+    else:
+        merged_headers = dict(base_config.http_options.headers or {})
+        merged_headers.update(PRIORITY_PAYGO_HEADERS)
+        merged_http_options = base_config.http_options.model_copy(
+            update={"headers": merged_headers}
+        )
+    return base_config.model_copy(update={"http_options": merged_http_options})
+
+
 def build_agent(
     settings: AgentSettings,
     channel_profile: Channel = Channel.WEB,
@@ -120,6 +151,7 @@ def build_agent(
     circuit_breaker: ModelCircuitBreaker | None = None,
     classifier: SafetyClassifier | None = None,
     model_armor: ModelArmorScreener | None = None,
+    generate_content_config: types.GenerateContentConfig | None = None,
     before_agent_callback: BeforeAgentCallback | None = None,
     after_agent_callback: AfterAgentCallback | None = None,
     before_model_callback: BeforeModelCallback | None = None,
@@ -176,6 +208,11 @@ def build_agent(
         model_armor=model_armor if model_armor is not None else default_armor,
     )
 
+    resolved_generate_content_config = _resolve_generate_content_config(
+        generate_content_config,
+        priority_paygo=settings.gemini_priority_paygo,
+    )
+
     return LlmAgent(
         name="riverbend_scheduling_assistant",
         description=(
@@ -185,6 +222,7 @@ def build_agent(
         instruction=instruction_provider,
         tools=tools,
         planner=planner,
+        generate_content_config=resolved_generate_content_config,
         before_agent_callback=_chain_callbacks(
             callbacks.before_agent_callback, before_agent_callback
         ),

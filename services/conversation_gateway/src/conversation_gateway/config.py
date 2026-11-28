@@ -71,6 +71,7 @@ class GatewaySettings(BaseSettings):
     agent_fallback_model: str = Field(default="gemini-3.8-flash", min_length=1)
     screen_model: str = Field(default="gemini-3.5-flash-lite", min_length=1)
     thinking_level: ThinkingLevelName = Field(default="LOW")
+    gemini_priority_paygo: bool = Field(default=False)
     model_armor_template_id: str | None = None
 
     # Database (Cloud SQL IAM auth in GCP; SESSION_DATABASE_URL / DATABASE_URL locally)
@@ -106,6 +107,7 @@ class GatewaySettings(BaseSettings):
     tool_timeout_seconds: float = Field(default=3.0, gt=0.1, le=30.0)
     screening_timeout_seconds: float = Field(default=0.6, gt=0.05, le=5.0)
     first_token_timeout_seconds: float = Field(default=8.0, gt=0.1, le=30.0)
+    circuit_breaker_capacity_open_seconds: float = Field(default=60.0, gt=0.0, le=600.0)
 
     rate_limit_sessions_per_minute: int = Field(default=30, ge=1, le=1000)
     rate_limit_messages_per_minute: int = Field(default=60, ge=1, le=2000)
@@ -369,6 +371,7 @@ class GatewaySettings(BaseSettings):
             agent_fallback_model=self.agent_fallback_model,
             screen_model=self.screen_model,
             thinking_level=self.thinking_level,
+            gemini_priority_paygo=self.gemini_priority_paygo,
             google_cloud_project=self.google_cloud_project,
             google_cloud_location=self.google_cloud_location,
             gcp_region=self.gcp_region,
@@ -384,6 +387,7 @@ class GatewaySettings(BaseSettings):
             turn_timeout_seconds=self.turn_timeout_seconds,
             commit_grace_timeout_seconds=self.commit_grace_timeout_seconds,
             commit_reconcile_poll_seconds=self.commit_reconcile_poll_seconds,
+            circuit_breaker_capacity_open_seconds=self.circuit_breaker_capacity_open_seconds,
         )
 
     def apply_runtime_env_controls(self) -> None:

@@ -193,3 +193,37 @@ def test_clocks_enforce_timezone_awareness() -> None:
 
     with pytest.raises(ValueError, match="timezone-aware"):
         fixed.set(datetime(2027, 3, 14, 15, 0))  # noqa: DTZ001
+
+
+def test_capacity_open_seconds_and_priority_paygo_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """New resilience & Priority PayGo settings have safe defaults and bounds."""
+    monkeypatch.delenv("GEMINI_PRIORITY_PAYGO", raising=False)
+    monkeypatch.delenv("CIRCUIT_BREAKER_CAPACITY_OPEN_SECONDS", raising=False)
+    default_cfg = AgentSettings(
+        _env_file=None,
+        app_env="local",
+        hash_hmac_key=SecretStr("secret-key-for-test"),
+    )
+    assert default_cfg.circuit_breaker_capacity_open_seconds == 60.0
+    assert default_cfg.gemini_priority_paygo is False
+
+    monkeypatch.setenv("GEMINI_PRIORITY_PAYGO", "true")
+    monkeypatch.setenv("CIRCUIT_BREAKER_CAPACITY_OPEN_SECONDS", "45.0")
+    env_cfg = AgentSettings(
+        _env_file=None,
+        app_env="local",
+        hash_hmac_key=SecretStr("secret-key-for-test"),
+    )
+    assert env_cfg.gemini_priority_paygo is True
+    assert env_cfg.circuit_breaker_capacity_open_seconds == 45.0
+
+    for bad_seconds in (0.0, -5.0, 600.1):
+        with pytest.raises(ValidationError):
+            AgentSettings(
+                _env_file=None,
+                app_env="local",
+                circuit_breaker_capacity_open_seconds=bad_seconds,
+                hash_hmac_key=SecretStr("secret-key-for-test"),
+            )

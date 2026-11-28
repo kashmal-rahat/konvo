@@ -30,6 +30,7 @@ class AgentSettings(BaseSettings):
     agent_fallback_model: str = Field(default="gemini-3.8-flash", min_length=1)
     screen_model: str = Field(default="gemini-3.5-flash-lite", min_length=1)
     thinking_level: ThinkingLevelName = Field(default="LOW")
+    gemini_priority_paygo: bool = Field(default=False)
 
     google_cloud_project: str | None = None
     google_cloud_location: str | None = None
@@ -54,6 +55,7 @@ class AgentSettings(BaseSettings):
     circuit_breaker_failure_threshold: int = Field(default=5, ge=1, le=20)
     circuit_breaker_window_seconds: float = Field(default=60.0, gt=0.0, le=600.0)
     circuit_breaker_open_seconds: float = Field(default=120.0, gt=0.0, le=600.0)
+    circuit_breaker_capacity_open_seconds: float = Field(default=60.0, gt=0.0, le=600.0)
 
     max_turns_per_session: int = Field(default=40, ge=1, le=200)
     max_llm_calls_per_turn: int = Field(default=8, ge=1, le=25)
