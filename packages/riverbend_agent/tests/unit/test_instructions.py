@@ -39,6 +39,9 @@ def test_instruction_provider_composes_core_web_and_dynamic_context() -> None:
     # Web channel cues
     assert "Confirm" in text
     assert "End chat" in text
+    assert "inline code" in text.lower()
+    assert "no headings" in text.lower()
+    assert "one short sentence" in text.lower()
     # Dynamic context
     assert "Tue 2026-12-01 09:00 MST" in text
     assert "Tue 2026-12-01" in text
