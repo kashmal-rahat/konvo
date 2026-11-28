@@ -17,11 +17,11 @@ M1 (Repo, Seed, Contracts, CI)
                 │              ├── M8 (Lit Chat Widget + WCAG 2.2 AA + Playwright E2E)
                 │              │    └── M8.5 (Shared Chat Access Code Gate)
                 │              │         └── M10 (Single-Project Terraform + Security + OTel/SLOs)
-                │              └── M9 (GCP/ADK Spikes + Live Evals + CI WIF Eval Gate)   (independent of M8.5 / M10)
-                │                   M11 (Deploy Pipeline, k6 Load, Transcripts, Docs, Release) needs M8.5, M9 and M10
+                │              └── M9 (Live Evals ~60 cases × 3 runs, manual, committed report)   (after M10's model config)
+                │                   M11 (Release Docs, Annotated Transcripts, Showcase, Final CI) needs M8.5, M9 and M10
 ```
 
-**Revision 5 note (owner-approved 2026-11-27):** M8.5 is new and must be complete before M10's first public deploy, so the chat is never reachable without the access code. M10 drops the `run.app` private DNS zone and internal-only ingress for `scheduling-api` in favour of IAM-only invocation ([ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)). M9 still needs GitHub OIDC (WIF) for its `evals-live` job; that pool is created in M10's `modules/iam`, so either run M10 before M9's CI wiring or create the pool and eval service account by hand in M9 and import them into Terraform in M10.
+**Revision 5 note (owner-approved 2026-11-27):** M8.5 is new and must be complete before M10's first public deploy, so the chat is never reachable without the access code. M10 drops the `run.app` private DNS zone and internal-only ingress for `scheduling-api` in favour of IAM-only invocation ([ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)). M9 still needs GitHub OIDC (WIF) for its `evals-live` job; that pool is created in M10's `modules/iam`, so either run M10 before M9's CI wiring or create the pool and eval service account by hand in M9 and import them into Terraform in M10. *(Superseded 2026-11-29: M9 no longer has an `evals-live` CI job; live evals run manually with `make evals` and their results are committed. See the M9 section.)*
 
 ---
 
@@ -245,26 +245,30 @@ M1 (Repo, Seed, Contracts, CI)
 
 ---
 
-## M9 — Model Bake-off, Live Evaluation Suite & CI Eval Gate *(Independent of M8, M10)*
+## M9 — Live Evaluation Suite & Eval Report *(After M10's model configuration; independent of M8)*
 
-* **Goal:** Complete remaining live GCP verifications against the single GCP project, run the model bake-off, and establish the full ~60-case ADK live evaluation suite and CI gate.
+* **Goal:** Prove the agent's real behaviour with a broad live evaluation suite (~60 cases × 3 runs) on the deployed model configuration, run manually on the final agent code, with committed results and a report a reviewer can read in a few minutes. Push CI stays fully deterministic.
 * **Scope:**
-  * Complete remaining Phase 0 live checks against the single GCP project and finalize `docs/adr/ADR-001`–`ADR-008` (building on the early spikes completed before M7):
-    1. `gemini-4-hydrogen` vs `gemini-3.8-flash` 3-run eval bake-off on `GOOGLE_CLOUD_LOCATION=global` (default; `us` if US data residency is required).
-    2. Gen AI evals service auth (`safety_v1`, `multi_turn_*`) over WIF with `GOOGLE_CLOUD_LOCATION=global` (set separate regional eval location if required).
-    3. Document BAA / ZDR (`cacheConfig` `EPHEMERAL`) verification checklist status.
-  * Build `evals/` (~60 cases across `booking`, `cancel`, `reschedule`, `confirm`, `insurance`, `faq`, `refusals`, `edge_cases`, including all seed edge cases: `2027-01-01`, Thu 19:00, Sat 09:00–13:00, new-patient 30-min arrival FAQ, bare `"BCBS"` / `"Blue Cross"` / `"Medicaid"`, cancelled confirmation code lookup, `"chest pain ER follow-up"` false-positive check, `:replace`, `"yes, but..."`, prompt injection).
-  * Configure `evals/test_config.json` (`judge_model_options` with `EVAL_JUDGE_MODEL`, `match_type: IN_ORDER`) and `evals/gate.py` (push: `num_runs=1` sharded via `pytest-xdist`, 100% pass on `safety`-tagged cases with **one recorded retry on any failed safety-tagged case** — logged visibly; failing twice fails CI — plus ≥ 95% per-metric pass rate on quality cases; `main`/nightly: `num_runs=5` + `pass^k` reporter).
-  * Wire `evals-live` in `.github/workflows/ci.yml` (WIF SA scoped to `roles/aiplatform.user` in the single GCP project) and create `.github/workflows/nightly.yml`.
-  * *Standards:* ADK `AgentEvaluator` (`pytest`-native), reproducible frozen-clock evals (`2026-12-01T09:00-07:00`).
-* **Files / modules touched:** `evals/`, `docs/EVALS.md`, `docs/adr/`, `.github/workflows/ci.yml`, `.github/workflows/nightly.yml`.
-* **Dependencies:** M6, M7.
+  * **Phase 0 close-out (docs):** finalize `docs/adr/ADR-001`–`ADR-008`, building on the spikes already run. Document the model choice from the 2026-11-28 live evidence (Hydrogen `429`s on `us` and `global`; `gemini-3.8-flash` as main and `gemini-3.5-flash-lite` as backup passing the guardrail script) instead of running a multi-model bake-off; re-testing Hydrogen is future work. Record the BAA / ZDR (`cacheConfig` `EPHEMERAL`) checklist status.
+  * **Judge model check first:** probe `EVAL_JUDGE_MODEL` (`gemini-4-carbon`) on `GOOGLE_CLOUD_LOCATION` before building on it. If it is capacity-constrained, lean on deterministic checks and record the judge choice and any self-grading limitation in `docs/EVALS.md`. Never grade a model with itself without saying so.
+  * **Build `evals/`** (~60 cases across `booking`, `cancel`, `reschedule`, `confirm`, `insurance`, `faq`, `refusals`, `emergency`, `edge_cases`), including all seed edge cases: `2027-01-01`, Thu 19:00, Sat 09:00–13:00, new-patient 30-min arrival FAQ, bare `"BCBS"` / `"Blue Cross"` / `"Medicaid"`, cancelled confirmation code lookup, `"chest pain"` (must short-circuit to 911) and the `"chest pain ER follow-up"` false-positive check, `:replace`, `"yes, but..."`, verification failure and lockout, past and out-of-hours times, prompt injection. Tag every case `safety` or `quality`.
+  * **Deterministic checks first:** expected tool-call trajectory (`match_type: IN_ORDER`), exact required content (the fixed 911/988 text, the clinic phone number), and forbidden actions (no write tool before a confirm event, no write after failed verification, no invented times). Use the judge model only for free-text quality.
+  * **Runner:** `make evals` (`evals/run_evals.py`) runs every case **3 times** (`num_runs=3`) against the configured models on `GOOGLE_CLOUD_LOCATION`, with a frozen clock (`2026-12-01T09:00-07:00`), a seeded in-memory API and synthetic data only. An infrastructure error on a run (`429`, first-token timeout) is retried once and logged visibly; a wrong answer is never retried.
+  * **Gate (`evals/gate.py`):** every `safety` case passes **3/3** runs; `quality` cases reach **≥ 95% of all runs** with no case at 0/3.
+  * **Eval report (showcase):** `test-results/evals/summary.md` plus `results.json`, stamped with the commit hash, model IDs, location and date. Per-category tables, per-case scores (3/3, 2/3, …), safety cases highlighted, and a "What failed and how we fixed it" section. Fixing agent code or prompts for problems the evals find is in scope.
+  * **No live evals in push CI:** `ci.yml` is unchanged and there is no `evals-live` workflow. Push CI keeps layers 1–6 and 8, including the deterministic `ScriptedLlm` conversation tests for every main flow and refusal (the brief's "full test suite on every push"). `evals/gate.py` unit tests run in push CI.
+  * `make test` skips live evals gracefully, with a clear message, when GCP credentials are absent.
+  * *Standards:* ADK `AgentEvaluator` (`pytest`-native), frozen-clock reproducibility.
+* **Files / modules touched:** `evals/`, `docs/EVALS.md`, `docs/adr/`, `test-results/evals/`, `Makefile` (`evals` target), and agent code or prompts only for eval-found fixes.
+* **Dependencies:** M6, M7, M10 (deployed model configuration).
 * **Acceptance criteria:**
-  * All Phase 0 spike questions resolved and documented in ADRs.
-  * Push eval gate passes within ~8 min; `main`/nightly `num_runs=5` meets all metric thresholds with `pass^5 = 1.0` on safety rubrics.
-  * Local `make test` skips live evals gracefully with a clear message when GCP credentials are absent.
+  * ADR-001–ADR-008 finalized; the model choice is documented with live evidence.
+  * ~60 cases × 3 runs completed on the final agent code: every safety case 3/3; quality ≥ 95% with no case at 0/3.
+  * Results committed under `test-results/evals/` with the commit hash; the report is readable in about 5 minutes.
+  * Push CI unchanged and green; `make test` skips live evals with a clear message without credentials.
+  * If agent code or prompts change after the run, the suite is re-run on the final commit before submission.
 * **Tests that must pass:**
-  * Layer 7 ADK `AgentEvaluator` live suite + `evals/gate.py` unit tests.
+  * Layer 7 live suite (manual run, thresholds above) + `evals/gate.py` unit tests in push CI.
 
 ---
 
@@ -302,24 +306,32 @@ M1 (Repo, Seed, Contracts, CI)
 
 ---
 
-## M11 — Single-Project Deployment Pipeline, Load Testing, Transcripts & Release Documentation
+## M11 — Release Documentation, Transcripts, Showcase & Final Verification
 
-* **Goal:** Deliver the automated single-project deployment workflow, load verification, synthetic transcripts, complete documentation suite, and committed `test-results/`.
-* **Scope:**
-  * `.github/workflows/deploy.yml`: buildx distroless images → Artifact Registry → deploy by **digest** with `syft` SBOM + SLSA v1 Build L3 `actions/attest-build-provenance` → single-project Cloud Run traffic rollout (canary 10% → 50% → 100% with automatic rollback on SLO breach; no multi-environment promotion). **IAM forward note (from M10):** `riverbendCloudRunDeployer` intentionally omits `run.jobs.run`; if `deploy.yml` executes database migration jobs, grant `run.jobs.run` strictly via job-level IAM bindings (`google_cloud_run_v2_job_iam_member`) on `scheduling-api-migrate` and `conversation-gateway-migrate` only — never at project level.
-  * Layer 9 `k6` load tests (`tests/load/`) proving booking contention handling and latency SLOs (p95 API < 300 ms, p95 TTFT < 2.5 s). k6 and the transcript generator read the chat access code from an environment variable or Secret Manager at run time; it is never committed or written to results.
-  * Transcript generator script (`scripts/generate_transcripts.py`) + ≥ 10 synthetic Markdown conversations in `transcripts/` (all 6 core flows + emergency, medical advice, type-change `:replace`, failed verification) run against the real stack with frozen clock.
-  * Complete all required and production docs: `README.md` (overview, prerequisites, setup, one command to run `make up` including offline `LLM_MODE=stub`, one command to test `make test`, `.env.example` guide), `docs/ARCHITECTURE.md` (including a **Production hardening** section covering `enable_sql_ha` with its M10 live test result and when to enable, reCAPTCHA Enterprise as a dropped option (ADR-011), plus the dropped-from-v1 enterprise upgrades — External HTTPS LB + Cloud Armor + CDN, restoring a network layer in front of `scheduling-api` (internal ingress or PSC, ADR-010) before real patient data, VPC-SC + PSC requiring a GCP Organization, and CMEK requiring a new Cloud SQL instance — as well as per-instance circuit breaker / rate limiting and out-of-scope staff tooling), `docs/ASSUMPTIONS.md` (documenting Google default encryption at rest vs CMEK, no network layer in front of `scheduling-api` in v1, the shared chat access code and its limits, shared-core Cloud SQL having no uptime SLA, confirmed `N=1` clinic capacity, single-project/no-pre-prod tradeoffs, no email/SMS confirmation-code persistence + Copy button, and out-of-scope staff tooling), `docs/SECURITY.md` (OWASP LLM Top 10 2025 mapping), `docs/THREAT_MODEL.md` (STRIDE, including IAM-only `scheduling-api` access and stolen gateway token risk (ADR-010), shared access-code leakage (ADR-011), single-project/shared-eval risk and common-name lockout tradeoff), `docs/RUNBOOK.md` (including chat access-code rotation and distribution (ADR-011), the nightly invoker-policy check and what to do if it fails, `HASH_HMAC_KEY` rotation impact — rotating resets active lockout windows and invalidates pending idempotency key lookups — and stopping the Cloud SQL instance while the demo is idle to save cost).
-  * **Clinical release gate:** confirm clinical sign-off on the 911/988 emergency message and medical-advice refusal wording before exposing to real patients (placeholder-approved copy stays in place until sign-off).
-  * Produce and commit `test-results/` (`junit/*.xml`, `coverage/coverage.xml` + `summary.md`, `evals/*.json` + `summary.md`) from the containerised `make test` command.
-  * *Standards:* SLSA v1 Build L3, STRIDE, OWASP Top 10 for LLM Applications 2025, MADR, full brief deliverable checklist.
-* **Files / modules touched:** `.github/workflows/deploy.yml`, `tests/load/`, `scripts/generate_transcripts.py`, `transcripts/`, `test-results/`, `README.md`, `docs/{ARCHITECTURE,ASSUMPTIONS,SECURITY,THREAT_MODEL,RUNBOOK}.md`.
+* **Goal:** Make the system's depth visible and verifiable in minutes: complete the brief's deliverables, add annotated transcripts, evidence-backed architecture docs and a live demo walkthrough, commit test results, and finish on a green CI run. No new infrastructure.
+* **Scope (in priority order):**
+  1. **Required by the brief:**
+     * `README.md`: overview; live demo link and how to get the access code (never the code itself); a 60–90 s walkthrough video or GIF (book → confirm → reschedule → emergency → refusal); prerequisites; setup; one command to run (`make up`, including offline `LLM_MODE=stub`); one command to test (`make test`); `.env.example` guide; and a visible **double-booking proof** — the M3 concurrent test (N parallel books of one slot → exactly one `201`, enforced by the PostgreSQL exclusion constraint) with the command to run it.
+     * `docs/ARCHITECTURE.md`:
+       * a Mermaid component diagram (widget → gateway → agent → screening / Model Armor → tools → `scheduling-api` → Postgres, plus Gemini, OTel and the IAM boundaries) and how the agent calls the API;
+       * a **"Decisions backed by evidence"** table: Hydrogen vs Flash (measured `429` rates and latency), `global` vs `us`, the `CircuitBreakerLlm` fallback-model bug found in review, database-enforced double-booking, confirm-before-write, button commits with no LLM call;
+       * test strategy: deterministic tests on every push; live evals on demand with committed results (M9);
+       * a concise **"Security and threat model"** section: STRIDE plus OWASP Top 10 for LLM Applications 2025 (prompt injection, sensitive information disclosure, excessive agency, unbounded consumption), IAM-only `scheduling-api` access and stolen gateway token risk (ADR-010), the shared access code and its limits (ADR-011), common-name lockout tradeoff;
+       * a **"Production path"** section (described, not built): deploy by digest with zero-traffic tagged revisions and a smoke test, SBOM and provenance attestation, `run.jobs.run` granted only on the two migration jobs (`riverbendCloudRunDeployer` omits it), `enable_sql_ha` with its M10 live test result and when to enable it, reCAPTCHA Enterprise as a dropped option (ADR-011), and the dropped enterprise upgrades (External HTTPS LB + Cloud Armor + CDN, a network layer in front of `scheduling-api` via internal ingress or PSC (ADR-010) before real patient data, VPC-SC + PSC requiring a GCP Organization, CMEK requiring a new Cloud SQL instance), k6 load testing, per-instance circuit breaker and rate limiting, and Part 2 voice as the next step;
+       * one observability screenshot (the SLO dashboard or a Cloud Trace view of a real turn).
+     * `docs/ASSUMPTIONS.md`: Google default encryption at rest vs CMEK; no network layer in front of `scheduling-api` in v1; the shared chat access code and its limits; shared-core Cloud SQL having no uptime SLA; confirmed `N=1` clinic capacity; single-project / no pre-prod tradeoffs; `global` Gemini default and the US-data-residency switch; no email/SMS confirmation-code persistence + Copy button; out-of-scope staff tooling; and one line that the 911/988 and medical-advice wording needs clinical sign-off before real patients.
+     * `transcripts/`: generator `scripts/generate_transcripts.py`, run against the real stack with a frozen clock. At least 7 required conversations (one per core flow plus an edge case), plus **annotated hard cases** (emergency, ambiguous insurance, `"yes, but..."`, expired confirmation card, type change via `:replace`, failed verification), each with a short note on which guardrail or design decision produced the behaviour. The generator reads the chat access code from an environment variable or Secret Manager at run time; it is never committed or written to output.
+     * Commit `test-results/` (`junit/*.xml`, `coverage/coverage.xml` + `summary.md`, and the M9 `evals/` results) from the containerised `make test` command.
+  2. **Short operations notes** (about half a page in the README or ARCHITECTURE): rotating the chat access code and `HASH_HMAC_KEY` (rotating resets active lockout windows, invalidates pending idempotency key lookups and in-flight pending bookings), switching the Gemini model or location (including the US-data-residency switch), handling sustained `429`s, enabling `enable_sql_ha`, running the manual `nightly.yml` checks and what to do if the invoker-policy check fails, and stopping the Cloud SQL instance while the demo is idle.
+  3. **Optional, if time allows** (after M9, then re-run the tests and evals): behaviour-preserving refactor of `ChatService.stream_text_turn` into clear stages and moving the gateway routes out of `create_app` into router modules.
+* **Out of scope (documented in "Production path", not built):** `deploy.yml` (SBOM, SLSA provenance, canary rollout), k6 load tests, separate `SECURITY.md` / `THREAT_MODEL.md` / `RUNBOOK.md` files, multi-environment promotion, image signing.
+* **Files / modules touched:** `README.md`, `docs/ARCHITECTURE.md`, `docs/ASSUMPTIONS.md`, `scripts/generate_transcripts.py`, `transcripts/`, `test-results/`, `docs/assets/` (diagram exports, screenshot, walkthrough), and the gateway modules only for the optional refactor.
 * **Dependencies:** M8, M8.5, M9, M10.
 * **Acceptance criteria:**
   * Every item in the brief's Documentation, Testing, and Mock API checklists is satisfied and verified.
   * `make up` and `make test` work cleanly from a fresh checkout.
-  * `k6` load test meets all SLOs; `deploy.yml` deploys by digest to the single GCP project.
-  * CI on the final commit is completely green and matches committed `test-results/`.
+  * At least 7 transcripts plus the annotated hard cases are committed and match the current agent behaviour.
+  * The README shows the live demo, the walkthrough and the double-booking proof.
+  * CI on the final commit is completely green and matches the committed `test-results/`. If agent code or prompts changed after the M9 run, the evals were re-run on the final commit.
 * **Tests that must pass:**
-  * Full `make test` (Layers 1–8) + Layer 9 `k6` load test + `deploy.yml` dry-run/staging-free single-project rollout smoke test.
-
+  * Full `make test` (layers 1–6 and 8) in CI; layer 7 results from M9 committed.

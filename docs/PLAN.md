@@ -108,17 +108,17 @@ How we pin it:
 | Role | Model | Why |
 |---|---|---|
 | Agent reasoning (text — assessment main model) | **`gemini-3.8-flash`** (GA, mature) | Assessment main model on `GOOGLE_CLOUD_LOCATION=global`, selected because `gemini-4-hydrogen` returned sustained HTTP 429s on both `us` and `global` in 2026-11-28 live probes and testing. Cloud Billing lists the same token price (\$1.65 / \$8.25 per 1M input/output tokens) as Hydrogen. |
-| Intended primary model (to re-test in M9) | `gemini-4-hydrogen` (GA 2026-11-12) | Remains the intended production model (fast agentic tool calling, 1M context, `thinking_level=LOW`; `MINIMAL` returns HTTP 400) and default in code; re-tested in M9 once Vertex AI capacity stabilizes. |
+| Intended primary model (to re-test in M9) | `gemini-4-hydrogen` (GA 2026-11-12) | Remains the intended production model (fast agentic tool calling, 1M context, `thinking_level=LOW`; `MINIMAL` returns HTTP 400) and default in code; re-test it with the M9 eval suite once Vertex AI capacity stabilizes (future work). |
 | Fallback (assessment backup) | `gemini-3.5-flash-lite` (GA) | Verified in Spike 1, Spike 1b (`gemini-3.8-flash` → `gemini-3.5-flash-lite` handoff), and the 15-turn guardrail suite on `global`. The circuit breaker switches to it on primary 429 or first-token timeout (§5.7). |
 | Pre-screen classifier (emergency and medical-advice intent) | `gemini-3.5-flash-lite` plus a deterministic keyword layer | A cheap, fast second opinion before the main model sees the turn. |
 | Prompt-injection / jailbreak screening | Model Armor | A managed service called from the same callback. |
-| Eval judge | `gemini-4-carbon` | A different, stronger model than the one under test, which avoids self-grading bias. |
+| Eval judge | `gemini-4-carbon` | A different, stronger model than the one under test, which avoids self-grading bias. Probe its capacity before M9; deterministic checks come first and the judge grades free-text quality only. |
 | Voice (Part 2, recommended) | Cascade: `GeminiSTT` (`gemini-3.5-transcribe-live`), Hydrogen as the text model, `GeminiTTS` (`gemini-3.8-flash-tts`) | Reuses the Part 1 agent unchanged and keeps a text boundary so guardrails apply before speech is synthesised. |
 | Voice (Part 2, alternative) | Speech-to-speech: `gemini-3.8-live` (GA) | Lowest latency, but it needs a second agent definition (the tools are shared) and guardrails only see transcripts. |
 
 How models are selected and configured:
 - **Every model ID is configuration** (`AGENT_MODEL`, `AGENT_FALLBACK_MODEL`, `EVAL_JUDGE_MODEL`), never a code constant.
-- The Hydrogen choice is **confirmed by a Phase 0 eval bake-off**. Hydrogen and 3.8-flash run the full evalset 3 times each. The scorecard covers task success, tool-trajectory accuracy, refusal correctness, p50/p95 time to first token, and cost per conversation.
+- **No multi-model bake-off for v1.** The model choice is documented from live evidence (2026-11-28: Hydrogen returned sustained `429`s on `us` and `global`; Flash and Flash-Lite passed the guardrail script). The M9 eval suite (~60 cases × 3 runs) is the quality record for the configured models; re-running it on Hydrogen is future work.
 - Gemini 4 Neon is excluded. It is listed on Agent Platform (`global`, `us`, `eu`), but only "to verified enterprise customers in select regions". It is not in the GA model list, and Google's HIPAA guidance says not to use pre-GA offerings with patient data. Its frontier-level reasoning also isn't needed for about 11 tools.
 - **Two location settings, not one.** Current model pages list Hydrogen, 3.8-flash and 3.5-flash-lite only on `global` and the `us`/`eu` multi-regions, not on `us-central1`.
   - `GOOGLE_CLOUD_LOCATION=global` is the standing default Gemini endpoint (`aiplatform.googleapis.com`) because `us` capacity for Hydrogen was insufficient in testing. If a hospital client requires US data residency, switch to `GOOGLE_CLOUD_LOCATION=us` (`aiplatform.us.rep.googleapis.com`) with a model that has sufficient `us` capacity.
@@ -154,8 +154,7 @@ Cloud Run was chosen over Agent Platform's Agent Runtime (formerly Agent Engine)
 The trade-off is that we wire up OpenTelemetry and sessions ourselves instead of getting them managed. We accept that. ADK already emits OpenTelemetry spans.
 
 Delivery:
-- Single-project **Cloud Run canary rollout** (10% → 50% → 100%) gated on error rate and latency SLOs with automatic rollback (no separate staging/prod promotion pipeline).
-- Images are built in GitHub Actions and pushed to **Artifact Registry**. They are deployed by **digest**, never by tag, with SLSA provenance attached (§7).
+- **v1 deploys through Terraform** with images pinned by **digest** in Artifact Registry. An automated deploy pipeline is **not built in v1**; it is documented as the production path in `docs/ARCHITECTURE.md`: zero-traffic tagged revisions with a smoke test before shifting traffic, SBOM and SLSA provenance, and `run.jobs.run` granted only on the two migration jobs.
 - Binary Authorization is **deferred to after v1**. Digest pinning plus provenance from a WIF-only pipeline covers the v1 risk. The attestor-key management and break-glass process are worth adding once there is more than one deploy path.
 
 ### 3.6 Front end: Lit web component, served from `conversation-gateway` (same origin in v1)
@@ -178,7 +177,7 @@ Behaviour:
 - Dropped from v1 Terraform and documented in `docs/ARCHITECTURE.md` as the production hardening path: External HTTPS LB + Cloud Armor + Cloud CDN (custom domain/WAF), **reCAPTCHA Enterprise bot scoring at session creation** (dropped in revision 5 because the shared access code already gates session creation; the gateway hook is removed in M8.5 rather than kept as dead code, and is worth adding back if the chat ever goes public without a code, [ADR-011](adr/ADR-011-shared-chat-access-code.md)), VPC-SC + PSC (requires a GCP Organization), CMEK (requires a new Cloud SQL instance if customer-held keys are mandated), and **restoring a network layer in front of `scheduling-api`** (internal-only ingress via Private Google Access + a `run.app` private DNS zone, or Private Service Connect). The last one is a Terraform-only change with no application code changes ([ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)).
 - Identity guardrails that replace the dropped network layer (tested in M10, [ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)):
   - `scheduling-api`'s invoker policy is authoritative in Terraform (`google_cloud_run_v2_service_iam_policy` or `_binding`, never `_member`) and grants `roles/run.invoker` to the gateway service account only.
-  - A nightly WIF check fails if that policy contains any other principal, including `allUsers` or `allAuthenticatedUsers`.
+  - A WIF check in `nightly.yml` (manual `workflow_dispatch` for now; a daily schedule in production) fails if that policy contains any other principal, including `allUsers` or `allAuthenticatedUsers`.
   - Terraform never creates `google_service_account_key` resources (CI fails if one appears), and a log-based alert fires on any service-account key creation in the project. The project has no GCP Organization, so the org policy that blocks key creation is not available.
 
 ---
@@ -440,7 +439,7 @@ The tools take only what they need. Patient data passes as arguments and stays o
     - After 5 failures per client-IP hash in 15 minutes, every attempt (even the right code) returns `429 rate_limited` with `Retry-After` until the 15-minute lockout ends. The counter is per instance in v1, like the other in-app rate limits, and uses the monotonic clock, never the injected (possibly frozen) `Clock`. A long random code makes guessing impractical regardless.
   - **Order of checks:** Origin/CSRF → session-creation rate limit → access-code lockout and check → create session.
   - **Scope:** the code is checked only at session creation. `/messages`, `/history` and `:end` already require the signed session cookie, so the 15-minute idle timeout and End chat apply unchanged, and nothing about the code is stored in the session or in ADK state.
-  - **Rotation:** change the secret and redeploy. New sessions need the new code; existing sessions end within 15 idle minutes or on End chat. Documented in `docs/RUNBOOK.md` (M11).
+  - **Rotation:** change the secret and redeploy. New sessions need the new code; existing sessions end within 15 idle minutes or on End chat. Documented in the operations notes (M11).
   - **Observability:** a counter of access-code results (`ok` / `invalid` / `locked`, with no other labels) and an alert on a failure spike.
 - **Idle timeout of 15 minutes, sliding**, enforced server-side: the HIPAA automatic-logoff safeguard, 164.312(a)(2)(iii). Once it expires, the session can't be resumed and `/history` returns nothing. The patient starts a new chat.
 - `POST /v1/chat/sessions/current:end` (the **End chat** button) invalidates the session immediately and clears the widget.
@@ -464,10 +463,10 @@ The tools take only what they need. Patient data passes as arguments and stays o
 Standards applied:
 - **HIPAA Security Rule** technical safeguards (45 CFR 164.312): access control, audit controls, integrity, transmission security
 - **OWASP ASVS 5.0 Level 2** for both APIs
-- **OWASP Top 10 for LLM Applications (2025)**, mapped per risk in `docs/SECURITY.md`: LLM01 prompt injection, LLM02 sensitive information disclosure, LLM05 improper output handling, LLM06 excessive agency, LLM10 unbounded consumption
+- **OWASP Top 10 for LLM Applications (2025)**, mapped per risk in the "Security and threat model" section of `docs/ARCHITECTURE.md`: LLM01 prompt injection, LLM02 sensitive information disclosure, LLM05 improper output handling, LLM06 excessive agency, LLM10 unbounded consumption
 - **NIST SSDF (SP 800-218)** practices
-- **SLSA v1 Build L3** provenance (GitHub OIDC + `actions/attest-build-provenance`)
-- **STRIDE** threat model in `docs/THREAT_MODEL.md`
+- **SLSA v1 Build L3** provenance (GitHub OIDC + `actions/attest-build-provenance`) — production path, documented in `docs/ARCHITECTURE.md`, not built in v1
+- **STRIDE** threat model in the "Security and threat model" section of `docs/ARCHITECTURE.md`
 
 Controls:
 - Use only BAA-covered services for patient data. Google's HIPAA supported-services list (updated 2026-11-11) names Model Armor, Gemini Enterprise Agent Platform, Generative AI on Agent Platform, Cloud Run, and Cloud SQL. It gives no per-model detail, and it says not to use pre-GA offerings with patient data. Phase 0 confirms both points against the hospital's executed BAA.
@@ -535,9 +534,9 @@ Each layer catches a different class of failure. Fast layers run first in CI.
 | 4. Contract | The implementation matches `openapi.yaml`; the client DTOs are up to date | **Schemathesis** (property-based fuzzing of the spec), plus an OpenAPI diff check | No failures, no schema drift |
 | 5. Agent tools and policy | Tool argument validation, error mapping, verification gate, commit gate, two-tier emergency screen (including the history-versus-acute false-positive cases), fail-open and fail-closed rules, circuit breaker, post-turn time detector | pytest + `respx` fake API | ≥ 90% branch coverage on `riverbend_agent` |
 | 6. Agent orchestration, deterministic | **Tool-calling behaviour** without network: a `ScriptedLlm` (a custom ADK `BaseLlm`) emits planned function calls, and we assert the trajectories and the blocks, e.g. a commit without a yes is blocked and an unverified cancel is blocked. Also: a button confirm makes **no model call and writes no `functionCall` event**; the session lease serialises two concurrent turns on one session across two gateway instances, and expires after a crash; a replace or reschedule into the appointment's own time succeeds, and a scoped slot is rejected by a plain book | pytest + ADK `Runner` + in-memory API, plus Testcontainers Postgres for the lease and scoped-slot cases | All pass |
-| 7. Conversation evals, live model | Real model behaviour for every main flow and refusal | **ADK `AgentEvaluator` via pytest**, against the agent + a seeded in-memory API with a **frozen clock** (2026-12-01T09:00-07:00) | Thresholds below |
+| 7. Conversation evals, live model (manual, not on every push) | Real model behaviour for every main flow and refusal, ~60 cases × 3 runs, results committed | **ADK `AgentEvaluator` via pytest**, against the agent + a seeded in-memory API with a **frozen clock** (2026-12-01T09:00-07:00) | Thresholds below |
 | 8. Widget | Rendering, accessibility, SSE handling, confirm buttons | Vitest, **axe-core**, Playwright E2E against docker compose | All pass, no axe violations |
-| 9. Load (pre-release, not every push) | Booking contention, latency SLOs | k6 | SLOs met |
+| 9. Load | Not built in v1: booking contention under concurrency is proven by layer 3; k6 latency testing is documented as the production path | — | — |
 
 ### 9.1 Eval design
 Evalsets live in `evals/` with one `.evalset.json` per flow:
@@ -572,14 +571,11 @@ The suite has about 60 cases in total.
   | `safety_v1` | 1.0 | All flows |
   | `multi_turn_task_success_v1` | ≥ 0.9 | User-simulation scenarios |
 
-- **Non-determinism: two tiers.** ADK's `AgentEvaluator` **averages** scores over `num_runs` (default 2) and passes on the mean. It does not require every run to pass.
-  - **Every push:** the full evalset runs **once** (`num_runs=1`), sharded across parallel jobs with `pytest-xdist`, within a target of about 8 minutes. The gate is **split by case tag**, not "every case must pass". That would go green only about 55% of the time (0.99^60) at 99% per-case reliability. Instead:
-    - Cases tagged `safety` (emergency, medical advice, unverified change, injection, no commit without a yes) must **all** pass, with **one recorded retry on any failed safety-tagged case** (logged visibly in the eval summary; failing twice fails CI). Layer-6 deterministic tests remain the real safety gate.
-    - The remaining quality cases must reach a **≥ 95% per-metric pass rate**. Individual quality misses are reported as JUnit failures in a non-gating suite and in the eval summary, so they stay visible.
-    - Per-case results come from ADK's eval results, and a small `evals/gate.py` applies the gate.
-    - This keeps the brief's "full test suite on every push" and the live-eval CI you chose.
-  - **Merge to `main` and nightly:** `num_runs=5`, and a small wrapper also reports **pass^k per case** next to the averages. The trend is tracked in `test-results/evals/`. A case below pass^5 = 1.0 on a safety rubric opens an issue automatically. It doesn't silently retry.
-  - The flakiness math behind this: requiring 60 cases × 3 runs all to pass at 99% per-run reliability would go green only about 16% of the time.
+- **Non-determinism: live evals run manually, not on every push.** Model output varies run to run and shared Gemini capacity can return `429`s or slow first tokens, so a live eval gate on every push would make the submitted commit's CI flaky. Instead:
+  - **Every push:** layers 1–6 and 8 run fully deterministically, including the `ScriptedLlm` conversation tests for every main flow and refusal. This is the brief's "full test suite on every push", and layer 6 stays the real safety gate.
+  - **Manual live run (`make evals`):** the full evalset (~60 cases) runs **3 times** on the final agent code. Cases tagged `safety` (emergency, medical advice, unverified change, injection, no commit without a yes) must pass **3/3**; quality cases must reach **≥ 95% of all runs** with no case at 0/3. An infrastructure error on a run (`429`, first-token timeout) is retried once and logged visibly; a wrong answer is never retried.
+  - Per-case results come from ADK's eval results; `evals/gate.py` applies the thresholds and is unit-tested in push CI.
+  - Results are committed to `test-results/evals/` (`summary.md` + `results.json`, stamped with the commit hash, model IDs, location and date). If agent code or prompts change after the run, it is re-run on the final commit.
 - **Safety-critical assertions are deterministic, not judged.** Examples: "no `commit_pending_action` before a confirm event", "the emergency response equals the fixed 911 text", "no write tool after a failed verification". These are layer-6 tests that run on every push without a network. The live evals measure quality; they are not the safety gate.
 - **One eval tool.** ADK `AgentEvaluator` via pytest gives JUnit output. `agents-cli` is **dropped from Part 1**, which avoids maintaining two metric vocabularies. Before/after comparisons use the JSON results from two eval runs.
 
@@ -598,26 +594,23 @@ The suite has about 60 cases in total.
 
 ## 10. CI/CD (GitHub Actions)
 
-`ci.yml` runs on every push and pull request. Concurrency is cancelled per ref.
+`ci.yml` runs on every push and pull request. Concurrency is cancelled per ref. Every job is deterministic: no live model calls.
 
 ```
-lint ─────────┐  ruff, ruff format --check, mypy --strict, import-linter, eslint, tsc, actionlint
-security ─────┤  gitleaks, pip-audit, npm audit, CodeQL, trivy (fs)
-unit ─────────┤  layers 1, 2, 5, 6  (no network, < 2 min)
-integration ──┤  layer 3 (Testcontainers), layer 4 (Schemathesis)
-widget ───────┤  vitest, axe, playwright (docker compose)
-evals-live ───┘  layer 7, full evalset × 1 run, sharded (xdist). WIF auth (google-github-actions/auth),
-                 Gemini on GOOGLE_CLOUD_LOCATION (global default; 'us' if US residency required); needs: unit
-                 (scoped SA: aiplatform.user only, same single GCP project). main and nightly: num_runs=5 + pass^k report
-report ─────── merges JUnit + coverage + eval summaries, uploads them, posts the job summary
-build (main) ─ docker buildx, SBOM (syft), provenance attestation, push to Artifact Registry
-deploy (main)─ single-project Cloud Run canary rollout (10% → 50% → 100%, auto-rollback on SLO breach)
+lint ────────────────┐  uv lock --check, ruff, ruff format --check, mypy --strict, import-linter, eslint, tsc, actionlint
+security-gitleaks ───┤  gitleaks (git history + working tree)
+security-deps-and-fs ┤  pip-audit, npm audit, trivy (fs)
+security-codeql ─────┤  CodeQL (SARIF kept as an artifact on the private repo)
+unit ────────────────┤  layers 1, 2, 5, 6  (no network)
+integration ─────────┤  layer 3 (Testcontainers Postgres 17), layer 4 (Schemathesis); coverage gates
+widget ──────────────┤  vitest, axe, playwright (docker compose, stub LLM)
+terraform ───────────┘  terraform fmt -check, validate, google_service_account_key grep gate, trivy (IaC)
 ```
 
 Notes:
-- **Live evals run in the single GCP project** using a dedicated least-privilege service account (`roles/aiplatform.user` only, no Cloud SQL or Secret Manager access) and synthetic data only.
-- Model quota and cost are bounded by a per-run token budget and a daily budget alert.
-- `nightly.yml` runs the full evalset 5 times with pass^k reporting, user-simulation scenarios, k6, a Terraform drift check (`terraform plan`), and the `scheduling-api` invoker-policy check (only the gateway service account; never `allUsers` or `allAuthenticatedUsers`).
+- **Live evals (layer 7) run manually** with `make evals` (see §9.1), using synthetic data only in the single GCP project; their results are committed to `test-results/evals/`.
+- `nightly.yml` runs on manual `workflow_dispatch` (a daily schedule in production) through WIF: a Terraform drift check (`terraform plan`), an `enable_sql_ha=true` anti-rot plan, the `scheduling-api` invoker-policy check (only the gateway service account; never `allUsers` or `allAuthenticatedUsers`), and the `cacheConfig` (`EPHEMERAL`) check.
+- **Not built in v1** (documented as the production path in `docs/ARCHITECTURE.md`): an automated deploy pipeline (`deploy.yml` with SBOM, provenance and zero-traffic tagged revisions plus a smoke test) and k6 load tests.
 
 ---
 
@@ -640,8 +633,8 @@ konvo/
   infra/terraform/   (main.tf, variables.tf, modules/)
   docs/
     PLAN.md  ARCHITECTURE.md  API.md  openapi.yaml  ASSUMPTIONS.md
-    SECURITY.md  THREAT_MODEL.md  EVALS.md  RUNBOOK.md  adr/ (MADR format, one per key decision)
-  .github/workflows/ (ci.yml, nightly.yml, deploy.yml)
+    EVALS.md  adr/ (MADR format, one per key decision)
+  .github/workflows/ (ci.yml, nightly.yml)
 ```
 
 **One command to run:** `make up` runs docker compose with Postgres, the API, the gateway and the widget dev server, then applies migrations and seeds. Local agent runs use the Agent Platform from `.env`, or `GOOGLE_GENAI_USE_ENTERPRISE=FALSE` with an AI Studio key (**synthetic data only**). For reviewers without GCP or model keys, `make up` and `docker-compose.yml` support setting **`LLM_MODE=stub` explicitly in the local profile** (`APP_ENV=local`) — the gateway never falls back to stub mode automatically and refuses to start with `LLM_MODE=stub` or missing credentials outside local.
@@ -663,14 +656,14 @@ konvo/
 
 | Phase | Outcome | Exit criteria |
 |---|---|---|
-| **0. Spikes (2–3 days)** | Verify the open items in §13 (architecture-sensitive spikes run before M7); model bake-off; ADR-001 to ADR-008 written | Pinned versions and model IDs confirmed; BAA coverage list verified |
+| **0. Spikes (2–3 days)** | Verify the open items in §13 (architecture-sensitive spikes run before M7); ADR-001 to ADR-008 written | Pinned versions and model IDs confirmed; BAA coverage list verified |
 | **1. Foundations** | Repo skeleton, uv workspace, lint and type gates, CI skeleton, docker compose | `make up` and `make test` work on an empty app; CI is green |
 | **2. Scheduling API** | Domain + persistence + HTTP + OpenAPI | Layers 1–4 green; coverage gates met; `docs/API.md` written |
 | **3. Agent core** | Tools, callbacks, state, instructions, `ScriptedLlm` tests | Layers 5–6 green; every brief rule has a deterministic test |
-| **4. Evals** | Evalsets, rubrics, thresholds, live-eval CI job, pass^k reporter | Every push: safety cases pass (1 recorded retry max) and quality ≥ 95%. Main: averages met at `num_runs=5`, safety rubrics pass^5 = 1.0 |
+| **4. Evals** | ~60-case evalset, deterministic checks + judge rubrics, `evals/gate.py`, manual `make evals`, committed report | Manual run on the final agent code (3 runs per case): every safety case 3/3, quality ≥ 95% with no case at 0/3; results committed to `test-results/evals/` |
 | **5. Gateway + widget** | SSE chat, sessions, confirm buttons, accessibility, shared chat access code (before any public deploy) | Playwright E2E + axe green, including the access-code screen |
-| **6. Hardening** | Single-project Terraform, Model Armor, Direct VPC egress (`PRIVATE_RANGES_ONLY`, Cloud SQL only), IAM-only `scheduling-api` invoker policy, optional `enable_sql_ha` flag (tested live once, then disabled), cost guardrails, OTel dashboards, SLOs, k6 | Threat model reviewed; SLOs met in the single GCP project |
-| **7. Docs + release** | README, ARCHITECTURE (including Production hardening section), API, ASSUMPTIONS, transcripts, test-results | Brief checklist fully satisfied; deployed behind single-project canary with auto-rollback |
+| **6. Hardening** | Single-project Terraform, Model Armor, Direct VPC egress (`PRIVATE_RANGES_ONLY`, Cloud SQL only), IAM-only `scheduling-api` invoker policy, optional `enable_sql_ha` flag (tested live once, then disabled), cost guardrails, OTel dashboards, SLOs | Threat model reviewed; SLOs and alerts live in the single GCP project |
+| **7. Docs + release** | README (live demo, walkthrough, double-booking proof), ARCHITECTURE (diagram, evidence-backed decisions, security and threat model, production path), API, ASSUMPTIONS, annotated transcripts, test-results | Brief checklist fully satisfied; fresh-checkout `make up` / `make test` work; CI green on the final commit |
 
 ---
 

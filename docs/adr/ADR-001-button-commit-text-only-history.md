@@ -53,4 +53,25 @@ SPIKE 1B PASSED (cross-model Hydrogen -> Flash history accepted, 0 errors)
 
 **Observed result:** HTTP 200 on both models, zero `thought_signature` or HTTP 400 errors; `gemini-3.8-flash` accepted 6 prior events (including 2 parts with `thought_signature` from Hydrogen plus gateway text-only button-commit events), recalled `7KQ4-M2XD`, and invoked `fake_get_clinic_hours` cleanly.
 
+### Deployed pair: `gemini-3.8-flash` → `gemini-3.5-flash-lite` (2026-11-29)
+
+For the assessment deployment, `gemini-3.8-flash` is the main model and `gemini-3.5-flash-lite` the backup, so the same spike was run for that handoff (`AGENT_MODEL=gemini-3.8-flash`, `AGENT_FALLBACK_MODEL=gemini-3.5-flash-lite`, `GOOGLE_CLOUD_LOCATION=global`):
+
+```text
+Config: location=global, primary=gemini-3.8-flash, fallback=gemini-3.5-flash-lite, priority_paygo=False
+    [gemini-3.8-flash] call attempt 1/15 HTTP=200 in 3.08s traffic_type=ON_DEMAND thought_signatures=1
+    [gemini-3.8-flash] call attempt 1/15 HTTP=200 in 1.27s traffic_type=ON_DEMAND thought_signatures=1
+Turn 1 [gemini-3.8-flash] HTTP=200 (4.48s) tools=['fake_propose_booking'] traffic_type=['ON_DEMAND', 'ON_DEMAND']
+Session history before switch: 6 events, 2 part(s) with thought_signature
+Turn 2 [gemini-3.5-flash-lite] HTTP=200 (3.65s) tools=['fake_get_clinic_hours'] traffic_type=['ON_DEMAND', 'ON_DEMAND']: Your confirmation code is 7KQ4-M2XD. Clinic office hours are Monday–Wednesday & Friday 8:00 AM – 5:00 PM, Thursday 8:00 AM – 19:00 PM, and Saturday 9:00 AM – 1:00 PM (MST).
+SPIKE 1B PASSED (cross-model Hydrogen -> Flash history accepted, 0 errors)
+```
+
+**Observed result:** HTTP 200 on both models, zero `thought_signature` or HTTP 400 errors; `gemini-3.5-flash-lite` accepted 6 prior events (including 2 parts with `thought_signature` from `gemini-3.8-flash` plus gateway text-only button-commit events), recalled `7KQ4-M2XD`, and invoked `fake_get_clinic_hours` cleanly.
+
+**Notes:**
+
+* The final `PASSED` line in this run printed a hard-coded "Hydrogen -> Flash" label. The script now prints the configured model names instead; the checks it performs are unchanged.
+* Flash-Lite wrote "Thursday 8:00 AM – 19:00 PM": a formatting slip, not a factual error (the clinic closes at 19:00 on Thursdays). Expect occasional wording slips on turns the backup model serves; the guardrails are enforced in code, not by the model.
+
 

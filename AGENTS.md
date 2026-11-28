@@ -40,7 +40,7 @@ This project has **one environment and one GCP project**.
 | Agent Framework | Google ADK (Python) **`2.15.1`** (pinned exact in `uv.lock`; minimum `>= 2.13.0`) |
 | Models (all via config) | Primary: `gemini-4-hydrogen` (`thinking_level=LOW`, never `MINIMAL`); Fallback: `gemini-3.8-flash`; Screen: `gemini-3.5-flash-lite`; Eval Judge: `gemini-4-carbon`; Security: Model Armor |
 | Frontend | TypeScript, Lit (Shadow DOM), Vite, Vitest, `axe-core`, Playwright |
-| Quality & Security | `ruff`, `mypy --strict`, `import-linter`, `pytest`, `hypothesis`, Testcontainers, Schemathesis, `k6`, `gitleaks`, `pip-audit`, `npm audit`, Trivy, CodeQL, `actionlint` |
+| Quality & Security | `ruff`, `mypy --strict`, `import-linter`, `pytest`, `hypothesis`, Testcontainers, Schemathesis, `gitleaks`, `pip-audit`, `npm audit`, Trivy, CodeQL, `actionlint` |
 | Observability & Infra | `structlog`, OpenTelemetry (Cloud Trace / Monitoring / Logging), Terraform, GitHub Actions (pinned by commit SHA) |
 
 ---
@@ -51,8 +51,8 @@ Apply and document compliance with:
 * **HIPAA Security Rule** (45 CFR §164.312): access control, 15-min automatic logoff, audit controls, integrity, transmission security, ZDR (`cacheConfig` `EPHEMERAL`), BAA-covered GA services only (synthetic data only until BAA is executed).
 * **OWASP ASVS 5.0 Level 2** for `scheduling-api` and `conversation-gateway`.
 * **OWASP Top 10 for LLM Applications (2025)**: LLM01, LLM02, LLM05, LLM06, LLM10.
-* **NIST SSDF (SP 800-218)** & **SLSA v1 Build L3** (OIDC WIF, digest-pinned deploys, SBOM, provenance).
-* **STRIDE** threat modeling (`docs/THREAT_MODEL.md`).
+* **NIST SSDF (SP 800-218)**; digest-pinned deploys and keyless OIDC WIF in v1. SLSA v1 Build L3 provenance and SBOM are the documented production path (`docs/ARCHITECTURE.md`), not built in v1.
+* **STRIDE** threat modeling (the "Security and threat model" section of `docs/ARCHITECTURE.md`).
 * **API & Protocol Standards:** OpenAPI 3.1, Google AIP-136 (`:search`, `:cancel`, `:confirm`, `:replace`), RFC 9457 (`application/problem+json`), RFC 3339 timestamps, IETF `Idempotency-Key` draft, W3C Trace Context, OpenTelemetry GenAI Semantic Conventions.
 * **Accessibility & Docs:** WCAG 2.2 AA (widget), MADR (`docs/adr/`), Conventional Commits.
 

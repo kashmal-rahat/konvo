@@ -1,10 +1,11 @@
-"""Spike 1b (ADR-001 Addendum): Cross-model history (gemini-4-hydrogen -> gemini-3.8-flash).
+"""Spike 1b (ADR-001 Addendum): Cross-model history (``AGENT_MODEL`` -> ``AGENT_FALLBACK_MODEL``).
 
-Verifies that when a mid-conversation 429 or timeout switches a session from ``gemini-4-hydrogen``
-to ``gemini-3.8-flash`` on ``GOOGLE_CLOUD_LOCATION=global`` (or ``us``) with the same
-``BuiltInPlanner`` (``thinking_level=LOW``, ``include_thoughts=False``), ``gemini-3.8-flash``
+Verifies that when a mid-conversation 429 or timeout switches a session from the primary model
+(``AGENT_MODEL``, default ``gemini-4-hydrogen``) to the fallback model (``AGENT_FALLBACK_MODEL``,
+default ``gemini-3.8-flash``) on ``GOOGLE_CLOUD_LOCATION=global`` (or ``us``) with the same
+``BuiltInPlanner`` (``thinking_level=LOW``, ``include_thoughts=False``), the fallback model
 accepts:
-  1. Prior ``gemini-4-hydrogen`` tool-calling turns (including any ``thought_signature`` parts),
+  1. Prior primary-model tool-calling turns (including any ``thought_signature`` parts),
   2. Gateway-written text-only button-commit events (``[pressed Confirm]`` + outcome text), and
   3. Subsequent turns,
 and responds with HTTP 200, zero ``thought_signature``/400 errors, coherent recall, and working
@@ -54,7 +55,7 @@ def fake_get_clinic_hours() -> dict[str, str]:
 
 
 class _Spike429RetryLlm(BaseLlm):
-    """Spike-only wrapper retrying individual HTTP 429 calls to build Hydrogen setup history."""
+    """Spike-only wrapper retrying individual HTTP 429 calls to build the primary-model history."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -187,7 +188,7 @@ def _count_thought_signatures(events: list[Any]) -> int:
 
 
 async def main() -> None:
-    """Run live Hydrogen history followed by Flash continuation on GOOGLE_CLOUD_LOCATION."""
+    """Run live primary-model history, then a fallback-model continuation on the same session."""
     project = os.environ.get("GOOGLE_CLOUD_PROJECT", "").strip()
     if not project:
         print("ERROR: Set GOOGLE_CLOUD_PROJECT in the environment before running.", file=sys.stderr)
@@ -212,7 +213,7 @@ async def main() -> None:
     session_id = "s1"
     await session_service.create_session(app_name=app_name, user_id=user_id, session_id=session_id)
 
-    hydrogen_runner = Runner(
+    primary_runner = Runner(
         agent=_build_spike_agent(
             primary_model,
             priority_paygo=priority_paygo,
@@ -222,9 +223,9 @@ async def main() -> None:
         session_service=session_service,
     )
 
-    # Turn 1 (Hydrogen): tool call + readback
+    # Turn 1 (primary model): tool call + readback
     t1_text, t1_sec, t1_tools, t1_tt = await _run_turn(
-        hydrogen_runner,
+        primary_runner,
         user_id=user_id,
         session_id=session_id,
         text="Please book a Follow-up Visit for Jane Doe on Tue Dec 1 at 10:30 AM MST.",
@@ -294,8 +295,8 @@ async def main() -> None:
         flush=True,
     )
 
-    # Switch mid-conversation to fallback model (gemini-3.8-flash) on same session & planner
-    flash_runner = Runner(
+    # Switch mid-conversation to the fallback model on the same session & planner
+    fallback_runner = Runner(
         agent=_build_spike_agent(
             fallback_model,
             priority_paygo=priority_paygo,
@@ -305,9 +306,9 @@ async def main() -> None:
         session_service=session_service,
     )
 
-    # Turn 2 (Flash): recall confirmation code from Hydrogen + button-commit history AND call tool
+    # Turn 2 (fallback model): recall the code from primary + button-commit history, call a tool
     t2_text, t2_sec, t2_tools, t2_tt = await _run_turn(
-        flash_runner,
+        fallback_runner,
         user_id=user_id,
         session_id=session_id,
         text="Can you repeat my confirmation code and also tell me your office hours?",
@@ -320,11 +321,16 @@ async def main() -> None:
 
     if "7KQ4-M2XD" not in t2_text and "7KQ4M2XD" not in t2_text:
         raise RuntimeError(
-            f"{fallback_model} did not recall confirmation code 7KQ4-M2XD from Hydrogen history."
+            f"{fallback_model} did not recall confirmation code 7KQ4-M2XD "
+            f"from {primary_model} history."
         )
     if "fake_get_clinic_hours" not in t2_tools:
         raise RuntimeError(f"{fallback_model} did not invoke fake_get_clinic_hours tool.")
-    print("SPIKE 1B PASSED (cross-model Hydrogen -> Flash history accepted, 0 errors)", flush=True)
+    print(
+        f"SPIKE 1B PASSED (cross-model {primary_model} -> {fallback_model} "
+        "history accepted, 0 errors)",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

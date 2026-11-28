@@ -1,9 +1,10 @@
 name: Nightly Infrastructure & Security Checks
 
 on:
-  schedule:
-    # Daily at 06:00 UTC (00:00 MDT / 23:00 MST America/Denver)
-    - cron: "0 6 * * *"
+  # Manual runs only for now. In production, enable a daily schedule once the GitHub
+  # repository variables (GCP project, region, WIF provider, alert email) are configured:
+  #   schedule:
+  #     - cron: "0 6 * * *"  # Daily at 06:00 UTC
   workflow_dispatch:
 
 permissions:
