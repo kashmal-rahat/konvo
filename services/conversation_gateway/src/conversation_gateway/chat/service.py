@@ -29,7 +29,11 @@ from conversation_gateway.security.masking import mask_history_text
 from riverbend_agent.client import SchedulingApiClient
 from riverbend_agent.clock import Clock
 from riverbend_agent.pending import PendingAction, PendingActionSealer
-from riverbend_agent.policy.guards import ConfirmationSignal, check_commit_allowed
+from riverbend_agent.policy.guards import (
+    ConfirmationSignal,
+    check_commit_allowed,
+    should_clear_stale_pending_action,
+)
 from riverbend_agent.policy.redaction import StreamingOutputRedactor, redact_output
 from riverbend_agent.resilience import (
     capture_reconciled_commit,
@@ -900,8 +904,11 @@ class ChatService:
 
                     if isinstance(exc, asyncio.CancelledError):
                         outcome_result = "cancelled"
+                        with contextlib.suppress(Exception, asyncio.CancelledError):
+                            await asyncio.shield(self._clear_stale_pending_action(ctx.session_id))
                         raise
 
+                    await self._clear_stale_pending_action(ctx.session_id)
                     outcome_result = "timeout"
 
                     logger.warning(
@@ -963,6 +970,7 @@ class ChatService:
                             },
                         )
                         return
+                    await self._clear_stale_pending_action(ctx.session_id)
                     fallback_text = self._degraded.reply(user_text)
                     yield format_sse_event(ChatSseEventType.TOKEN, {"text": fallback_text})
                     yield format_sse_event(
@@ -970,6 +978,11 @@ class ChatService:
                         {"degraded": True, "banner": self._degraded.banner()},
                     )
                     return
+
+            # Safety-net stale-proposal cleanup for paths where after_agent_callback did not run
+            # (e.g. before_agent_callback short-circuits). No-op when a proposal was created in
+            # this turn or already cleared.
+            await self._clear_stale_pending_action(ctx.session_id)
 
             # Emit pending_action card directly from stored PendingAction state (never prose),
             # suppressing any intermediate availability lookup slots from the same turn.
@@ -1020,6 +1033,33 @@ class ChatService:
             )
             with contextlib.suppress(Exception):
                 await self.release_turn_lease(lease)
+
+    async def _clear_stale_pending_action(self, session_id: str) -> None:
+        """Best-effort clear of any pending action left over from an earlier typed turn."""
+        try:
+            async with asyncio.timeout(5.0):
+                session = await self._session_service.get_session(
+                    app_name=self._settings.adk_app_name,
+                    user_id=session_id,
+                    session_id=session_id,
+                )
+                if session is None or not should_clear_stale_pending_action(
+                    session.state, now=self._clock.now()
+                ):
+                    return
+                await self._session_service.append_event(
+                    session,
+                    Event(
+                        invocation_id=f"clear-stale-{secrets.token_urlsafe(8)}",
+                        author=self._agent.name,
+                        actions=EventActions(state_delta=build_clear_pending_state_delta()),
+                    ),
+                )
+        except Exception as exc:
+            logger.warning(
+                "stale_pending_clear_failed",
+                error_type=type(exc).__name__,
+            )
 
     async def _persist_post_commit_recovery(
         self,

@@ -24,7 +24,7 @@ from riverbend_agent.client import NoopIdTokenProvider, SchedulingApiClient
 from riverbend_agent.clock import FixedClock
 from riverbend_agent.pending import PendingActionSealer, create_book_pending_action
 from riverbend_agent.policy.screening import NoopModelArmorScreener, NoopSafetyClassifier
-from riverbend_agent.state import set_pending_action
+from riverbend_agent.state import increment_turn_count, set_pending_action
 from riverbend_contracts import AppointmentTypeId, AppointmentWithToken, BookAppointmentRequest
 from scheduling_api.adapters.http.app import create_app as create_scheduling_app
 from scheduling_api.adapters.http.dependencies import build_in_memory_container
@@ -180,6 +180,7 @@ async def test_all_letter_code_from_button_confirm_is_masked_in_history() -> Non
         )
         assert sess is not None
         delta: dict[str, Any] = {}
+        increment_turn_count(delta)
         set_pending_action(delta, pending)
         await gw.session_service.append_event(
             sess,

@@ -15,11 +15,13 @@ from google.adk.tools.tool_context import ToolContext
 from opentelemetry import metrics
 
 from riverbend_agent.clock import Clock
+from riverbend_agent.policy.guards import should_clear_stale_pending_action
 from riverbend_agent.policy.time_detector import detect_unoffered_times
 from riverbend_agent.state import (
     get_offered_slots,
     get_pending_action,
     get_verified_appointment_times,
+    set_pending_action,
 )
 
 logger = structlog.get_logger(__name__)
@@ -93,12 +95,17 @@ def make_after_agent_callback(
     """Create non-blocking after_agent_callback running post_turn_time_detector for telemetry."""
     tz = ZoneInfo(time_zone)
 
+    def _clear_if_stale(callback_context: CallbackContext, *, now: datetime) -> None:
+        if should_clear_stale_pending_action(callback_context.state, now=now):
+            set_pending_action(callback_context.state, None)
+
     def after_agent_callback(callback_context: CallbackContext) -> None:
+        now = clock.now()
         final_text = _extract_final_agent_text(callback_context)
         if not final_text:
+            _clear_if_stale(callback_context, now=now)
             return None
 
-        now = clock.now()
         offered = get_offered_slots(callback_context.state)
         verified_times = get_verified_appointment_times(callback_context.state, now=now)
 
@@ -128,6 +135,8 @@ def make_after_agent_callback(
                 unoffered_count=len(detection.unoffered_times),
                 stated_count=len(detection.stated_times),
             )
+
+        _clear_if_stale(callback_context, now=now)
         return None
 
     return after_agent_callback

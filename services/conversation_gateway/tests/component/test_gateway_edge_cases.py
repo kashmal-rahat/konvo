@@ -30,6 +30,7 @@ from riverbend_agent.state import (
     get_last_action_outcome,
     get_pending_action,
     get_verification_token,
+    increment_turn_count,
     set_pending_action,
     store_verification_token,
 )
@@ -142,6 +143,7 @@ async def test_button_confirm_handles_expired_slot_and_verification_expired() ->
             proposed_at_turn=1,
         )
         delta: dict[str, Any] = {}
+        increment_turn_count(delta)
         set_pending_action(delta, pending_cancel)
         store_verification_token(
             delta,
@@ -187,7 +189,8 @@ async def test_button_confirm_handles_expired_slot_and_verification_expired() ->
             now=clock.now(),
             proposed_at_turn=2,
         )
-        delta2: dict[str, Any] = {}
+        delta2: dict[str, Any] = dict(after_ve.state)
+        increment_turn_count(delta2)
         set_pending_action(delta2, pending_taken)
         await gw.session_service.append_event(
             after_ve,
@@ -278,6 +281,7 @@ async def test_button_confirm_shielded_across_turn_timeout() -> None:
         )
         assert sess is not None
         delta: dict[str, Any] = {}
+        increment_turn_count(delta)
         set_pending_action(delta, pending)
         await gw.session_service.append_event(
             sess,

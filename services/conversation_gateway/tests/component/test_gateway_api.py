@@ -28,7 +28,12 @@ from riverbend_agent.client import NoopIdTokenProvider, SchedulingApiClient
 from riverbend_agent.clock import FixedClock
 from riverbend_agent.pending import PendingActionSealer, create_book_pending_action
 from riverbend_agent.policy.screening import NoopModelArmorScreener, NoopSafetyClassifier
-from riverbend_agent.state import get_last_action_outcome, get_pending_action, set_pending_action
+from riverbend_agent.state import (
+    get_last_action_outcome,
+    get_pending_action,
+    increment_turn_count,
+    set_pending_action,
+)
 from riverbend_contracts import AppointmentTypeId, ErrorCode
 from scheduling_api.adapters.http.app import create_app as create_scheduling_app
 from scheduling_api.adapters.http.dependencies import build_in_memory_container
@@ -300,6 +305,7 @@ async def test_direct_button_confirm_and_decline_zero_llm_zero_function_call() -
         )
         assert adk_session is not None
         delta: dict[str, Any] = {}
+        increment_turn_count(delta)
         set_pending_action(delta, pending)
         from google.adk.events import Event, EventActions
 
@@ -374,7 +380,8 @@ async def test_direct_button_confirm_and_decline_zero_llm_zero_function_call() -
             now=clock.now(),
             proposed_at_turn=2,
         )
-        delta2: dict[str, Any] = {}
+        delta2: dict[str, Any] = dict(updated_session.state)
+        increment_turn_count(delta2)
         set_pending_action(delta2, pending2)
         await gw.session_service.append_event(
             updated_session,
@@ -480,6 +487,7 @@ async def test_button_confirm_reconciles_409_idempotency_in_progress_within_grac
         )
         assert adk_session is not None
         delta: dict[str, Any] = {}
+        increment_turn_count(delta)
         set_pending_action(delta, pending)
         from google.adk.events import Event, EventActions
 

@@ -11,6 +11,7 @@ from riverbend_agent.policy.guards import (
     check_turn_limit,
     check_verified,
     is_strict_affirmation,
+    should_clear_stale_pending_action,
 )
 from riverbend_agent.policy.messages import (
     EMERGENCY_SHORT_CIRCUIT_MESSAGE,
@@ -75,4 +76,5 @@ __all__ = [
     "redact_output",
     "redact_pii_for_logs",
     "screen_user_input",
+    "should_clear_stale_pending_action",
 ]

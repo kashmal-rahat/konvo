@@ -21,6 +21,7 @@ from riverbend_agent.policy.guards import (
     check_turn_limit,
     check_verified,
     is_strict_affirmation,
+    should_clear_stale_pending_action,
 )
 from riverbend_agent.policy.redaction import (
     StreamingOutputRedactor,
@@ -247,7 +248,8 @@ def test_check_commit_allowed_enforces_hash_expiry_turn_separation_and_affirmati
     assert stale_yes.reason == "awaiting_explicit_confirmation"
     assert stale_yes.clear_pending is True
 
-    # Structured button confirm passes without text matching (even across turns)
+    # Structured button confirm passes on the proposal turn (turn_count == proposed_at_turn)
+    state["turn_count"] = 1
     btn_allowed = check_commit_allowed(
         state,
         pending_action_id=pending.pending_action_id,
@@ -257,7 +259,24 @@ def test_check_commit_allowed_enforces_hash_expiry_turn_separation_and_affirmati
     )
     assert btn_allowed.allowed is True
 
+    # Structured button confirm after any later typed turn MUST be rejected and clear pending
+    state["turn_count"] = 2
+    btn_stale = check_commit_allowed(
+        state,
+        pending_action_id=pending.pending_action_id,
+        confirmation=ConfirmationSignal.from_button(pending_action_id=pending.pending_action_id),
+        now=FROZEN_NOW,
+        sealer=SEALER,
+    )
+    assert btn_stale.allowed is False
+    assert btn_stale.code == "pending_action_expired"
+    assert btn_stale.reason == "pending_action_stale"
+    assert btn_stale.clear_pending is True
+    assert btn_stale.message is not None
+    assert "no longer active" in btn_stale.message.lower()
+
     # Button confirm with wrong pending_action_id fails
+    state["turn_count"] = 1
     btn_mismatch = check_commit_allowed(
         state,
         pending_action_id=pending.pending_action_id,
@@ -267,6 +286,13 @@ def test_check_commit_allowed_enforces_hash_expiry_turn_separation_and_affirmati
     )
     assert btn_mismatch.allowed is False
     assert btn_mismatch.code == "no_pending_action"
+
+    # should_clear_stale_pending_action: false on same turn, true on later turn or expiry
+    assert should_clear_stale_pending_action({}, now=FROZEN_NOW) is False
+    assert should_clear_stale_pending_action(state, now=FROZEN_NOW) is False
+    assert should_clear_stale_pending_action(state, now=FROZEN_NOW + timedelta(minutes=11)) is True
+    state["turn_count"] = 2
+    assert should_clear_stale_pending_action(state, now=FROZEN_NOW) is True
 
     # Reset state to turn 2 (immediate next turn) for expiry and tampered hash tests
     state["turn_count"] = 2

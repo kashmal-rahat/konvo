@@ -54,6 +54,7 @@ from riverbend_agent.policy import (
     redact_output,
     redact_pii_for_logs,
     screen_user_input,
+    should_clear_stale_pending_action,
 )
 from riverbend_agent.resilience import (
     CapturedCommitOutcome,
@@ -156,4 +157,5 @@ __all__ = [
     "screen_user_input",
     "shielded_commit",
     "shielded_execute_pending_action",
+    "should_clear_stale_pending_action",
 ]

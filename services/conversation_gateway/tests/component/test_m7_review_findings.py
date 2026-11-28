@@ -485,6 +485,7 @@ async def test_slow_drip_button_commit_past_grace_records_unknown_and_releases_l
         )
         assert sess is not None
         delta: dict[str, Any] = {}
+        delta["turn_count"] = 1
         set_pending_action(delta, pending)
         await gw.session_service.append_event(
             sess,

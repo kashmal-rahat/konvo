@@ -96,6 +96,12 @@ def test_instruction_provider_composes_core_web_and_dynamic_context() -> None:
     text_with_pa = provider(ctx)  # type: ignore[arg-type]
     assert f"active_pending_action: id={pa.pending_action_id} type=cancel" in text_with_pa
 
+    # Once cleared (e.g. stale proposal cleared after a side-question turn), it is omitted
+    set_pending_action(ctx.state, None)
+    text_cleared = provider(ctx)  # type: ignore[arg-type]
+    assert "active_pending_action: none" in text_cleared
+    assert pa.pending_action_id not in text_cleared
+
 
 def test_instruction_provider_voice_profile() -> None:
     """Voice profile omits markdown and specifies NATO spelling for confirmation codes."""

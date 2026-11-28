@@ -235,6 +235,17 @@ def check_commit_allowed(
                 reason="no_pending_action",
                 message="The confirmed button action does not match the active pending proposal.",
             )
+        if get_turn_count(state) != pending.proposed_at_turn:
+            return GuardDecision(
+                allowed=False,
+                code="pending_action_expired",
+                reason="pending_action_stale",
+                message=(
+                    "That confirmation card is no longer active because the conversation has "
+                    "moved on. Please ask again if you would still like to make that change."
+                ),
+                clear_pending=True,
+            )
         return GuardDecision(allowed=True)
 
     # Same-turn commit: user has not yet seen the readback -> block without clearing proposal.
@@ -280,6 +291,23 @@ def check_commit_allowed(
         )
 
     return GuardDecision(allowed=True)
+
+
+def should_clear_stale_pending_action(
+    state: ReadableState,
+    *,
+    now: datetime,
+) -> bool:
+    """Return True if a pending action is expired or came from an earlier typed turn.
+
+    Called at the end of a typed user turn. A proposal created during the current turn
+    has ``proposed_at_turn == get_turn_count(state)`` and is kept; any proposal from an
+    earlier turn that was not committed or replaced during this turn is stale and cleared.
+    """
+    pending = get_pending_action(state)
+    if pending is None:
+        return False
+    return pending.is_expired(now) or get_turn_count(state) > pending.proposed_at_turn
 
 
 def check_slot_offered(
