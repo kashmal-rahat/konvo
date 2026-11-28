@@ -219,6 +219,46 @@ def _text_response(text: str) -> LlmResponse:
     )
 
 
+def _split_streaming_chunks(text: str) -> list[str]:
+    """Split text into realistic partial chunks with spaces and newlines at chunk edges."""
+    parts = re.findall(r"\S+\s*|\s+", text) or [text]
+    chunks: list[str] = []
+    idx = 0
+    while idx < len(parts):
+        # Group 2-3 segments so boundaries land on spaces and newlines like live Gemini SSE
+        step = 2 if idx % 3 == 0 else 3
+        chunks.append("".join(parts[idx : idx + step]))
+        idx += step
+    return chunks
+
+
+def _stream_text_responses(
+    text: str,
+    *,
+    stream_chunks: bool,
+    explicit_chunks: list[str] | None = None,
+) -> list[LlmResponse]:
+    """Build partial=True chunk responses followed by final partial=False when streaming."""
+    if explicit_chunks is not None:
+        chunks = explicit_chunks
+        full_text = "".join(explicit_chunks)
+    elif stream_chunks:
+        chunks = _split_streaming_chunks(text)
+        full_text = text
+    else:
+        return [_text_response(text)]
+    responses = [
+        LlmResponse(
+            content=types.Content(role="model", parts=[types.Part.from_text(text=chunk)]),
+            partial=True,
+            turn_complete=False,
+        )
+        for chunk in chunks
+    ]
+    responses.append(_text_response(full_text))
+    return responses
+
+
 class StubChatLlm(BaseLlm):
     """Deterministic local-only LLM driving real scheduling tools for offline E2E & smoke runs."""
 
@@ -226,11 +266,38 @@ class StubChatLlm(BaseLlm):
 
     model: str = "riverbend-local-stub"
     _clock: Clock = PrivateAttr(default_factory=SystemClock)
+    _stream_chunks: bool = PrivateAttr(default=False)
+    _scripted_chunk_replies: dict[str, list[str]] = PrivateAttr(default_factory=dict)
 
-    def __init__(self, *, clock: Clock | None = None, model: str = "riverbend-local-stub") -> None:
+    def __init__(
+        self,
+        *,
+        clock: Clock | None = None,
+        model: str = "riverbend-local-stub",
+        stream_chunks: bool = False,
+        scripted_chunk_replies: dict[str, list[str]] | None = None,
+    ) -> None:
         super().__init__(model=model)
         if clock is not None:
             self._clock = clock
+        self._stream_chunks = stream_chunks
+        if scripted_chunk_replies:
+            self._scripted_chunk_replies = {
+                k.strip().lower(): list(v) for k, v in scripted_chunk_replies.items()
+            }
+
+    def _emit_text(
+        self,
+        text: str,
+        *,
+        stream: bool,
+        explicit_chunks: list[str] | None = None,
+    ) -> list[LlmResponse]:
+        return _stream_text_responses(
+            text,
+            stream_chunks=self._stream_chunks and stream,
+            explicit_chunks=explicit_chunks,
+        )
 
     async def generate_content_async(
         self,
@@ -238,7 +305,6 @@ class StubChatLlm(BaseLlm):
         stream: bool = False,
     ) -> AsyncGenerator[LlmResponse]:
         """Emit deterministic tool calls and grounded responses without network calls."""
-        del stream
         user_text = _latest_user_text(llm_request)
         lower = user_text.lower()
         tool_responses = _latest_turn_tool_responses(llm_request)
@@ -249,7 +315,23 @@ class StubChatLlm(BaseLlm):
             if chained is not None:
                 yield chained
                 return
-            yield self._render_after_tool(last_name, last_resp, user_text)
+            reply = self._render_after_tool(last_name, last_resp, user_text)
+            reply_text = (
+                reply.content.parts[0].text
+                if reply.content and reply.content.parts and reply.content.parts[0].text
+                else ""
+            )
+            for item in self._emit_text(reply_text, stream=stream):
+                yield item
+            return
+
+        if lower in self._scripted_chunk_replies:
+            for item in self._emit_text(
+                "",
+                stream=stream,
+                explicit_chunks=self._scripted_chunk_replies[lower],
+            ):
+                yield item
             return
 
         # 0. Typed affirmation when a pending proposal exists -> route through real commit guard

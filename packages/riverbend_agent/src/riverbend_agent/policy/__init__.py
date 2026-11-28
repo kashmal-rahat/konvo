@@ -19,7 +19,11 @@ from riverbend_agent.policy.messages import (
     PROMPT_INJECTION_BLOCK_MESSAGE,
     format_session_limit_message,
 )
-from riverbend_agent.policy.redaction import redact_output, redact_pii_for_logs
+from riverbend_agent.policy.redaction import (
+    StreamingOutputRedactor,
+    redact_output,
+    redact_pii_for_logs,
+)
 from riverbend_agent.policy.screening import (
     DEFAULT_SCREENING_BUDGET_SECONDS,
     ClassifierDecision,
@@ -56,6 +60,7 @@ __all__ = [
     "ScreeningAction",
     "ScreeningMode",
     "ScreeningResult",
+    "StreamingOutputRedactor",
     "TimeDetectionResult",
     "check_commit_allowed",
     "check_llm_call_limit",

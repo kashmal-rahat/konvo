@@ -22,7 +22,11 @@ from riverbend_agent.policy.guards import (
     check_verified,
     is_strict_affirmation,
 )
-from riverbend_agent.policy.redaction import redact_output, redact_pii_for_logs
+from riverbend_agent.policy.redaction import (
+    StreamingOutputRedactor,
+    redact_output,
+    redact_pii_for_logs,
+)
 from riverbend_agent.state import (
     increment_turn_count,
     record_offered_slots,
@@ -385,6 +389,99 @@ def test_redaction_scrubs_pii_for_logs_and_internal_tokens_for_patient_output() 
     assert "(303) 555-0142" in safe_out
     assert "slot:v1:" not in safe_out
     assert "appt:v1:" not in safe_out
+
+    # redact_output preserves leading/trailing spaces and newlines for streaming safety
+    assert redact_output(" would be glad\n\n") == " would be glad\n\n"
+    assert redact_output("\n\nWhen would you like to reschedule?") == (
+        "\n\nWhen would you like to reschedule?"
+    )
+
+
+def test_streaming_output_redactor_preserves_whitespace_and_realistic_copy() -> None:
+    """Chunk-edge spaces, newlines, dates, weekdays, and all-letter codes stay intact."""
+    redactor = StreamingOutputRedactor()
+    chunks = [
+        "I",
+        " would be glad to help you reschedule your appointment!\n\n",
+        "- ",
+        "**Current Date & Time:** Monday, November 30, 2026, at",
+        " 8:00 AM MST\n\n",
+        "Confirmation code KQMXRTBH (or 7KQ4-M2XD). ",
+        "Call (303) 555-0142.\n",
+        "When would you like to reschedule this visit for?",
+    ]
+    out = [redactor.feed(c) for c in chunks]
+    out.append(redactor.flush())
+    assert "".join(out) == "".join(chunks)
+    assert redactor.feed("") == ""
+    assert redactor.flush() == ""
+
+
+def test_streaming_output_redactor_redacts_split_tokens_and_bearer() -> None:
+    """Tokens split across 2-3 chunks (including punctuation and Bearer) are redacted."""
+    # slot:v1:... split on punctuation (: / + = -)
+    r_slot = StreamingOutputRedactor()
+    slot_out = (
+        r_slot.feed("Use ")
+        + r_slot.feed("slot:v1:abc-DEF")
+        + r_slot.feed("+123/456=")
+        + r_slot.feed(" next.")
+        + r_slot.flush()
+    )
+    assert slot_out == "Use [REDACTED] next."
+
+    # pa-... split across 3 chunks
+    r_pa = StreamingOutputRedactor()
+    pa_out = (
+        r_pa.feed("Pending ")
+        + r_pa.feed("pa-abc123")
+        + r_pa.feed("DEF456")
+        + r_pa.feed("7890")
+        + r_pa.flush()
+    )
+    assert pa_out == "Pending [REDACTED]"
+
+    # JWT split across 3 chunks on dots
+    r_jwt = StreamingOutputRedactor()
+    jwt_out = (
+        r_jwt.feed("Token ")
+        + r_jwt.feed("eyJhbGciOiJIUzI1NiJ9.")
+        + r_jwt.feed("eyJzdWIiOiIxMjM0NTY3ODkwIn0.")
+        + r_jwt.feed("SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c ok")
+        + r_jwt.flush()
+    )
+    assert jwt_out == "Token [REDACTED] ok"
+
+    # Bearer + whitespace + token split across 3 chunks
+    r_bearer = StreamingOutputRedactor()
+    bearer_out = (
+        r_bearer.feed("Header Bearer ")
+        + r_bearer.feed("secretTok")
+        + r_bearer.feed("en1234567890.")
+        + r_bearer.flush()
+    )
+    assert bearer_out == "Header [REDACTED]."
+
+    # Non-token phrase starting with "Bearer " is preserved intact
+    r_phrase = StreamingOutputRedactor()
+    phrase_out = r_phrase.feed("Bearer ") + r_phrase.feed("of good news.") + r_phrase.flush()
+    assert phrase_out == "Bearer of good news."
+
+
+def test_streaming_output_redactor_suppresses_mid_stream_traceback_and_resets() -> None:
+    """Traceback starting mid-stream (even split across chunks) suppresses the rest of the step."""
+    redactor = StreamingOutputRedactor()
+    p1 = redactor.feed("Hello! Sorry, Traceback (most ")
+    p2 = redactor.feed("recent call last):\n  File 'app.py', line 1\n")
+    p3 = redactor.feed("ValueError: boom\nmore lines")
+    p4 = redactor.flush()
+    assert p1 + p2 + p3 + p4 == "Hello! Sorry, "
+
+    # Reset starts a clean new step
+    redactor.reset()
+    # Non-traceback text starting with "Traceback " flushes normally
+    clean = redactor.feed("Traceback ") + redactor.feed("was mentioned.") + redactor.flush()
+    assert clean == "Traceback was mentioned."
 
 
 def test_cancel_it_rejected_for_non_cancel_pending_action_and_session_limit_copy() -> None:

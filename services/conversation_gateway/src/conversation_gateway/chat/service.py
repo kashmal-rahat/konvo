@@ -30,7 +30,7 @@ from riverbend_agent.client import SchedulingApiClient
 from riverbend_agent.clock import Clock
 from riverbend_agent.pending import PendingAction, PendingActionSealer
 from riverbend_agent.policy.guards import ConfirmationSignal, check_commit_allowed
-from riverbend_agent.policy.redaction import redact_output
+from riverbend_agent.policy.redaction import StreamingOutputRedactor, redact_output
 from riverbend_agent.resilience import (
     capture_reconciled_commit,
     shielded_execute_pending_action,
@@ -410,7 +410,7 @@ class ChatService:
                 ChatHistoryItem(
                     role=role,
                     text=mask_history_text(
-                        redact_output(joined),
+                        redact_output(joined).strip(),
                         role=role,
                         known_codes=known_codes,
                         now=now,
@@ -700,7 +700,8 @@ class ChatService:
         user_content = types.Content(role="user", parts=[types.Part.from_text(text=user_text)])
         run_config = RunConfig(streaming_mode=StreamingMode.SSE)
 
-        streamed_any_text_in_step = False
+        step_redactor = StreamingOutputRedactor()
+        saw_partial_text_in_step = False
         first_token_logged = False
         proposed_in_turn = False
         last_commit_result: dict[str, Any] | None = None
@@ -720,6 +721,13 @@ class ChatService:
                     trace_id=current_trace_id(),
                 )
 
+        def _flush_step() -> str:
+            nonlocal saw_partial_text_in_step
+            saw_partial_text_in_step = False
+            flushed = step_redactor.flush()
+            step_redactor.reset()
+            return flushed
+
         try:
             with capture_reconciled_commit() as captured_commits:
                 try:
@@ -731,16 +739,30 @@ class ChatService:
                             state_delta=temp_delta,
                             run_config=run_config,
                         ):
+                            is_partial = bool(event.partial)
+                            event_was_streamed = (not is_partial) and saw_partial_text_in_step
+                            if event_was_streamed and (flushed := _flush_step()):
+                                _record_first_token()
+                                yield format_sse_event(ChatSseEventType.TOKEN, {"text": flushed})
+
                             if not event.content or not event.content.parts:
                                 continue
 
                             for part in event.content.parts:
                                 if part.function_call is not None:
-                                    streamed_any_text_in_step = False
+                                    if flushed := _flush_step():
+                                        _record_first_token()
+                                        yield format_sse_event(
+                                            ChatSseEventType.TOKEN, {"text": flushed}
+                                        )
                                     continue
 
                                 if part.function_response is not None:
-                                    streamed_any_text_in_step = False
+                                    if flushed := _flush_step():
+                                        _record_first_token()
+                                        yield format_sse_event(
+                                            ChatSseEventType.TOKEN, {"text": flushed}
+                                        )
                                     fname = part.function_response.name or ""
                                     resp = (
                                         dict(part.function_response.response)
@@ -790,23 +812,29 @@ class ChatService:
                                     continue
 
                                 if part.text and not getattr(part, "thought", False):
-                                    is_partial = bool(event.partial)
                                     if is_partial:
-                                        cleaned = redact_output(part.text)
-                                        if cleaned:
-                                            streamed_any_text_in_step = True
-                                            _record_first_token()
-                                            yield format_sse_event(
-                                                ChatSseEventType.TOKEN, {"text": cleaned}
-                                            )
-                                    elif not streamed_any_text_in_step:
-                                        cleaned = redact_output(part.text)
+                                        saw_partial_text_in_step = True
+                                        cleaned = step_redactor.feed(part.text)
                                         if cleaned:
                                             _record_first_token()
                                             yield format_sse_event(
                                                 ChatSseEventType.TOKEN, {"text": cleaned}
                                             )
+                                    elif not event_was_streamed:
+                                        cleaned = redact_output(part.text)
+                                        if cleaned:
+                                            _record_first_token()
+                                            yield format_sse_event(
+                                                ChatSseEventType.TOKEN, {"text": cleaned}
+                                            )
+
+                        if trailing := _flush_step():
+                            _record_first_token()
+                            yield format_sse_event(ChatSseEventType.TOKEN, {"text": trailing})
                 except (TimeoutError, asyncio.CancelledError) as exc:
+                    if trailing := _flush_step():
+                        _record_first_token()
+                        yield format_sse_event(ChatSseEventType.TOKEN, {"text": trailing})
                     if captured_commits:
                         # Stream deterministic outcome immediately; persist reconciled commit state
                         # best-effort so a DB error never hides the patient's confirmation code.
@@ -896,6 +924,9 @@ class ChatService:
                     yield format_sse_event(ChatSseEventType.DONE, {"degraded": False})
                     return
                 except Exception as exc:
+                    if trailing := _flush_step():
+                        _record_first_token()
+                        yield format_sse_event(ChatSseEventType.TOKEN, {"text": trailing})
                     # Degraded-mode fallback (model/upstream outage -> static FAQ + banner)
                     outcome_result = "error"
                     degraded_outcome = True
