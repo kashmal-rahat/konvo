@@ -1173,3 +1173,13 @@ async def test_completed_change_replays_shortly_after_token_expiry_but_new_write
     harness.clock.advance(timedelta(seconds=60))
     late = await harness.client.post(f"/v1/appointments/{appt_a}:cancel", headers=cancel_headers)
     _assert_problem(late, status=403, code=ErrorCode.VERIFICATION_EXPIRED)
+
+
+@pytest.mark.unit
+def test_error_status_map_covers_every_code_scheduling_api_can_raise() -> None:
+    """F-10: every shared ErrorCode except the gateway-only access-code errors has an HTTP
+    status here, so a new code cannot reach problem_response() and fail with a KeyError."""
+    from scheduling_api.adapters.http.errors import ERROR_STATUS_MAP
+
+    gateway_only = {ErrorCode.ACCESS_CODE_REQUIRED, ErrorCode.ACCESS_CODE_INVALID}
+    assert set(ErrorCode) - set(ERROR_STATUS_MAP) == gateway_only
