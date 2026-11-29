@@ -1,4 +1,4 @@
-import { LitElement, html, nothing, type PropertyValues, type TemplateResult } from "lit";
+import { LitElement, html, nothing, svg, type PropertyValues, type TemplateResult } from "lit";
 import { renderSafeMarkdown } from "./markdown.js";
 import { ChatApiClient, ChatApiError } from "./sse-client.js";
 import { widgetStyles } from "./styles.js";
@@ -12,6 +12,132 @@ import type {
 
 function nextId(prefix: string): string {
   return `${prefix}-${String(Date.now())}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+const DEFAULT_CLINIC_TIME_ZONE = "America/Denver";
+
+/** Decorative inline SVG icons (no icon library; CSP-safe, no style attributes). */
+function icon(paths: TemplateResult): TemplateResult {
+  return html`<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+    ${paths}
+  </svg>`;
+}
+
+const ICONS = {
+  calendarPlus: () =>
+    icon(svg`<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M16 3v4M8 3v4M4 11h16M12 14v4M10 16h4"/>`),
+  refresh: () =>
+    icon(svg`<path d="M20 11a8 8 0 0 0-14.9-4M4 4v3.5h3.5M4 13a8 8 0 0 0 14.9 4M20 20v-3.5h-3.5"/>`),
+  shieldCheck: () =>
+    icon(svg`<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/>`),
+  mapPin: () =>
+    icon(svg`<path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/>`),
+  chevronRight: () => icon(svg`<path d="M9 6l6 6-6 6"/>`),
+  alertCircle: () => icon(svg`<circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/>`),
+  calendar: () =>
+    icon(svg`<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M16 3v4M8 3v4M4 11h16"/>`),
+  clock: () => icon(svg`<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>`),
+  check: () => icon(svg`<path d="M5 12l5 5 9-10"/>`),
+  copy: () =>
+    icon(svg`<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>`),
+  arrowUp: () => icon(svg`<path d="M12 19V5M5 12l7-7 7 7"/>`),
+};
+
+interface QuickStartTile {
+  label: string;
+  message: string;
+  renderIcon: () => TemplateResult;
+}
+
+/** Quick-start tiles only send ordinary chat text; they never call APIs or skip any checks. */
+const QUICK_START_TILES: readonly QuickStartTile[] = [
+  {
+    label: "Book a visit",
+    message: "I'd like to book an appointment.",
+    renderIcon: ICONS.calendarPlus,
+  },
+  {
+    label: "Reschedule or cancel",
+    message: "I need to reschedule or cancel an appointment.",
+    renderIcon: ICONS.refresh,
+  },
+  {
+    label: "Insurance we accept",
+    message: "Which insurance plans do you accept?",
+    renderIcon: ICONS.shieldCheck,
+  },
+  {
+    label: "Hours, parking, directions",
+    message: "What are your hours, parking, and directions?",
+    renderIcon: ICONS.mapPin,
+  },
+];
+
+const PENDING_HEADINGS: Record<PendingActionSummary["action_type"], string> = {
+  book: "Confirm your booking",
+  reschedule: "Confirm your reschedule",
+  cancel: "Confirm cancellation",
+  confirm: "Confirm your attendance",
+  replace: "Confirm appointment change",
+};
+
+interface SlotDayGroup {
+  key: string;
+  label: string;
+  slots: { slot: AppointmentSlot; timeLabel: string }[];
+}
+
+/**
+ * Group slots by local day for display. Pills show the time only; the full server
+ * `display_label` stays in the accessible name. Falls back to the label on any formatting error.
+ */
+function groupSlotsByDay(slots: AppointmentSlot[], timeZone: string): SlotDayGroup[] {
+  const groups: SlotDayGroup[] = [];
+  let dayKeyFmt: Intl.DateTimeFormat;
+  let dayLabelFmt: Intl.DateTimeFormat;
+  let timeFmt: Intl.DateTimeFormat;
+  try {
+    dayKeyFmt = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    dayLabelFmt = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+    });
+    timeFmt = new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit" });
+  } catch {
+    return [
+      {
+        key: "all",
+        label: "Available times",
+        slots: slots.map((slot) => ({ slot, timeLabel: slot.display_label })),
+      },
+    ];
+  }
+
+  for (const slot of slots) {
+    const start = new Date(slot.starts_at);
+    let key = "unknown";
+    let label = "Available times";
+    let timeLabel = slot.display_label;
+    if (!Number.isNaN(start.getTime())) {
+      key = dayKeyFmt.format(start);
+      label = dayLabelFmt.format(start);
+      timeLabel = timeFmt.format(start);
+    }
+    let group = groups.find((g) => g.key === key);
+    if (!group) {
+      group = { key, label, slots: [] };
+      groups.push(group);
+    }
+    group.slots.push({ slot, timeLabel });
+  }
+  return groups;
 }
 
 export class RiverbendChatWidget extends LitElement {
@@ -433,6 +559,8 @@ export class RiverbendChatWidget extends LitElement {
         this.updateAssistantMessage(assistantId, (msg) => ({
           ...msg,
           slots: sseEvent.data.slots,
+          slotsTimeZone: sseEvent.data.time_zone ?? undefined,
+          hasMoreSlots: Boolean(sseEvent.data.next_cursor),
         }));
         this.announce(
           `${String(sseEvent.data.slots.length)} available appointment times shown.`
@@ -529,6 +657,28 @@ export class RiverbendChatWidget extends LitElement {
     );
     // Send clean human-readable label (never expose opaque HMAC slot_id in patient bubbles)
     void this.sendText(`I'd like to select ${slot.display_label}`);
+  }
+
+  /** Quick-start tiles and "More times" only send ordinary chat text through sendText. */
+  private handleQuickMessage(text: string): void {
+    void this.sendText(text);
+  }
+
+  /**
+   * Only the most recent set of slot pills stays selectable. Older sets are stale, and so is the
+   * latest set once a change has been completed after it (an outcome card follows it).
+   */
+  private get latestSlotsMessageId(): string | null {
+    for (let i = this.messages.length - 1; i >= 0; i -= 1) {
+      const m = this.messages[i];
+      if (m?.outcome) {
+        return null;
+      }
+      if (m?.slots && m.slots.length > 0) {
+        return m.id;
+      }
+    }
+    return null;
   }
 
   private async handleCopyCode(code: string): Promise<void> {
@@ -648,7 +798,11 @@ export class RiverbendChatWidget extends LitElement {
         role="region"
         aria-label="Appointment confirmation code"
       >
-        <div><strong>Confirmation Code</strong></div>
+        <p class="outcome-title">
+          <span class="outcome-check">${ICONS.check()}</span>
+          You're all set
+        </p>
+        <p class="outcome-label">Confirmation code</p>
         <div class="outcome-code-row">
           <span class="confirmation-code" data-testid="confirmation-code">${code}</span>
           <button
@@ -659,7 +813,9 @@ export class RiverbendChatWidget extends LitElement {
               void this.handleCopyCode(code);
             }}
           >
-            ${isCopied ? "Copied!" : "Copy confirmation code"}
+            ${isCopied ? ICONS.check() : ICONS.copy()}<span
+              >${isCopied ? "Copied!" : "Copy confirmation code"}</span
+            >
           </button>
         </div>
         <p class="outcome-hint">
@@ -669,44 +825,91 @@ export class RiverbendChatWidget extends LitElement {
     `;
   }
 
-  private renderMessage(message: ChatMessage): TemplateResult {
-    const senderLabel = message.role === "user" ? "You" : "Scheduling Assistant";
+  private renderSlots(message: ChatMessage): TemplateResult | typeof nothing {
+    if (!message.slots || message.slots.length === 0) {
+      return nothing;
+    }
+    // Older pill sets, and any set while a Confirm card is open, are stale: keep them visible
+    // (with the chosen pill highlighted) but not selectable.
+    const isStale =
+      message.id !== this.latestSlotsMessageId || this.pendingAction !== null;
+    const disabled = this.isStreaming || this.sessionEnded || this.sessionExpired || isStale;
+    const groups = groupSlotsByDay(
+      message.slots,
+      message.slotsTimeZone ?? DEFAULT_CLINIC_TIME_ZONE
+    );
+    // The API's default page spreads slots across days (often one per day). Tile those days in a
+    // compact grid; keep the stacked layout when several times share a day (preferred-time search).
+    const compact = groups.length > 1 && groups.every((g) => g.slots.length <= 2);
     return html`
-      <div class="message-row ${message.role}" data-testid="message-${message.role}">
-        <span class="message-sender">${senderLabel}</span>
-        ${message.text
-          ? message.role === "assistant"
-            ? html`<div class="message-bubble">${renderSafeMarkdown(message.text)}</div>`
-            : html`<div class="message-bubble">${message.text}</div>`
-          : nothing}
-        ${message.slots && message.slots.length > 0
-          ? html`
-              <div
-                class="slots-group"
-                role="group"
-                aria-label="Available appointment times"
-                data-testid="slots-group"
-              >
-                ${message.slots.map(
-                  (slot) => html`
+      <div
+        class="slots-group"
+        role="group"
+        aria-label="Available appointment times"
+        data-testid="slots-group"
+      >
+        <div class="slot-days ${compact ? "compact" : ""}">
+        ${groups.map(
+          (group) => html`
+            <div class="slot-day">
+              <p class="slot-day-heading">${ICONS.calendar()}${group.label}</p>
+              <div class="slot-pills">
+                ${group.slots.map(
+                  ({ slot, timeLabel }) => html`
                     <button
                       type="button"
                       class="slot-card"
                       data-testid="slot-card"
                       aria-pressed=${message.selectedSlotId === slot.slot_id ? "true" : "false"}
-                      ?disabled=${this.isStreaming || this.sessionEnded || this.sessionExpired}
+                      ?disabled=${disabled}
                       @click=${() => {
                         this.handleSelectSlot(message.id, slot);
                       }}
                     >
-                      <span class="slot-label">${slot.display_label}</span>
-                      <span class="slot-meta">${slot.duration_minutes} min</span>
+                      <span aria-hidden="true">${timeLabel}</span>
+                      <span class="sr-only"
+                        >${slot.display_label}, ${slot.duration_minutes} min</span
+                      >
                     </button>
                   `
                 )}
               </div>
+            </div>
+          `
+        )}
+        </div>
+        ${message.hasMoreSlots && !isStale
+          ? html`
+              <div>
+                <button
+                  type="button"
+                  class="more-times-btn"
+                  data-testid="more-times-btn"
+                  ?disabled=${disabled}
+                  @click=${() => {
+                    this.handleQuickMessage("Show me more times");
+                  }}
+                >
+                  More times
+                </button>
+              </div>
             `
           : nothing}
+      </div>
+    `;
+  }
+
+  private renderMessage(message: ChatMessage): TemplateResult {
+    const senderLabel = message.role === "user" ? "You" : "Scheduling Assistant";
+    return html`
+      <div class="message-row ${message.role}" data-testid="message-${message.role}">
+        <span class="message-sender sr-only">${senderLabel}</span>
+        ${message.text
+          ? message.role === "assistant"
+            ? html`<div class="message-bubble">${renderSafeMarkdown(message.text)}</div>`
+            : html`<div class="message-bubble">${message.text}</div>`
+          : nothing}
+        ${this.renderSlots(message)}
         ${message.handoff
           ? html`
               <div
@@ -740,20 +943,19 @@ export class RiverbendChatWidget extends LitElement {
         data-testid="pending-action-card"
         aria-labelledby="pending-action-heading"
       >
+        <p class="pending-eyebrow">Ready to confirm</p>
         <h3
           id="pending-action-heading"
           class="pending-heading"
           data-testid="pending-heading"
           tabindex="-1"
         >
-          Please Confirm This Change
+          ${PENDING_HEADINGS[this.pendingAction.action_type]}
         </h3>
-        <p class="pending-readback" data-testid="pending-readback">
-          ${this.pendingAction.readback}
-        </p>
+        <p class="pending-readback" data-testid="pending-readback">${this.pendingAction.readback}</p>
         ${this.pendingAction.advisory_note
           ? html`<p class="pending-advisory" data-testid="pending-advisory">
-              ${this.pendingAction.advisory_note}
+              ${ICONS.clock()}<span>${this.pendingAction.advisory_note}</span>
             </p>`
           : nothing}
         <div class="pending-actions">
@@ -918,9 +1120,17 @@ export class RiverbendChatWidget extends LitElement {
         </div>
 
         <header class="widget-header">
-          <div class="header-title-group">
-            <h2 class="widget-heading">${this.widgetTitle}</h2>
-            <p class="widget-subtext">All times shown in Mountain Time (America/Denver)</p>
+          <div class="header-brand">
+            <span class="brand-tile" aria-hidden="true"
+              >${(this.widgetTitle.trim().charAt(0) || "R").toUpperCase()}</span
+            >
+            <div class="header-title-group">
+              <h2 class="widget-heading">${this.widgetTitle}</h2>
+              <p class="widget-subtext">
+                ${canEndChat ? html`<span class="status-dot" aria-hidden="true"></span>` : nothing}
+                ${canEndChat ? "Private chat · Mountain Time" : "All times in Mountain Time"}
+              </p>
+            </div>
           </div>
           <div class="header-actions">
             ${canEndChat
@@ -1003,17 +1213,46 @@ export class RiverbendChatWidget extends LitElement {
                 aria-busy=${this.isStreaming ? "true" : "false"}
                 aria-label="Chat conversation"
                 data-testid="chat-log"
+                tabindex="0"
               >
                 ${this.messages.length === 0 && !this.isInitializing
                   ? html`
                       <div class="welcome-card" data-testid="welcome-card">
-                        <p>
-                          Welcome to Riverbend General Hospital Outpatient Scheduling. I can help
-                          you book, confirm, reschedule, or cancel an appointment, check accepted
-                          insurance plans, or answer clinic FAQs.
+                        <p class="welcome-greeting">
+                          Hi there.
+                          <span class="welcome-greeting-sub">How can we help today?</span>
                         </p>
-                        <p>
-                          For a medical emergency, call <strong>911</strong> immediately.
+                        <div
+                          class="quick-start"
+                          role="group"
+                          aria-label="Quick start options"
+                          data-testid="quick-start"
+                        >
+                          ${QUICK_START_TILES.map(
+                            (tile) => html`
+                              <button
+                                type="button"
+                                class="quick-tile"
+                                data-testid="quick-start-tile"
+                                ?disabled=${composerDisabled}
+                                @click=${() => {
+                                  this.handleQuickMessage(tile.message);
+                                }}
+                              >
+                                <span class="tile-icon">${tile.renderIcon()}</span>
+                                <span class="tile-label">${tile.label}</span>
+                                <span class="tile-chevron">${ICONS.chevronRight()}</span>
+                              </button>
+                            `
+                          )}
+                        </div>
+                        <p class="welcome-safety">
+                          ${ICONS.alertCircle()}
+                          <span
+                            >For a medical emergency, call <strong>911</strong> immediately. I can
+                            book, confirm, reschedule, or cancel appointments, and answer insurance
+                            and clinic questions.</span
+                          >
                         </p>
                       </div>
                     `
@@ -1023,8 +1262,16 @@ export class RiverbendChatWidget extends LitElement {
 
               ${this.isStreaming
                 ? html`
-                    <div class="typing-indicator" role="status" aria-live="polite">
-                      Scheduling assistant is responding&hellip;
+                    <div
+                      class="typing-indicator"
+                      role="status"
+                      aria-live="polite"
+                      data-testid="typing-indicator"
+                    >
+                      <span class="typing-dot" aria-hidden="true"></span>
+                      <span class="typing-dot" aria-hidden="true"></span>
+                      <span class="typing-dot" aria-hidden="true"></span>
+                      <span class="sr-only">Scheduling assistant is responding&hellip;</span>
                     </div>
                   `
                 : nothing}
@@ -1044,7 +1291,9 @@ export class RiverbendChatWidget extends LitElement {
                     data-testid="chat-input"
                     rows="1"
                     maxlength="2000"
-                    placeholder="Ask to book, confirm, reschedule, cancel, or check insurance..."
+                    placeholder=${this.pendingAction
+                      ? "Reply, or press Confirm above"
+                      : "Ask about an appointment"}
                     .value=${this.draftText}
                     ?disabled=${composerDisabled}
                     @input=${(e: Event) => {
@@ -1057,11 +1306,12 @@ export class RiverbendChatWidget extends LitElement {
                 </label>
                 <button
                   type="submit"
-                  class="primary-btn"
+                  class="send-btn"
                   data-testid="send-btn"
+                  aria-label="Send message"
                   ?disabled=${composerDisabled || this.draftText.trim().length === 0}
                 >
-                  Send
+                  ${ICONS.arrowUp()}
                 </button>
               </form>
             `}

@@ -903,4 +903,198 @@ describe("RiverbendChatWidget", () => {
       (widget.shadowRoot!.querySelector('[data-testid="sr-announcements"]')?.textContent ?? "").trim()
     ).toBe("");
   });
+
+  // ---------- UI refresh: quick-start tiles, slot pills, stale pills ----------
+
+  const normalizeSpaces = (s: string | null | undefined): string =>
+    (s ?? "").replace(/\s+/g, " ").trim();
+
+  function slotsFrame(nextCursor: string | null): { event: string; data: unknown } {
+    return {
+      event: "slots",
+      data: {
+        type_id: "follow-up",
+        time_zone: "America/Denver",
+        days: [],
+        next_cursor: nextCursor,
+        slots: [
+          {
+            slot_id: "slot:v1:opaque-a",
+            type_id: "follow-up",
+            starts_at: "2026-12-01T10:00:00-07:00",
+            ends_at: "2026-12-01T10:30:00-07:00",
+            duration_minutes: 30,
+            display_label: "Tue Dec 1, 2026, 10:00 AM MST",
+          },
+          {
+            slot_id: "slot:v1:opaque-b",
+            type_id: "follow-up",
+            starts_at: "2026-12-01T14:15:00-07:00",
+            ends_at: "2026-12-01T14:45:00-07:00",
+            duration_minutes: 30,
+            display_label: "Tue Dec 1, 2026, 2:15 PM MST",
+          },
+          {
+            slot_id: "slot:v1:opaque-c",
+            type_id: "follow-up",
+            starts_at: "2026-12-02T09:00:00-07:00",
+            ends_at: "2026-12-02T09:30:00-07:00",
+            duration_minutes: 30,
+            display_label: "Wed Dec 2, 2026, 9:00 AM MST",
+          },
+        ],
+      },
+    };
+  }
+
+  it("quick-start tiles only send ordinary chat text and pass axe on the welcome screen", async () => {
+    const w = await mountFreshWidget();
+    const tiles = w.shadowRoot!.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="quick-start-tile"]'
+    );
+    expect(tiles.length).toBe(4);
+    expect(w.shadowRoot!.querySelector('[data-testid="welcome-card"]')?.textContent).toContain(
+      "911"
+    );
+
+    const results = await axe.run(w.shadowRoot as unknown as Element);
+    expect(results.violations).toEqual([]);
+
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        { event: "token", data: { text: "Which visit type?" } },
+        { event: "done", data: { degraded: false } },
+      ])
+    );
+    tiles[0]!.click();
+    await flush(w);
+
+    const lastCall = fetchMock.mock.calls.at(-1)!;
+    expect(lastCall[0]).toBe("/v1/chat/sessions/current/messages");
+    expect(requestBodyJson(lastCall)).toEqual({ text: "I'd like to book an appointment." });
+    expect(w.shadowRoot!.querySelector('[data-testid="welcome-card"]')).toBeNull();
+  });
+
+  it("groups slot pills by day, shows time-only text with the full label for screen readers, and offers More times only with a cursor", async () => {
+    const w = await mountFreshWidget();
+
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        { event: "token", data: { text: "Here are open times." } },
+        slotsFrame("cursor:v1:next-page"),
+        { event: "done", data: { degraded: false } },
+      ])
+    );
+    await typeAndSend(w, "Book a follow-up");
+
+    const headings = [...w.shadowRoot!.querySelectorAll(".slot-day-heading")].map((h) =>
+      normalizeSpaces(h.textContent)
+    );
+    expect(headings).toEqual(["Tue, Dec 1", "Wed, Dec 2"]);
+
+    const pills = w.shadowRoot!.querySelectorAll<HTMLButtonElement>('[data-testid="slot-card"]');
+    expect(pills.length).toBe(3);
+    const visible = normalizeSpaces(pills[0]!.querySelector('[aria-hidden="true"]')?.textContent);
+    expect(visible).toBe("10:00 AM");
+    expect(pills[0]!.textContent).toContain("Tue Dec 1, 2026, 10:00 AM MST");
+    expect(pills[0]!.textContent).not.toContain("slot:v1:");
+
+    const results = await axe.run(w.shadowRoot as unknown as Element);
+    expect(results.violations).toEqual([]);
+
+    const more = w.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="more-times-btn"]');
+    expect(more).not.toBeNull();
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        { event: "token", data: { text: "Nothing else open this week." } },
+        { event: "done", data: { degraded: false } },
+      ])
+    );
+    more!.click();
+    await flush(w);
+    expect(requestBodyJson(fetchMock.mock.calls.at(-1)!)).toEqual({ text: "Show me more times" });
+
+    // A slots event without next_cursor never offers More times.
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        { event: "token", data: { text: "Here are the last open times." } },
+        slotsFrame(null),
+        { event: "done", data: { degraded: false } },
+      ])
+    );
+    await typeAndSend(w, "Any others?");
+    expect(w.shadowRoot!.querySelector('[data-testid="more-times-btn"]')).toBeNull();
+  });
+
+  it("disables stale slot pills while a Confirm card is open and after the change completes", async () => {
+    const w = await mountFreshWidget();
+
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        { event: "token", data: { text: "Pick a time." } },
+        slotsFrame("cursor:v1:next-page"),
+        { event: "done", data: { degraded: false } },
+      ])
+    );
+    await typeAndSend(w, "Book a follow-up");
+    const enabledPills = (): number =>
+      [...w.shadowRoot!.querySelectorAll<HTMLButtonElement>('[data-testid="slot-card"]')].filter(
+        (b) => !b.disabled
+      ).length;
+    expect(enabledPills()).toBe(3);
+
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        { event: "token", data: { text: "Please review the card." } },
+        {
+          event: "pending_action",
+          data: {
+            pending_action_id: "pa-pill-1",
+            action_type: "book",
+            readback: "Book Follow-up Visit on Tue Dec 1, 2026, 10:00 AM MST.",
+            expires_at: "2026-12-01T16:15:00Z",
+          },
+        },
+        { event: "done", data: { degraded: false, pending_active: true } },
+      ])
+    );
+    await typeAndSend(w, "Jane Doe, 1990-05-15");
+
+    expect(enabledPills()).toBe(0);
+    expect(w.shadowRoot!.querySelector('[data-testid="more-times-btn"]')).toBeNull();
+    expect(w.shadowRoot!.querySelector('[data-testid="pending-heading"]')?.textContent).toContain(
+      "Confirm your booking"
+    );
+    expect(
+      w.shadowRoot!.querySelector<HTMLTextAreaElement>('[data-testid="chat-input"]')?.placeholder
+    ).toBe("Reply, or press Confirm above");
+
+    const pendingAxe = await axe.run(w.shadowRoot as unknown as Element);
+    expect(pendingAxe.violations).toEqual([]);
+
+    fetchMock.mockResolvedValueOnce(
+      sseResponse([
+        { event: "token", data: { text: "Booked. Confirmation code 7KQ4M2XD." } },
+        {
+          event: "done",
+          data: {
+            degraded: false,
+            pending_active: false,
+            outcome: { status: "succeeded", action_type: "book", confirmation_code: "7KQ4M2XD" },
+          },
+        },
+      ])
+    );
+    w.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="confirm-action-btn"]')!.click();
+    await flush(w);
+
+    expect(w.shadowRoot!.querySelector('[data-testid="pending-action-card"]')).toBeNull();
+    expect(w.shadowRoot!.querySelector('[data-testid="outcome-card"]')).not.toBeNull();
+    // The completed booking makes the earlier pills stale even though no card is open now.
+    expect(enabledPills()).toBe(0);
+    expect(w.shadowRoot!.querySelector('[data-testid="more-times-btn"]')).toBeNull();
+    expect(
+      w.shadowRoot!.querySelector<HTMLTextAreaElement>('[data-testid="chat-input"]')?.placeholder
+    ).toBe("Ask about an appointment");
+  });
 });

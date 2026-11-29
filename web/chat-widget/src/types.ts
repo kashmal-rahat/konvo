@@ -115,6 +115,10 @@ export interface ChatMessage {
   text: string;
   timestamp: string;
   slots?: AppointmentSlot[];
+  /** IANA time zone the slot pills are displayed in (from the `slots` event). */
+  slotsTimeZone?: string;
+  /** True when the `slots` event carried a `next_cursor`, so "More times" can be offered. */
+  hasMoreSlots?: boolean;
   selectedSlotId?: string;
   handoff?: HandoffSsePayload;
   outcome?: ActionOutcomePayload;
