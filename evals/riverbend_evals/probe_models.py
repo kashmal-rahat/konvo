@@ -61,7 +61,7 @@ def main() -> None:
     """Probe the judge, main and fallback models and print the results."""
     location = os.environ.get("GOOGLE_CLOUD_LOCATION", "global")
     models = [
-        os.environ.get("EVAL_JUDGE_MODEL", "gemini-4-carbon"),
+        os.environ.get("EVAL_JUDGE_MODEL", "gemini-3.5-flash-lite"),
         os.environ.get("AGENT_MODEL", "gemini-3.8-flash"),
         os.environ.get("AGENT_FALLBACK_MODEL", "gemini-3.5-flash-lite"),
     ]

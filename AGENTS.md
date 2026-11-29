@@ -38,7 +38,7 @@ This project has **one environment and one GCP project**.
 | Web / API | FastAPI, Pydantic v2, `pydantic-settings`, `httpx` |
 | Database | Cloud SQL for PostgreSQL **17** (`edition = "ENTERPRISE"`, `btree_gist`), SQLAlchemy 2 (async), `asyncpg`, Alembic, Cloud SQL Python Connector (`enable_iam_auth=True`) |
 | Agent Framework | Google ADK (Python) **`2.15.1`** (pinned exact in `uv.lock`; minimum `>= 2.13.0`) |
-| Models (all via config) | Primary: `gemini-4-hydrogen` (`thinking_level=LOW`, never `MINIMAL`); Fallback: `gemini-3.8-flash`; Screen: `gemini-3.5-flash-lite`; Eval Judge: `gemini-4-carbon`; Security: Model Armor |
+| Models (all via config) | Primary: `gemini-4-hydrogen` (`thinking_level=LOW`, never `MINIMAL`); Fallback: `gemini-3.8-flash`; Screen: `gemini-3.5-flash-lite`; Eval Judge: `gemini-3.5-flash-lite` (owner decision 2026-11-29; `gemini-4-carbon` returned `429` on every call); Security: Model Armor |
 | Frontend | TypeScript, Lit (Shadow DOM), Vite, Vitest, `axe-core`, Playwright |
 | Quality & Security | `ruff`, `mypy --strict`, `import-linter`, `pytest`, `hypothesis`, Testcontainers, Schemathesis, `gitleaks`, `pip-audit`, `npm audit`, Trivy, CodeQL, `actionlint` |
 | Observability & Infra | `structlog`, OpenTelemetry (Cloud Trace / Monitoring / Logging), Terraform, GitHub Actions (pinned by commit SHA) |

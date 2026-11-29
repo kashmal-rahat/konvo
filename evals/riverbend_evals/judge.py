@@ -3,7 +3,11 @@
 Each criterion is one yes/no question. The judge sees the clinic's seed data (the only source
 of truth), the full transcript including tool results, and the question; it is sampled
 ``SAMPLES`` times and the majority answer wins. The judge model is ``EVAL_JUDGE_MODEL``
-(``gemini-4-carbon``), never the model under test.
+(``gemini-3.5-flash-lite``, owner decision 2026-11-29): a fast model is enough because code
+grades outcomes, tool paths and facts, and the judge only answers yes/no quality questions. It
+is not the agent's main model; it is the agent's fallback model, so a turn the fallback answered
+would be graded by the same model (disclosed in the report). Its agreement with human labels
+is measured before its verdicts are trusted.
 """
 
 from __future__ import annotations
@@ -121,13 +125,13 @@ class GeminiJsonBackend:
         self,
         *,
         model: str | None = None,
-        concurrency: int = 2,
+        concurrency: int = 4,
         schema: type[BaseModel] | None = None,
         backoff_seconds: float = 4.0,
     ) -> None:
         from google import genai  # imported lazily so offline tests never need credentials
 
-        self.model = model or os.environ.get("EVAL_JUDGE_MODEL", "gemini-4-carbon")
+        self.model = model or os.environ.get("EVAL_JUDGE_MODEL", "gemini-3.5-flash-lite")
         self._schema = schema
         self._models: Any = genai.Client(
             vertexai=True,
