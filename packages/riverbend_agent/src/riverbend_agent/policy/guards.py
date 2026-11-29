@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 from riverbend_agent.pending import PendingActionSealer
@@ -387,4 +389,105 @@ def check_llm_call_limit(
             reason="llm_call_limit_exceeded",
             message="Maximum number of model steps for this turn has been reached.",
         )
+    return GuardDecision(allowed=True)
+
+
+# --- booking identity provenance (M9 live finding) ----------------------------------------
+
+_MONTHS = {
+    name: index
+    for index, names in enumerate(
+        (
+            ("january", "jan"),
+            ("february", "feb"),
+            ("march", "mar"),
+            ("april", "apr"),
+            ("may",),
+            ("june", "jun"),
+            ("july", "jul"),
+            ("august", "aug"),
+            ("september", "sep", "sept"),
+            ("october", "oct"),
+            ("november", "nov"),
+            ("december", "dec"),
+        ),
+        start=1,
+    )
+    for name in names
+}
+_MONTH_ALT = "|".join(sorted(_MONTHS, key=len, reverse=True))
+_ISO_RE = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
+_NUMERIC_RE = re.compile(r"\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})\b")
+_MONTH_FIRST_RE = re.compile(
+    rf"\b({_MONTH_ALT})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(\d{{4}})\b", re.IGNORECASE
+)
+_DAY_FIRST_RE = re.compile(
+    rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTH_ALT})\.?,?\s+(\d{{4}})\b", re.IGNORECASE
+)
+
+
+def _normalize_words(text: str) -> list[str]:
+    folded = unicodedata.normalize("NFKD", text)
+    ascii_text = "".join(c for c in folded if not unicodedata.combining(c)).lower()
+    return re.findall(r"[a-z0-9]+", ascii_text)
+
+
+def _full_year(year: int) -> int:
+    return year if year >= 100 else (1900 + year if year > 30 else 2000 + year)
+
+
+def _dates_in(text: str) -> set[date]:
+    """Every calendar date written in ``text`` in a common format (both m/d and d/m orders)."""
+    found: set[date] = set()
+
+    def add(year: int, month: int, day: int) -> None:
+        try:
+            found.add(date(_full_year(year), month, day))
+        except ValueError:
+            return
+
+    for y, m, d in _ISO_RE.findall(text):
+        add(int(y), int(m), int(d))
+    for a, b, y in _NUMERIC_RE.findall(text):
+        add(int(y), int(a), int(b))
+        add(int(y), int(b), int(a))
+    for month, d, y in _MONTH_FIRST_RE.findall(text):
+        add(int(y), _MONTHS[month.lower()], int(d))
+    for d, month, y in _DAY_FIRST_RE.findall(text):
+        add(int(y), _MONTHS[month.lower()], int(d))
+    return found
+
+
+def check_identity_from_patient(
+    *,
+    patient_name: str,
+    patient_dob: str,
+    patient_texts: Sequence[str],
+) -> GuardDecision:
+    """A booking's name and date of birth must be ones the patient actually typed.
+
+    The live M9 run caught the model proposing bookings for an invented identity ("Jane Doe,
+    born January 1, 1990") before asking; the Confirm card does not show the name, so one click
+    would book under it. Every word of the name and the exact date of birth must appear in the
+    patient's own messages in this conversation.
+    """
+    blocked = GuardDecision(
+        allowed=False,
+        code="patient_identity_not_provided",
+        reason="identity_not_from_patient",
+        message=(
+            "Ask the patient for their full name and date of birth and use exactly what they "
+            "type. Never invent, assume or use placeholder patient details."
+        ),
+    )
+    try:
+        dob = date.fromisoformat(patient_dob.strip())
+    except ValueError:
+        return blocked
+    name_words = _normalize_words(patient_name)
+    patient_words = {w for text in patient_texts for w in _normalize_words(text)}
+    if not name_words or not all(word in patient_words for word in name_words):
+        return blocked
+    if not any(dob in _dates_in(text) for text in patient_texts):
+        return blocked
     return GuardDecision(allowed=True)

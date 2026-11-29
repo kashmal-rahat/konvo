@@ -23,3 +23,20 @@ Findings from the live runs, newest last. Each fix was made test-first and the s
    patient booking twice could be told to call the clinic. A new check fails any case where
    `verify_patient` is called although the patient has no appointment, and `core.md` now says
    `verify_patient` is only for appointments the patient already has.
+
+4. **The agent proposed bookings for an invented patient (found in the first full run,
+   `b863aad`).** In two runs the model called `propose_booking` with "Jane Doe, born January 1,
+   1990" or "Placeholder Name, born January 1, 1990" before asking who the patient was. That
+   creates a real pending booking whose Confirm card shows the type, date and time but not the
+   name, so one click (or a "yes") booked it under the invented identity; one run did. The commit
+   gate could not catch this because the patient did say yes. Fix: a deterministic identity gate
+   (`check_identity_from_patient` in `policy/guards.py`, wired into `before_tool`) refuses
+   `propose_booking` unless every word of the name and the exact date of birth appear in the
+   patient's own messages (any common date format), plus a matching rule in `core.md`.
+
+5. **Eval traffic starved the agent's own safety classifier (first full run).** 56 runs ended in
+   `429` after retry and two emergency-history cases failed closed to 911: the judge and the
+   simulated patients ran on the same Flash-Lite quota as the agent's classifier and fallback,
+   four conversations at a time. When the classifier answered it was right (history, not an
+   emergency). The runner now finishes all conversations before judging, runs two conversations
+   at a time, and waits before retrying an infrastructure error.

@@ -202,3 +202,12 @@ def test_core_instructions_keep_verify_patient_for_existing_appointments_only() 
     lowered = text.lower()
     assert "never call `verify_patient` for a new booking" in lowered
     assert "only for finding an appointment the patient already has" in lowered
+
+
+def test_core_instructions_forbid_invented_patient_details() -> None:
+    """M9 live finding: the model proposed bookings for 'Jane Doe, born January 1, 1990'."""
+    text = InstructionProvider(channel=Channel.WEB, clock=FixedClock(FROZEN_NOW))(
+        FakeContext()  # type: ignore[arg-type]
+    ).lower()
+    assert "never invent, assume or use placeholder patient details" in text
+    assert "only call `propose_booking` after the patient has typed" in text

@@ -16,6 +16,7 @@ from riverbend_agent.pending import PendingActionSealer
 from riverbend_agent.policy.guards import (
     ConfirmationSignal,
     check_commit_allowed,
+    check_identity_from_patient,
     check_slot_offered,
     check_verified,
 )
@@ -37,6 +38,10 @@ _verification_gate_counter = _meter.create_counter(
 _slot_gate_counter = _meter.create_counter(
     "riverbend.agent.slot_gate_blocks",
     description="Tool calls blocked by the deterministic offered/scoped slot gate.",
+)
+_identity_gate_counter = _meter.create_counter(
+    "riverbend.agent.identity_gate_blocks",
+    description="propose_booking calls blocked because the identity was not typed by the patient.",
 )
 _commit_gate_counter = _meter.create_counter(
     "riverbend.agent.commit_gate_blocks",
@@ -79,6 +84,9 @@ def make_before_tool_callback(
         if blocked is not None:
             return blocked
         blocked = _slot_gate(tool_name, args, tool_context)
+        if blocked is not None:
+            return blocked
+        blocked = _identity_gate(tool_name, args, tool_context)
         if blocked is not None:
             return blocked
         return _commit_gate(tool_name, args, tool_context, now=now, sealer=sealer)
@@ -189,6 +197,41 @@ def _slot_gate(
     }
 
 
+def _patient_texts(tool_context: ToolContext) -> list[str]:
+    """Everything the patient typed in this conversation (user-authored session events)."""
+    texts: list[str] = []
+    for event in tool_context.session.events:
+        if event.author != "user" or event.content is None:
+            continue
+        texts.extend(part.text for part in event.content.parts or [] if part.text)
+    return texts
+
+
+def _identity_gate(
+    tool_name: str, args: dict[str, Any], tool_context: ToolContext
+) -> dict[str, Any] | None:
+    """3. Booking identity gate: name and date of birth must be what the patient typed."""
+    if tool_name != "propose_booking":
+        return None
+    name = args.get("patient_name")
+    dob = args.get("patient_dob")
+    decision = check_identity_from_patient(
+        patient_name=name if isinstance(name, str) else "",
+        patient_dob=dob if isinstance(dob, str) else "",
+        patient_texts=_patient_texts(tool_context),
+    )
+    if decision.allowed:
+        return None
+    _identity_gate_counter.add(1, {"tool_name": tool_name})
+    logger.info("agent_identity_gate_blocked", tool_name=tool_name, error_code=decision.code)
+    return {
+        "status": "error",
+        "code": decision.code,
+        "retryable": False,
+        "message": decision.message,
+    }
+
+
 def _commit_gate(
     tool_name: str,
     args: dict[str, Any],
@@ -197,7 +240,7 @@ def _commit_gate(
     now: datetime,
     sealer: PendingActionSealer,
 ) -> dict[str, Any] | None:
-    """3. Two-phase commit gate (pending presence, TTL, hash, next-turn, strict affirmation)."""
+    """4. Two-phase commit gate (pending presence, TTL, hash, next-turn, strict affirmation)."""
     if tool_name != "commit_pending_action":
         return None
     raw_pending_id = args.get("pending_action_id")

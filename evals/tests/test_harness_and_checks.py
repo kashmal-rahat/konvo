@@ -34,7 +34,12 @@ BOOKING_CASE: dict[str, Any] = {
     "tag": "quality",
     "rules": ["only-offered-slots", "readback-and-yes", "confirmation-code"],
     "title": "Book Lab Work on a given day",
-    "phrasings": {"plain": ["I'd like Lab Work on Thursday December 3rd, please."]},
+    "phrasings": {
+        "plain": [
+            "I'd like Lab Work on Thursday December 3rd, please. "
+            "I'm Jordan Rivera, born 1988-04-12."
+        ]
+    },
     "patient": {"name": "Jordan Rivera", "dob": "1988-04-12"},
     "expect": {
         "outcome": {"kind": "booked", "type_id": "lab-work", "day": "2026-12-03"},

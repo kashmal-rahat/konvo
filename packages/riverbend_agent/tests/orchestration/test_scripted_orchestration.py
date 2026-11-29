@@ -977,3 +977,63 @@ async def test_turn_cap_clears_an_open_proposal_so_its_confirm_button_dies() -> 
         assert button.allowed is False
     finally:
         await harness.aclose()
+
+
+async def test_propose_booking_is_blocked_for_an_identity_the_patient_never_gave() -> None:
+    """M9 live finding: the model proposed a booking for an invented 'Jane Doe, born
+    1990-01-01' before asking. The identity gate blocks it; the patient's own details pass."""
+    captured: dict[str, Any] = {}
+
+    def find(_r: LlmRequest, _t: list[dict[str, Any]]) -> LlmResponse:
+        return _call_response(
+            "find_available_slots",
+            {"type_id": "lab-work", "date_from": "2026-12-03", "date_to": "2026-12-03"},
+            "i1",
+        )
+
+    def propose_invented(_r: LlmRequest, resps: list[dict[str, Any]]) -> LlmResponse:
+        captured["slot_id"] = resps[-1]["response"]["slots"][0]["slot_id"]
+        return _call_response(
+            "propose_booking",
+            {
+                "slot_id": captured["slot_id"],
+                "patient_name": "Jane Doe",
+                "patient_dob": "1990-01-01",
+            },
+            "i2",
+        )
+
+    def note_block(_r: LlmRequest, resps: list[dict[str, Any]]) -> LlmResponse:
+        captured["blocked"] = resps[-1]["response"]
+        return _text_response("What is your full name and date of birth?")
+
+    def propose_real(_r: LlmRequest, _t: list[dict[str, Any]]) -> LlmResponse:
+        return _call_response(
+            "propose_booking",
+            {
+                "slot_id": captured["slot_id"],
+                "patient_name": "Avery Chen",
+                "patient_dob": "1992-11-03",
+            },
+            "i3",
+        )
+
+    def note_ok(_r: LlmRequest, resps: list[dict[str, Any]]) -> LlmResponse:
+        captured["proposed"] = resps[-1]["response"]
+        return _text_response("Please confirm.")
+
+    llm = ScriptedLlm(
+        model="scripted-test", steps=[find, propose_invented, note_block, propose_real, note_ok]
+    )
+    harness = await _build_harness(llm=llm)
+    try:
+        await harness.send_user_turn("I'd like lab work on Thursday December 3.")
+        assert captured["blocked"]["status"] == "error"
+        assert captured["blocked"]["code"] == "patient_identity_not_provided"
+        assert get_pending_action(await harness.get_state()) is None
+
+        await harness.send_user_turn("Avery Chen, born November 3, 1992")
+        assert captured["proposed"]["status"] == "pending_confirmation"
+        assert get_pending_action(await harness.get_state()) is not None
+    finally:
+        await harness.aclose()
