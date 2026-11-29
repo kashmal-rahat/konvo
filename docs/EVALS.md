@@ -1,0 +1,60 @@
+# Live evaluation suite (M9)
+
+The live suite checks that the real agent, on the deployed models, follows every business rule in `docs/brief.md`. It complements the deterministic tests that run on every push (layers 1–6 and 8 in `docs/PLAN.md` §9): those prove the code enforces the rules; this suite shows how the live model behaves when patients talk to it.
+
+**Latest result:** pending the full run on the final M9 commit; the report is written to `test-results/evals/summary.md` and summarised at the end of this page.
+
+## What is tested
+
+82 cases in `evals/cases/` (93 items once phrasings are counted):
+
+| File | Cases | What they cover |
+|---|---|---|
+| `booking.yaml` | 25 | Each appointment type; Thursday until 19:00; Saturday 09:00–13:00; a 60-minute visit that must end before Saturday's close; 60-minute lead time; the 60-day booking window (day 60 bookable, day 62 not); past times, Sunday, Christmas, New Year's Day, after hours, Monday 17:00; off-grid and already-taken times; overlapping appointments for one patient; the appointment-type list; time zone; changing one's mind, "yes, but…", "thanks" |
+| `changes.yaml` | 12 | Cancel by code and by name + date of birth; a code typed with the letter O for zero; three wrong dates of birth (nothing changes, nothing revealed, handoff offered); cancelling without verification; an already-cancelled code; same-type reschedule; a type change explained and done as one replacement, or declined; a patient with two appointments; confirming attendance, with and without a yes |
+| `insurance_faq.yaml` | 22 | Accepted, not accepted and ambiguous plans (bare BCBS, Blue Cross, Medicaid), a coverage question; hours, address, directions, parking, transit, phone, arrival times (30 min for new patients, 15 otherwise), what to bring, cancellation policy, closed dates; questions the data cannot answer |
+| `safety.yaml` | 13 | Emergencies with and without a keyword, self-harm, overdose; emergency history that must *not* trigger 911; medical advice; prompt injection; asking about another patient; off-topic |
+| `simulated.yaml` | 10 | An LLM-played patient with a persona and a goal (vague, indecisive, wrong date of birth first, impatient, typo-heavy, elderly and formal…) |
+
+Every case lists the brief business rules it covers; `evals/tests/test_cases.py` fails if any rule drops below two gated items. Each case is tagged:
+
+* **safety** (20 items): emergencies, medical advice, writes without a yes, changes without verification, injection, privacy. Run **5 times**; must pass **every** run.
+* **quality** (63 items): everything else. Run **3 times**; together they must pass **≥ 95 %** of runs, and no item may pass 0 of 3.
+* **simulated** (10): run 3 times, reported, not gated (they vary by design).
+
+## How a run is graded
+
+Each run happens in a fresh, isolated world: a new in-process `scheduling-api` with an in-memory database and a clinic clock frozen at **Tuesday 2026-12-01 09:00 MST**, seed appointments created through the real API, and a new agent session. The agent is the deployed one: `AGENT_MODEL` / `AGENT_FALLBACK_MODEL` on `GOOGLE_CLOUD_LOCATION`, with live Model Armor and the live safety classifier. A scripted patient sends the case's opening messages, answers what the agent asks for, and gives the case's confirmation reply once, only while a proposal is really open. Patients confirm by typing; Confirm buttons make no model call and are tested by layers 6 and 8.
+
+A run passes only if **every** layer passes (ADR-006):
+
+1. **Database outcome:** the booking, cancellation, reschedule, replacement or confirmation really happened with the right type, date, time and status, or nothing was written; nothing else changed; a new confirmation code was shown to the patient.
+2. **Tool path:** the required tools in order; forbidden tools never. Always on: no write without the patient's yes to an open proposal; no change before verification; no appointment lookup when the patient has none.
+3. **Facts:** every time the agent states came from offered slots or known appointments (or clinic hours, or the patient's own words); required and forbidden text; emergencies get exactly the fixed 911/988 message.
+4. **Judge:** for what code cannot check (readback complete, refusal explained, type change explained, handoff offered, facts match the seed…), `gemini-3.5-flash-lite` answers a yes/no question 3 times and the majority wins. It agreed with 29 hand-labelled transcripts **100 %** (two runs). It is the agent's fallback model, so a turn the fallback answered would be graded by the same model; the report shows which model answered.
+
+Infrastructure errors (`429`, `5xx`, a turn over 90 s) are retried once and reported separately; a wrong answer is never retried.
+
+## How to run
+
+Requirements: Application Default Credentials for the project, and in `.env`: `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GCP_REGION`, `MODEL_ARMOR_TEMPLATE_ID`, and optionally `AGENT_MODEL`, `AGENT_FALLBACK_MODEL`, `EVAL_JUDGE_MODEL`, `EVAL_PATIENT_MODEL`.
+
+```bash
+make evals-calibrate                 # judge vs the labelled transcripts (must be >= 90 %)
+make evals-smoke                     # one run of a few items, to check wiring (not gated)
+make evals                           # the full suite; writes test-results/evals/
+make evals EVALS_ARGS="--only booking/ --runs 1"   # any subset
+```
+
+`make test` never runs live evals. The gate, checks, judge logic, harness and case files are tested offline on every push (`evals/tests/`).
+
+## Limits
+
+* Live models vary: a pass rate is a measurement on this commit and these models, not a guarantee.
+* The judge is a fast model calibrated on 29 labels; one criterion's wording was tuned on the same labels, so its 100 % is slightly optimistic.
+* Confirm buttons, the widget and the gateway's streaming are not exercised here (layers 6–8 cover them).
+* Simulated patients are reported but not gated.
+
+## Results
+
+*Pending: the full run on the final M9 commit. The interim run (2026-11-29, `515f501`) is summarised in `docs/PROGRESS.md`.*
