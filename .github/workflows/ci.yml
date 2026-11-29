@@ -84,6 +84,11 @@ jobs:
     name: Security — Gitleaks
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # On pull_request events the action lists the PR's commits through the GitHub API,
+    # which needs pull-requests: read in addition to the workflow's contents: read.
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Checkout full history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
