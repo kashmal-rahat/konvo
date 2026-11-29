@@ -6,22 +6,28 @@ This page explains how the work was split between the AI tools, and where the re
 
 ## Tools
 
-| Tool | Role |
-|---|---|
-| Gemini Neon | Brainstorming, cross-checking the plan, implementing milestones |
-| Claude Opus 5.5 (Claude Code) | Planning, reviewing each milestone, and building evaluations and documentation |
-| Gemini Carbon | Final security review of the code |
+| Tool | Model | Role |
+|---|---|---|
+| Google Antigravity | Gemini Neon | Main implementation of the milestones; brainstorming the product, GCP services and models; cross-checking the plan |
+| Claude Code (desktop app) | Claude Opus 5.5 | Planning, reviewing each milestone, and building the evaluations and the documentation |
+| — | Gemini Carbon | Final security review of the code |
 
 ## Workflow
 
 1. **Product brainstorm (Gemini Neon).** Explored the product and which GCP services and AI models suit it.
 2. **Planning (Opus 5.5, cross-checked by Gemini Neon).** Opus 5.5 wrote the plan. Gemini Neon checked it independently, and the plan went through several revisions. The result is [`docs/PLAN.md`](../docs/PLAN.md) and the standing build rules in [`AGENTS.md`](../AGENTS.md).
 3. **11 milestones.** The plan was split into milestones, each sized to fit one session, with acceptance criteria and required tests ([`docs/MILESTONES.md`](../docs/MILESTONES.md)).
-4. **Milestones 1–8 and 10: implement, then review.** Gemini Neon implemented each milestone. After every implementation, Opus 5.5 reviewed it against the plan, the brief and the acceptance criteria, and the findings were fixed before the milestone was marked done. This includes M8.5, the access-code gate added between M8 and M10.
+4. **Milestones 1–8 and 10: implement, then review.** Gemini Neon implemented each milestone in Antigravity. After every implementation, Opus 5.5 reviewed it in Claude Code against the plan, the brief and the acceptance criteria, and the findings were fixed before the milestone was marked done. This includes M8.5, the access-code gate added between M8 and M10.
 5. **Milestones 9 (evaluations) and 11 (documentation): side by side.** Opus 5.5 and Gemini Neon worked on these together.
 6. **Final security review (Gemini Carbon).** Each finding was checked against the code before it was fixed.
 
 **One thread per milestone.** Each milestone, and each review, ran in its own thread instead of one long conversation. Long threads use more tokens on every turn, so separate threads kept cost down. The shared context lived in the repository instead: [`AGENTS.md`](../AGENTS.md), the plan, the milestone definitions and [`docs/PROGRESS.md`](../docs/PROGRESS.md), which every session read first and updated at the end.
+
+## Claude Code sessions
+
+One Claude Code session per planning step, milestone review and later milestone, as listed in the app's sidebar for this project:
+
+![Claude Code sessions for this project: architecture, production readiness review, M1 to M10 reviews, widget formatting, M9 planning and fixes, M11 planning](claude-code-sessions.png)
 
 ## Where to see the results
 
