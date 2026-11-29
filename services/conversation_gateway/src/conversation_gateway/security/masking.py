@@ -127,7 +127,10 @@ def _should_mask_date(
     if parsed is None:
         return False
     if role == "user":
-        return True
+        # A DOB is always in the past (an infant's may be days old). Today and future dates
+        # in a patient's message are appointment requests or slot selections, not DOBs (F-07).
+        # Explicit "DOB/born ..." phrases are masked separately whatever the date.
+        return parsed < ref_date
     return parsed < (ref_date - timedelta(days=365))
 
 

@@ -146,6 +146,38 @@ def _local_settings(**overrides: object) -> GatewaySettings:
             ["[DOB redacted]"],
             ["7 March 1980", "3/7/80", "03/07/1980", "1980-03-07"],
         ),
+        # F-07: a patient's own slot selection (a future date) is not a DOB and stays readable
+        (
+            "I'd like to select Tue Dec 8, 2026, 10:00 AM MST",
+            "user",
+            (),
+            ["Dec 8, 2026"],
+            ["[DOB redacted]"],
+        ),
+        # F-07: future dates the patient types (requested appointments) stay readable
+        (
+            "Can I come on 12/21/2026 or 2026-12-22 instead?",
+            "user",
+            (),
+            ["12/21/2026", "2026-12-22"],
+            ["[DOB redacted]"],
+        ),
+        # F-07: a recent past date in a patient message may be an infant's DOB: masked
+        (
+            "My son was born on 11/01/2026, can he get lab work?",
+            "user",
+            (),
+            ["[DOB redacted]"],
+            ["11/01/2026"],
+        ),
+        # Explicit DOB phrases are always masked, whatever the date
+        (
+            "DOB: 2026-12-21",
+            "user",
+            (),
+            ["[DOB redacted]"],
+            ["2026-12-21"],
+        ),
         # Compact alphanumeric code fallback (lookahead stays inside word)
         (
             "My code is 9B2C3D4E for Tuesday, December 8.",
