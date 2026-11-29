@@ -12,7 +12,7 @@ from google.adk.models.llm_response import LlmResponse
 from google.genai import errors as genai_errors
 from riverbend_evals.cases import Case, expand_items
 from riverbend_evals.gate import evaluate_gate
-from riverbend_evals.harness import AgentOverrides
+from riverbend_evals.harness import AgentOverrides, InfraError
 from riverbend_evals.report import write_results
 from riverbend_evals.runner import OverridesFactory, run_suite
 
@@ -83,3 +83,43 @@ async def test_two_infra_errors_record_infra_error_not_a_wrong_answer() -> None:
     )
     assert results[0].outcome == "infra_error"
     assert "after retry" in results[0].error
+
+
+class UnavailableJudge:
+    async def complete(self, *, system: str, prompt: str) -> str:
+        _ = system, prompt
+        raise InfraError("judge model 429 after retries")
+
+
+@pytest.mark.unit
+async def test_a_judge_outage_is_an_infra_error_not_a_crash() -> None:
+    items = expand_items([Case.model_validate(FAQ_CASE)])
+    results = await run_suite(
+        items, overrides_factory=_factory(0), judge_backend=UnavailableJudge(), runs=1
+    )
+    assert results[0].outcome == "infra_error"
+    assert "judge" in results[0].error
+
+
+class FlakyGenai:
+    """Stands in for genai.Client.aio.models: 429 twice, then a JSON reply."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def generate_content(self, **_: object) -> object:
+        self.calls += 1
+        if self.calls <= 2:
+            raise genai_errors.ClientError(429, {"error": {"message": "Resource exhausted"}})
+        return type("R", (), {"text": '{"answer": "yes", "reason": "ok"}'})()
+
+
+@pytest.mark.unit
+async def test_gemini_backend_retries_rate_limits_with_backoff() -> None:
+    from riverbend_evals.judge import GeminiJsonBackend
+
+    backend = GeminiJsonBackend.__new__(GeminiJsonBackend)
+    flaky = FlakyGenai()
+    backend._init_for_tests(models=flaky, backoff_seconds=0.0)
+    assert '"yes"' in await backend.complete(system="s", prompt="p")
+    assert flaky.calls == 3

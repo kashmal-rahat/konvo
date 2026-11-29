@@ -84,7 +84,7 @@ async def _run(args: argparse.Namespace) -> int:
     if not items:
         print("No eval items matched.", file=sys.stderr)
         return 2
-    judge_backend = GeminiJsonBackend(schema=JudgeAnswer, concurrency=args.concurrency)
+    judge_backend = GeminiJsonBackend(schema=JudgeAnswer)
     patient = LlmPatient(GeminiJsonBackend(model=patient_model(), concurrency=args.concurrency))
     results = await run_suite(
         items,

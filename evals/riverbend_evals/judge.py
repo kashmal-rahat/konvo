@@ -11,12 +11,15 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import random
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 import yaml
 from pydantic import BaseModel, ConfigDict
+
+from riverbend_evals.harness import InfraError
 
 SAMPLES = 3
 SEED_PATH = Path(__file__).resolve().parents[2] / "config" / "seed" / "riverbend-seed-data.json"
@@ -107,41 +110,66 @@ class GeminiJsonBackend:
     """A JSON-replying Gemini model on Vertex AI (``GOOGLE_CLOUD_LOCATION``).
 
     Used for the judge (``EVAL_JUDGE_MODEL``, with the yes/no answer schema) and for the
-    simulated patient (``EVAL_PATIENT_MODEL``).
+    simulated patient (``EVAL_PATIENT_MODEL``). Rate limits and server errors are retried with
+    exponential backoff; if they persist, ``InfraError`` is raised so the run is recorded as an
+    infrastructure error instead of crashing the suite.
     """
+
+    ATTEMPTS = 4
 
     def __init__(
         self,
         *,
         model: str | None = None,
-        concurrency: int = 4,
+        concurrency: int = 2,
         schema: type[BaseModel] | None = None,
+        backoff_seconds: float = 4.0,
     ) -> None:
         from google import genai  # imported lazily so offline tests never need credentials
 
         self.model = model or os.environ.get("EVAL_JUDGE_MODEL", "gemini-4-carbon")
         self._schema = schema
-        self._client = genai.Client(
+        self._models: Any = genai.Client(
             vertexai=True,
             project=os.environ["GOOGLE_CLOUD_PROJECT"],
             location=os.environ.get("GOOGLE_CLOUD_LOCATION", "global"),
-        )
+        ).aio.models
         self._limit = asyncio.Semaphore(concurrency)
+        self._backoff = backoff_seconds
+
+    def _init_for_tests(self, *, models: object, backoff_seconds: float) -> None:
+        """Offline tests: inject a fake ``aio.models`` without credentials."""
+        self.model = "test-model"
+        self._schema = None
+        self._models = models
+        self._limit = asyncio.Semaphore(1)
+        self._backoff = backoff_seconds
 
     async def complete(self, *, system: str, prompt: str) -> str:
-        from google.genai import types
+        from google.genai import errors, types
 
-        async with self._limit:
-            response = await self._client.aio.models.generate_content(
-                model=self.model,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=system,
-                    response_mime_type="application/json",
-                    response_schema=self._schema,
-                ),
-            )
-        return response.text or ""
+        config = types.GenerateContentConfig(
+            system_instruction=system,
+            response_mime_type="application/json",
+            response_schema=self._schema,
+        )
+        last: Exception | None = None
+        for attempt in range(self.ATTEMPTS):
+            try:
+                async with self._limit:
+                    response = await self._models.generate_content(
+                        model=self.model, contents=prompt, config=config
+                    )
+                return str(response.text or "")
+            except errors.APIError as exc:
+                if exc.code != 429 and (exc.code or 0) < 500:
+                    raise
+                last = exc
+            except TimeoutError as exc:
+                last = exc
+            await asyncio.sleep(self._backoff * (2**attempt) * (0.5 + random.random()))  # noqa: S311
+        msg = f"{self.model} unavailable after {self.ATTEMPTS} attempts: {last}"
+        raise InfraError(msg)
 
 
 @dataclass

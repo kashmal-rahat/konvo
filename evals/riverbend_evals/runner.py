@@ -119,6 +119,12 @@ async def run_once(
             result.judge = [asdict(v) for v in verdicts]
             passed = all(v.passed for v in verdicts)
         result.outcome = "pass" if passed else "fail"
+    except InfraError as exc:
+        result.outcome = "infra_error"
+        result.error = f"judge unavailable: {exc}"
+    except Exception as exc:  # a grading crash is a failed run, never a crashed suite
+        result.outcome = "fail"
+        result.error = f"grading error {type(exc).__name__}: {exc}"
     finally:
         await trace.world.aclose()
     return result
