@@ -908,3 +908,72 @@ async def test_injected_before_tool_callback_chains_after_guardrail_and_cannot_b
         assert len(harness.repo._appointments) == 0
     finally:
         await harness.aclose()
+
+
+async def test_turn_cap_clears_an_open_proposal_so_its_confirm_button_dies() -> None:
+    """F-04: the capped turn short-circuits before the turn is counted, so it must clear an open
+    proposal itself; otherwise the earlier Confirm card stays pressable after the patient typed."""
+    from google.adk.events import Event, EventActions
+
+    from riverbend_agent.pending import create_cancel_pending_action
+    from riverbend_agent.policy.guards import ConfirmationSignal, check_commit_allowed
+    from riverbend_agent.state import set_pending_action
+    from riverbend_contracts import AppointmentTypeId
+
+    llm = ScriptedLlm(
+        model="scripted-test",
+        steps=[
+            lambda _r, _tr: _text_response("Turn 1 ok."),
+            lambda _r, _tr: _text_response("Turn 2 ok."),
+        ],
+    )
+    harness = await _build_harness(llm=llm, max_turns_per_session=2)
+    try:
+        await harness.send_user_turn("Hi")
+        await harness.send_user_turn("Cancel my visit")
+        # Seed the proposal turn 2 would have made (a Confirm card on screen).
+        now = datetime.now(UTC)
+        pending = create_cancel_pending_action(
+            appointment_id=UUID("01930000-0000-7000-8000-0000000000aa"),
+            expected_version=1,
+            type_id=AppointmentTypeId.FOLLOW_UP,
+            type_name="Follow-up Visit",
+            starts_at=now + timedelta(days=2),
+            display_time="Thu Dec 3, 2026, 10:00 AM MST",
+            advisory_note=None,
+            now=harness.agent_clock.now(),
+            proposed_at_turn=2,
+        )
+        delta: dict[str, Any] = {}
+        set_pending_action(delta, pending)
+        session = await harness.session_service.get_session(
+            app_name=harness.app_name, user_id=harness.user_id, session_id=harness.session_id
+        )
+        assert session is not None
+        await harness.session_service.append_event(
+            session,
+            Event(
+                invocation_id="seed-pending",
+                author="riverbend_scheduling_assistant",
+                actions=EventActions(state_delta=delta),
+            ),
+        )
+        assert get_pending_action(await harness.get_state()) is not None
+
+        capped = await harness.send_user_turn("No, wait, don't cancel it")
+        assert "maximum number of messages" in capped.lower()
+
+        state = await harness.get_state()
+        assert get_pending_action(state) is None
+        button = check_commit_allowed(
+            state,
+            pending_action_id=pending.pending_action_id,
+            confirmation=ConfirmationSignal.from_button(
+                pending_action_id=pending.pending_action_id
+            ),
+            now=harness.agent_clock.now(),
+            sealer=None,
+        )
+        assert button.allowed is False
+    finally:
+        await harness.aclose()

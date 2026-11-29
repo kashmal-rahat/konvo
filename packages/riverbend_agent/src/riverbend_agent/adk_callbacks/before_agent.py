@@ -22,6 +22,7 @@ from riverbend_agent.state import (
     get_turn_count,
     increment_turn_count,
     reset_temp_llm_call_count,
+    set_pending_action,
     set_temp_medical_advice_refusal,
     set_temp_user_message_text,
 )
@@ -87,6 +88,10 @@ def make_before_agent_callback(
         )
         if not turn_decision.allowed:
             _turn_limit_counter.add(1)
+            # This branch returns before the turn is counted, so the end-of-turn stale check
+            # would keep an earlier proposal. The patient typed instead of confirming: clear it
+            # so its Confirm card can no longer commit (F-04).
+            set_pending_action(callback_context.state, None)
             logger.info(
                 "agent_session_turn_limit_reached", max_turns=settings.max_turns_per_session
             )
