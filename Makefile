@@ -1,4 +1,4 @@
-.PHONY: setup up down lint typecheck security test test-e2e evals evals-smoke evals-calibrate clean
+.PHONY: setup up down lint typecheck security test test-e2e evals evals-smoke evals-calibrate evals-rejudge clean
 
 setup:
 	uv sync --locked
@@ -83,6 +83,10 @@ evals-smoke:
 
 evals-calibrate:
 	$(EVALS_RUN) calibrate
+
+# Re-judge runs that ended only because the judge was rate-limited (saved transcripts).
+evals-rejudge:
+	$(EVALS_RUN) rejudge
 
 clean:
 	rm -rf .pytest_cache .mypy_cache .ruff_cache .coverage htmlcov web/chat-widget/dist web/chat-widget/playwright-report

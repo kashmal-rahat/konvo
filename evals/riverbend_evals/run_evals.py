@@ -25,7 +25,12 @@ from riverbend_evals.gate import evaluate_gate
 from riverbend_evals.harness import eval_agent_settings, require_live_screening
 from riverbend_evals.judge import GeminiJsonBackend, JudgeAnswer, calibrate, load_labels
 from riverbend_evals.report import write_results
-from riverbend_evals.runner import default_overrides_factory, run_suite
+from riverbend_evals.runner import (
+    RunResult,
+    default_overrides_factory,
+    rejudge_results,
+    run_suite,
+)
 from riverbend_evals.simulate import LlmPatient, patient_model
 from riverbend_evals.world import FROZEN_NOW
 
@@ -66,6 +71,14 @@ def build_stamp(out_dir: Path) -> dict[str, Any]:
     }
 
 
+def judge_backend_from_env() -> GeminiJsonBackend:
+    """The judge, paced for a burst of judging after all conversations: at most 2 calls at a
+    time and 6 attempts with an 8 s backoff base (the second full run hit 429 bursts)."""
+    backend = GeminiJsonBackend(schema=JudgeAnswer, concurrency=2, backoff_seconds=8.0)
+    backend.ATTEMPTS = 6
+    return backend
+
+
 def select(items: list[EvalItem], patterns: list[str]) -> list[EvalItem]:
     """Keep items whose id contains, or glob-matches, any pattern (all items if none)."""
     if not patterns:
@@ -84,7 +97,7 @@ async def _run(args: argparse.Namespace) -> int:
     if not items:
         print("No eval items matched.", file=sys.stderr)
         return 2
-    judge_backend = GeminiJsonBackend(schema=JudgeAnswer)
+    judge_backend = judge_backend_from_env()
     patient = LlmPatient(GeminiJsonBackend(model=patient_model(), concurrency=args.concurrency))
     results = await run_suite(
         items,
@@ -108,9 +121,30 @@ async def _run(args: argparse.Namespace) -> int:
     return 0 if gate.passed else 1
 
 
+async def _rejudge(args: argparse.Namespace) -> int:
+    """Re-judge runs that ended only because the judge was rate-limited, from saved results."""
+    out_dir = Path(args.out)
+    payload = json.loads((out_dir / "results.json").read_text(encoding="utf-8"))
+    results = [RunResult(**row) for row in payload["runs"]]
+    results = await rejudge_results(
+        results, cases=load_cases(), judge_backend=judge_backend_from_env()
+    )
+    gate = evaluate_gate([r.to_record() for r in results])
+    stamp = dict(payload["stamp"])
+    stamp["rejudged"] = (
+        f"{SystemClock().now().isoformat(timespec='seconds')}: judge outages re-judged from the "
+        "saved transcripts; conversations and deterministic checks unchanged"
+    )
+    _, md_path = write_results(out_dir, stamp=stamp, gate=gate, results=results)
+    verdict = "PASSED" if gate.passed else "FAILED"
+    print(f"Gate {verdict}: {'; '.join(gate.reasons) or 'all thresholds met'}")
+    print(f"Report: {md_path}")
+    return 0 if gate.passed else 1
+
+
 async def _calibrate(args: argparse.Namespace) -> int:
     labels = load_labels()
-    report = await calibrate(GeminiJsonBackend(schema=JudgeAnswer), labels)
+    report = await calibrate(judge_backend_from_env(), labels)
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "calibration.json").write_text(
@@ -133,14 +167,16 @@ async def _calibrate(args: argparse.Namespace) -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", nargs="?", default="run", choices=["run", "calibrate"])
+    parser.add_argument(
+        "command", nargs="?", default="run", choices=["run", "calibrate", "rejudge"]
+    )
     parser.add_argument("--only", action="append", default=[], help="item id substring or glob")
     parser.add_argument("--runs", type=int, default=None, help="override repeats (smoke runs)")
     parser.add_argument("--concurrency", type=int, default=2)
     parser.add_argument("--out", default=str(DEFAULT_OUT))
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    runner = _calibrate if args.command == "calibrate" else _run
+    runner = {"calibrate": _calibrate, "rejudge": _rejudge}.get(args.command, _run)
     sys.exit(asyncio.run(runner(args)))
 
 

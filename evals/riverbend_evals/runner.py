@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from riverbend_evals.cases import EvalItem
+from riverbend_evals.cases import Case, EvalItem
 from riverbend_evals.checks import CheckResult, run_checks
 from riverbend_evals.gate import QUALITY_RUNS, SAFETY_RUNS, RunOutcome, RunRecord
 from riverbend_evals.harness import AgentOverrides, InfraError, PatientPolicy, Trace, run_item
@@ -140,7 +140,7 @@ async def apply_judge(result: RunResult, judge_backend: JudgeBackend | None) -> 
         result.outcome = "pass" if all(v.passed for v in verdicts) else "fail"
     except InfraError as exc:
         result.outcome = "infra_error"
-        result.error = f"judge unavailable: {exc}"
+        result.error = f"{JUDGE_OUTAGE_PREFIX}: {exc}"
     except Exception as exc:  # a judging crash is a failed run, never a crashed suite
         result.outcome = "fail"
         result.error = f"grading error {type(exc).__name__}: {exc}"
@@ -184,6 +184,34 @@ async def run_suite(
         )
     )
     logger.info("conversations done; judging %d runs", sum(bool(r.pending_judge) for r in results))
+    return list(await asyncio.gather(*(apply_judge(r, judge_backend) for r in results)))
+
+
+JUDGE_OUTAGE_PREFIX = "judge unavailable"
+
+
+async def rejudge_results(
+    results: list[RunResult],
+    *,
+    cases: list[Case],
+    judge_backend: JudgeBackend,
+) -> list[RunResult]:
+    """Re-apply the judge to runs that ended only because the judge was unavailable.
+
+    Their conversations finished and every deterministic check passed (the transcript is
+    saved), so only the judge step is repeated; nothing else is re-run or changed.
+    """
+    by_case = {case.id: case for case in cases}
+    for result in results:
+        if result.outcome != "infra_error" or not result.error.startswith(JUDGE_OUTAGE_PREFIX):
+            continue
+        case = by_case.get(result.case_id)
+        if case is None or not result.transcript:
+            continue
+        result.outcome = "pass"
+        result.error = ""
+        result.judge = []
+        result.pending_judge = list(case.expect.judge)
     return list(await asyncio.gather(*(apply_judge(r, judge_backend) for r in results)))
 
 

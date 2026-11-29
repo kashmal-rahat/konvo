@@ -70,6 +70,7 @@ def render_summary(*, stamp: dict[str, Any], gate: GateResult, results: list[Run
         f"calibration agreement {stamp.get('judge_agreement', 'not measured')} |",
         f"| Simulated patient | `{stamp.get('patient_model')}` |",
         f"| Clinic clock | frozen at `{stamp.get('frozen_now')}` |",
+        *([f"| Re-judged | {stamp['rejudged']} |"] if stamp.get("rejudged") else []),
         "",
         "## Result",
         "",

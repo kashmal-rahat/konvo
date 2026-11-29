@@ -146,3 +146,43 @@ async def test_judging_starts_only_after_every_conversation_finished() -> None:
     assert [r.outcome for r in results] == ["pass"] * 3
     first_judge = events.index("judge")
     assert events[:first_judge] == ["conversation"] * 3
+
+
+@pytest.mark.unit
+async def test_rejudge_retries_only_judge_outages_from_saved_results() -> None:
+    from dataclasses import asdict
+
+    from riverbend_evals.runner import RunResult, rejudge_results
+
+    base = {
+        "case_id": "faq/parking",
+        "tag": "quality",
+        "category": "faq",
+        "rules": ["faq-from-data"],
+        "checks": [{"name": "outcome: none", "passed": True, "detail": ""}],
+        "transcript": "PATIENT: Where do I park?\nASSISTANT: Lot B.",
+    }
+    outage = RunResult(
+        item_id="faq/parking",
+        run_index=0,
+        outcome="infra_error",
+        error="judge unavailable: 429",
+        **base,  # type: ignore[arg-type]
+    )
+    conversation_infra = RunResult(
+        item_id="faq/parking",
+        run_index=1,
+        outcome="infra_error",
+        error="infrastructure error after retry: model API 429",
+        **base,  # type: ignore[arg-type]
+    )
+    judged = await rejudge_results(
+        [RunResult(**asdict(outage)), RunResult(**asdict(conversation_infra))],
+        cases=[Case.model_validate(FAQ_CASE)],
+        judge_backend=YesJudge(),
+    )
+    assert judged[0].outcome == "pass"
+    assert judged[0].error == ""
+    assert judged[0].judge[0]["criterion"] == "facts_match_data"
+    # A conversation-level infrastructure error has no complete transcript to judge.
+    assert judged[1].outcome == "infra_error"
