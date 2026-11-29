@@ -257,3 +257,23 @@ def test_screening_budget_defaults_to_the_policy_default() -> None:
 
     settings = AgentSettings(_env_file=None, app_env="local", hash_hmac_key=SecretStr("k" * 32))
     assert settings.screening_timeout_seconds == DEFAULT_SCREENING_BUDGET_SECONDS == 3.0
+    assert settings.screening_hedge_after_seconds == 1.2
+
+
+def test_screening_hedge_setting_validated_against_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SCREENING_HEDGE_AFTER_SECONDS must satisfy 0 < hedge < screening_timeout_seconds."""
+    monkeypatch.setenv("SCREENING_HEDGE_AFTER_SECONDS", "1.5")
+    settings = AgentSettings(_env_file=None, app_env="local", hash_hmac_key=SecretStr("k" * 32))
+    assert settings.screening_hedge_after_seconds == 1.5
+
+    for bad_hedge in (0.0, -0.5, 3.0, 3.5):
+        with pytest.raises(ValidationError):
+            AgentSettings(
+                _env_file=None,
+                app_env="local",
+                screening_timeout_seconds=3.0,
+                screening_hedge_after_seconds=bad_hedge,
+                hash_hmac_key=SecretStr("k" * 32),
+            )

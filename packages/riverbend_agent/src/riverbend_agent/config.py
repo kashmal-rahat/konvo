@@ -13,6 +13,7 @@ from riverbend_agent.policy.screening import DEFAULT_SCREENING_BUDGET_SECONDS
 from riverbend_contracts import DEFAULT_BOOKING_HORIZON_DAYS
 
 ThinkingLevelName = Literal["LOW", "MEDIUM", "HIGH"]
+DEFAULT_SCREENING_HEDGE_AFTER_SECONDS = 1.2
 
 
 class AgentSettings(BaseSettings):
@@ -53,6 +54,9 @@ class AgentSettings(BaseSettings):
     tool_timeout_seconds: float = Field(default=3.0, gt=0.0, le=30.0)
     screening_timeout_seconds: float = Field(
         default=DEFAULT_SCREENING_BUDGET_SECONDS, gt=0.0, le=5.0
+    )
+    screening_hedge_after_seconds: float = Field(
+        default=DEFAULT_SCREENING_HEDGE_AFTER_SECONDS, gt=0.0, lt=5.0
     )
     first_token_timeout_seconds: float = Field(default=8.0, gt=0.0, le=30.0)
     turn_timeout_seconds: float = Field(default=30.0, gt=0.0, le=40.0)
@@ -131,6 +135,12 @@ class AgentSettings(BaseSettings):
 
     @model_validator(mode="after")
     def _enforce_fail_safe_runtime_guards(self) -> AgentSettings:
+        if not (0.0 < self.screening_hedge_after_seconds < self.screening_timeout_seconds):
+            msg = (
+                "SCREENING_HEDGE_AFTER_SECONDS must be strictly between 0 and "
+                "SCREENING_TIMEOUT_SECONDS."
+            )
+            raise ValueError(msg)
         if not self.is_local:
             if not self.scheduling_api_url.startswith("https://"):
                 msg = (

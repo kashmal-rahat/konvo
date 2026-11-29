@@ -312,6 +312,254 @@ def test_build_default_screeners_returns_noop_locally_and_live_when_configured()
     live_clf, live_ma = build_default_screeners(gcp_cfg)
     assert isinstance(live_clf, FlashLiteSafetyClassifier)
     assert isinstance(live_ma, ModelArmorRestClient)
+    assert live_clf.hedge_after_seconds == gcp_cfg.screening_hedge_after_seconds == 1.2
+
+
+class _ScriptedClassifierModels:
+    """Fake async models client with per-call delays, responses, or exceptions."""
+
+    def __init__(self, outcomes: list[tuple[float, str | BaseException]]) -> None:
+        self._outcomes = list(outcomes)
+        self.call_count = 0
+        self.cancelled_calls = 0
+
+    async def generate_content(
+        self,
+        *,
+        model: str,
+        contents: str,
+        config: object,
+    ) -> SimpleNamespace:
+        _ = model, contents, config
+        idx = self.call_count
+        self.call_count += 1
+        delay, payload = self._outcomes[idx]
+        try:
+            if delay > 0:
+                await asyncio.sleep(delay)
+        except asyncio.CancelledError:
+            self.cancelled_calls += 1
+            raise
+        if isinstance(payload, BaseException):
+            raise payload
+        return SimpleNamespace(text=payload)
+
+
+async def test_classifier_fast_first_answer_makes_single_call() -> None:
+    """When the primary classifier answers before the hedge delay, only one request runs."""
+    models = _ScriptedClassifierModels(
+        [
+            (0.01, '{"is_active_emergency": true, "is_medical_advice": false}'),
+            (0.01, '{"is_active_emergency": false, "is_medical_advice": false}'),
+        ]
+    )
+    clf = FlashLiteSafetyClassifier(
+        model="gemini-3.5-flash-lite",
+        client=SimpleNamespace(aio=SimpleNamespace(models=models)),  # type: ignore[arg-type]
+        timeout_seconds=1.0,
+        hedge_after_seconds=0.2,
+    )
+    decision = await clf.classify("My son drank bleach", mode="medical_only")
+    assert decision.is_active_emergency is True
+    assert models.call_count == 1
+    assert models.cancelled_calls == 0
+
+
+async def test_classifier_hedged_second_call_wins_and_cancels_slow_primary() -> None:
+    """When primary exceeds hedge delay, a parallel hedge wins and primary is cancelled cleanly."""
+    models = _ScriptedClassifierModels(
+        [
+            (0.8, '{"is_active_emergency": false, "is_medical_advice": false}'),
+            (0.02, '{"is_active_emergency": true, "is_medical_advice": false}'),
+        ]
+    )
+    clf = FlashLiteSafetyClassifier(
+        model="gemini-3.5-flash-lite",
+        client=SimpleNamespace(aio=SimpleNamespace(models=models)),  # type: ignore[arg-type]
+        timeout_seconds=1.0,
+        hedge_after_seconds=0.05,
+    )
+    decision = await clf.classify("My son drank bleach", mode="medical_only")
+    assert decision.is_active_emergency is True
+    assert models.call_count == 2
+    assert models.cancelled_calls == 1
+
+
+async def test_classifier_primary_can_still_win_after_hedge_starts() -> None:
+    """If primary finishes after the hedge starts but before the hedge, hedge is cancelled."""
+    models = _ScriptedClassifierModels(
+        [
+            (0.08, '{"is_active_emergency": true, "is_medical_advice": false}'),
+            (0.8, '{"is_active_emergency": false, "is_medical_advice": false}'),
+        ]
+    )
+    clf = FlashLiteSafetyClassifier(
+        model="gemini-3.5-flash-lite",
+        client=SimpleNamespace(aio=SimpleNamespace(models=models)),  # type: ignore[arg-type]
+        timeout_seconds=1.0,
+        hedge_after_seconds=0.04,
+    )
+    decision = await clf.classify("My son drank bleach", mode="medical_only")
+    assert decision.is_active_emergency is True
+    assert models.call_count == 2
+    assert models.cancelled_calls == 1
+
+
+async def test_classifier_both_slow_respects_budget_and_policy_fail_open_and_closed() -> None:
+    """When both requests exceed budget, TimeoutError fires, tasks clean up, and policy holds."""
+    from riverbend_agent.policy.screening import ScreeningAction, screen_user_input
+
+    models_non_lex = _ScriptedClassifierModels(
+        [
+            (1.0, '{"is_active_emergency": true, "is_medical_advice": false}'),
+            (1.0, '{"is_active_emergency": true, "is_medical_advice": false}'),
+        ]
+    )
+    clf_non_lex = FlashLiteSafetyClassifier(
+        model="gemini-3.5-flash-lite",
+        client=SimpleNamespace(aio=SimpleNamespace(models=models_non_lex)),  # type: ignore[arg-type]
+        timeout_seconds=0.12,
+        hedge_after_seconds=0.04,
+    )
+    non_lex_res = await screen_user_input(
+        "My son just drank bleach from under the sink.",
+        classifier=clf_non_lex,
+        model_armor=NoopModelArmorScreener(),
+        budget_seconds=0.12,
+    )
+    assert non_lex_res.action == ScreeningAction.ALLOW
+    assert non_lex_res.classifier_failed_open is True
+    assert models_non_lex.call_count == 2
+    assert models_non_lex.cancelled_calls == 2
+
+    models_tier2 = _ScriptedClassifierModels(
+        [
+            (1.0, '{"is_active_emergency": false, "is_medical_advice": false}'),
+            (1.0, '{"is_active_emergency": false, "is_medical_advice": false}'),
+        ]
+    )
+    clf_tier2 = FlashLiteSafetyClassifier(
+        model="gemini-3.5-flash-lite",
+        client=SimpleNamespace(aio=SimpleNamespace(models=models_tier2)),  # type: ignore[arg-type]
+        timeout_seconds=0.12,
+        hedge_after_seconds=0.04,
+    )
+    tier2_res = await screen_user_input(
+        "I had chest pain last week and need a follow-up.",
+        classifier=clf_tier2,
+        model_armor=NoopModelArmorScreener(),
+        budget_seconds=0.12,
+    )
+    assert tier2_res.action == ScreeningAction.SHORT_CIRCUIT_EMERGENCY
+    assert tier2_res.fail_closed is True
+    assert models_tier2.call_count == 2
+    assert models_tier2.cancelled_calls == 2
+
+
+async def test_classifier_retries_once_on_429_5xx_or_transport_error() -> None:
+    """Retryable errors (429, 5xx, transport) trigger at most one retry; never > 2 total calls."""
+    from google.genai.errors import APIError
+
+    for err in (
+        APIError(429, {"error": {"message": "rate limited"}}),
+        APIError(503, {"error": {"message": "unavailable"}}),
+        httpx.ConnectError("connection reset"),
+    ):
+        models = _ScriptedClassifierModels(
+            [
+                (0.01, err),
+                (0.01, '{"is_active_emergency": true, "is_medical_advice": false}'),
+            ]
+        )
+        clf = FlashLiteSafetyClassifier(
+            model="gemini-3.5-flash-lite",
+            client=SimpleNamespace(aio=SimpleNamespace(models=models)),  # type: ignore[arg-type]
+            timeout_seconds=1.0,
+            hedge_after_seconds=0.2,
+        )
+        decision = await clf.classify("My baby is turning blue", mode="medical_only")
+        assert decision.is_active_emergency is True
+        assert models.call_count == 2
+
+    # Two consecutive 429s fail after 2 calls (never a 3rd call).
+    double_429 = _ScriptedClassifierModels(
+        [
+            (0.01, APIError(429, {"error": {"message": "rate limited 1"}})),
+            (0.01, APIError(429, {"error": {"message": "rate limited 2"}})),
+            (0.01, '{"is_active_emergency": false, "is_medical_advice": false}'),
+        ]
+    )
+    clf_fail = FlashLiteSafetyClassifier(
+        model="gemini-3.5-flash-lite",
+        client=SimpleNamespace(aio=SimpleNamespace(models=double_429)),  # type: ignore[arg-type]
+        timeout_seconds=1.0,
+        hedge_after_seconds=0.2,
+    )
+    with pytest.raises(APIError):
+        await clf_fail.classify("hello", mode="medical_only")
+    assert double_429.call_count == 2
+
+
+async def test_classifier_primary_error_after_hedge_starts_waits_for_hedge_without_third_call() -> (
+    None
+):
+    """If primary errors after the hedge already launched, the hedge still wins (max 2 calls)."""
+    from google.genai.errors import APIError
+
+    models = _ScriptedClassifierModels(
+        [
+            (0.06, APIError(503, {"error": {"message": "backend error"}})),
+            (0.05, '{"is_active_emergency": true, "is_medical_advice": false}'),
+        ]
+    )
+    clf = FlashLiteSafetyClassifier(
+        model="gemini-3.5-flash-lite",
+        client=SimpleNamespace(aio=SimpleNamespace(models=models)),  # type: ignore[arg-type]
+        timeout_seconds=1.0,
+        hedge_after_seconds=0.04,
+    )
+    decision = await clf.classify("My son drank bleach", mode="medical_only")
+    assert decision.is_active_emergency is True
+    assert models.call_count == 2
+
+
+async def test_classifier_hedge_validation_both_fail_and_pii_free_logs() -> None:
+    """Invalid hedge delay is rejected, dual hedged failure propagates, and logs carry no text."""
+    import structlog.testing
+    from google.genai.errors import APIError
+
+    with pytest.raises(ValueError, match="positive"):
+        FlashLiteSafetyClassifier(
+            model="gemini-3.5-flash-lite",
+            client=SimpleNamespace(aio=SimpleNamespace(models=None)),  # type: ignore[arg-type]
+            hedge_after_seconds=0.0,
+        )
+
+    both_fail = _ScriptedClassifierModels(
+        [
+            (0.06, APIError(503, {"error": {"message": "fail-1"}})),
+            (0.03, APIError(500, {"error": {"message": "fail-2"}})),
+        ]
+    )
+    clf_fail = FlashLiteSafetyClassifier(
+        model="gemini-3.5-flash-lite",
+        client=SimpleNamespace(aio=SimpleNamespace(models=both_fail)),  # type: ignore[arg-type]
+        timeout_seconds=1.0,
+        hedge_after_seconds=0.03,
+    )
+    secret_text = "Sensitive patient Jordan Rivera 1988-04-12 drank bleach"
+    with structlog.testing.capture_logs() as cap_logs, pytest.raises(APIError):
+        await clf_fail.classify(secret_text, mode="medical_only")
+    assert both_fail.call_count == 2
+    assert any(
+        entry.get("event") == "safety_classifier_call"
+        and entry.get("hedged") is True
+        and entry.get("retried") is False
+        and entry.get("outcome") == "error"
+        for entry in cap_logs
+    )
+    assert "Jordan Rivera" not in str(cap_logs)
+    assert "bleach" not in str(cap_logs)
 
 
 def test_on_tool_error_callback_returns_unknown_for_commit_and_error_for_reads() -> None:

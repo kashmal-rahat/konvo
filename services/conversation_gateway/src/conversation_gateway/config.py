@@ -13,7 +13,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-from riverbend_agent.config import AgentSettings, ThinkingLevelName
+from riverbend_agent.config import (
+    DEFAULT_SCREENING_HEDGE_AFTER_SECONDS,
+    AgentSettings,
+    ThinkingLevelName,
+)
 from riverbend_agent.policy.screening import DEFAULT_SCREENING_BUDGET_SECONDS
 from riverbend_contracts import DEFAULT_BOOKING_HORIZON_DAYS
 
@@ -109,6 +113,9 @@ class GatewaySettings(BaseSettings):
     tool_timeout_seconds: float = Field(default=3.0, gt=0.1, le=30.0)
     screening_timeout_seconds: float = Field(
         default=DEFAULT_SCREENING_BUDGET_SECONDS, gt=0.05, le=5.0
+    )
+    screening_hedge_after_seconds: float = Field(
+        default=DEFAULT_SCREENING_HEDGE_AFTER_SECONDS, gt=0.0, lt=5.0
     )
     first_token_timeout_seconds: float = Field(default=8.0, gt=0.1, le=30.0)
     circuit_breaker_capacity_open_seconds: float = Field(default=60.0, gt=0.0, le=600.0)
@@ -258,6 +265,13 @@ class GatewaySettings(BaseSettings):
             )
             raise ValueError(msg)
 
+        if not (0.0 < self.screening_hedge_after_seconds < self.screening_timeout_seconds):
+            msg = (
+                "SCREENING_HEDGE_AFTER_SECONDS must be strictly between 0 and "
+                "SCREENING_TIMEOUT_SECONDS."
+            )
+            raise ValueError(msg)
+
         if not self.is_local:
             if not self.google_genai_use_enterprise:
                 msg = (
@@ -390,6 +404,7 @@ class GatewaySettings(BaseSettings):
             max_booking_horizon_days=self.max_booking_horizon_days,
             tool_timeout_seconds=self.tool_timeout_seconds,
             screening_timeout_seconds=self.screening_timeout_seconds,
+            screening_hedge_after_seconds=self.screening_hedge_after_seconds,
             first_token_timeout_seconds=self.first_token_timeout_seconds,
             turn_timeout_seconds=self.turn_timeout_seconds,
             commit_grace_timeout_seconds=self.commit_grace_timeout_seconds,

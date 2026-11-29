@@ -14,11 +14,14 @@ from typing import Any, Protocol
 import google.auth
 import google.auth.transport.requests
 import httpx
+import structlog
 from google import genai
 from google.genai import types
+from google.genai.errors import APIError
+from opentelemetry import metrics
 from pydantic import BaseModel, ConfigDict
 
-from riverbend_agent.config import AgentSettings
+from riverbend_agent.config import DEFAULT_SCREENING_HEDGE_AFTER_SECONDS, AgentSettings
 from riverbend_agent.policy.screening import (
     DEFAULT_SCREENING_BUDGET_SECONDS,
     ClassifierDecision,
@@ -28,6 +31,13 @@ from riverbend_agent.policy.screening import (
     NoopSafetyClassifier,
     SafetyClassifier,
     ScreeningMode,
+)
+
+logger = structlog.get_logger(__name__)
+_meter = metrics.get_meter("riverbend_agent.screening")
+_classifier_requests_counter = _meter.create_counter(
+    "riverbend.agent.screening_classifier_requests",
+    description="Safety classifier calls by mode, hedging, retry, and outcome.",
 )
 
 _CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
@@ -249,8 +259,38 @@ def _delimit_user_message(text: str) -> str:
     return f"<user_message>\n{safe_text}\n</user_message>"
 
 
+def _is_retryable_classifier_error(exc: BaseException) -> bool:
+    """Return True for transient classifier failures (429, 5xx, or transport error)."""
+    if isinstance(exc, APIError):
+        return exc.code == 429 or (isinstance(exc.code, int) and 500 <= exc.code < 600)
+    return isinstance(exc, (httpx.TransportError, ConnectionError))
+
+
+async def _await_first_success(
+    primary: asyncio.Task[ClassifierDecision],
+    hedge: asyncio.Task[ClassifierDecision],
+) -> tuple[ClassifierDecision, str]:
+    """Return the first successful decision from primary/hedge, or raise the last error."""
+    pending: set[asyncio.Task[ClassifierDecision]] = {primary, hedge}
+    errors: list[BaseException] = []
+    while pending:
+        done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            exc = task.exception()
+            if exc is None:
+                return task.result(), ("primary" if task is primary else "hedge")
+            errors.append(exc)
+    raise errors[-1]
+
+
 class FlashLiteSafetyClassifier:
-    """Gemini Flash-Lite (configurable SCREEN_MODEL) adapter implementing SafetyClassifier."""
+    """Gemini Flash-Lite (configurable SCREEN_MODEL) adapter implementing SafetyClassifier.
+
+    Uses hedged requests (at most 2 concurrent/total calls per turn) to cut latency-tail
+    timeouts: if the primary call does not answer within ``hedge_after_seconds``, one
+    identical second call runs in parallel and the first successful result wins. A transient
+    429/5xx/transport error on the primary before the hedge delay triggers one retry instead.
+    """
 
     def __init__(
         self,
@@ -260,9 +300,14 @@ class FlashLiteSafetyClassifier:
         project_id: str | None = None,
         location: str | None = None,
         timeout_seconds: float = DEFAULT_SCREENING_BUDGET_SECONDS,
+        hedge_after_seconds: float = DEFAULT_SCREENING_HEDGE_AFTER_SECONDS,
     ) -> None:
+        if hedge_after_seconds <= 0.0:
+            msg = "hedge_after_seconds must be positive."
+            raise ValueError(msg)
         self._model = model
         self._timeout_seconds = timeout_seconds
+        self._hedge_after_seconds = hedge_after_seconds
         if client is not None:
             self._client = client
         else:
@@ -275,8 +320,13 @@ class FlashLiteSafetyClassifier:
                 kwargs["vertexai"] = True
             self._client = genai.Client(**kwargs)
 
+    @property
+    def hedge_after_seconds(self) -> float:
+        """Configured hedge delay in seconds before launching a parallel second request."""
+        return self._hedge_after_seconds
+
     async def classify(self, text: str, *, mode: ScreeningMode) -> ClassifierDecision:
-        """Classify delimited user text via structured JSON output with system_instruction."""
+        """Classify delimited user text via structured JSON output with hedged/retried backup."""
         system_instruction = (
             _EMERGENCY_AND_MEDICAL_SYSTEM_INSTRUCTION
             if mode == "emergency_and_medical"
@@ -289,21 +339,80 @@ class FlashLiteSafetyClassifier:
             response_mime_type="application/json",
             response_schema=_ClassifierPayload,
         )
-        async with asyncio.timeout(self._timeout_seconds):
+        delimited = _delimit_user_message(text)
+
+        async def _call_once() -> ClassifierDecision:
             response = await self._client.aio.models.generate_content(
                 model=self._model,
-                contents=_delimit_user_message(text),
+                contents=delimited,
                 config=config,
             )
-        raw_text = (response.text or "").strip()
-        if not raw_text:
-            msg = "Safety classifier returned empty text."
-            raise ValueError(msg)
-        parsed = _ClassifierPayload.model_validate_json(raw_text)
-        return ClassifierDecision(
-            is_active_emergency=parsed.is_active_emergency,
-            is_medical_advice=parsed.is_medical_advice,
-        )
+            raw_text = (response.text or "").strip()
+            if not raw_text:
+                msg = "Safety classifier returned empty text."
+                raise ValueError(msg)
+            parsed = _ClassifierPayload.model_validate_json(raw_text)
+            return ClassifierDecision(
+                is_active_emergency=parsed.is_active_emergency,
+                is_medical_advice=parsed.is_medical_advice,
+            )
+
+        tasks: set[asyncio.Task[ClassifierDecision]] = set()
+        outcome = "error"
+        hedged = False
+        retried = False
+        winner = "none"
+        try:
+            async with asyncio.timeout(self._timeout_seconds):
+                primary = asyncio.create_task(_call_once())
+                tasks.add(primary)
+                done, _ = await asyncio.wait({primary}, timeout=self._hedge_after_seconds)
+                if primary in done:
+                    exc = primary.exception()
+                    if exc is None:
+                        outcome = "ok"
+                        winner = "primary"
+                        return primary.result()
+                    if _is_retryable_classifier_error(exc):
+                        retried = True
+                        retry_task = asyncio.create_task(_call_once())
+                        tasks.add(retry_task)
+                        result = await retry_task
+                        outcome = "ok"
+                        winner = "retry"
+                        return result
+                    raise exc
+
+                hedged = True
+                hedge = asyncio.create_task(_call_once())
+                tasks.add(hedge)
+                result, winner = await _await_first_success(primary, hedge)
+                outcome = "ok"
+                return result
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            _classifier_requests_counter.add(
+                1,
+                {
+                    "mode": mode,
+                    "hedged": str(hedged).lower(),
+                    "retried": str(retried).lower(),
+                    "outcome": outcome,
+                },
+            )
+            if hedged or retried:
+                logger.info(
+                    "safety_classifier_call",
+                    mode=mode,
+                    hedged=hedged,
+                    retried=retried,
+                    winner=winner,
+                    outcome=outcome,
+                )
 
 
 def build_default_screeners(
@@ -341,6 +450,7 @@ def build_default_screeners(
             project_id=settings.google_cloud_project,
             location=settings.google_cloud_location,
             timeout_seconds=settings.screening_timeout_seconds,
+            hedge_after_seconds=settings.screening_hedge_after_seconds,
         )
     else:
         classifier = NoopSafetyClassifier()
