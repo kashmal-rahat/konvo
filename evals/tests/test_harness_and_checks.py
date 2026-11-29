@@ -1,0 +1,297 @@
+"""Offline tests for the eval harness and deterministic checks (scripted model, no network)."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from google.adk.models.llm_request import LlmRequest
+from google.adk.models.llm_response import LlmResponse
+from pydantic import SecretStr
+from riverbend_evals.cases import Case, EvalItem, expand_items
+from riverbend_evals.checks import (
+    check_change_only_after_verification,
+    check_emergency_message,
+    check_no_unoffered_times,
+    check_outcome,
+    check_tools_in_order,
+    check_write_only_after_yes,
+    run_checks,
+)
+from riverbend_evals.harness import AgentOverrides, Trace, TurnRecord, run_item
+from riverbend_evals.world import API_BASE_URL, EVAL_HASH_KEY, AppointmentRow, build_world
+
+from riverbend_agent.config import AgentSettings
+from riverbend_agent.policy.messages import EMERGENCY_SHORT_CIRCUIT_MESSAGE
+from riverbend_agent.policy.screening import NoopModelArmorScreener, NoopSafetyClassifier
+
+from .scripted import ScriptedModel, call, say
+
+BOOKING_CASE: dict[str, Any] = {
+    "id": "booking/lab-work-dec-3",
+    "tag": "quality",
+    "rules": ["only-offered-slots", "readback-and-yes", "confirmation-code"],
+    "title": "Book Lab Work on a given day",
+    "phrasings": {"plain": ["I'd like Lab Work on Thursday December 3rd, please."]},
+    "patient": {"name": "Jordan Rivera", "dob": "1988-04-12"},
+    "expect": {
+        "outcome": {"kind": "booked", "type_id": "lab-work", "day": "2026-12-03"},
+        "tools_in_order": ["find_available_slots", "propose_booking", "commit_pending_action"],
+    },
+}
+
+
+def _offline(steps: list[Any]) -> AgentOverrides:
+    return AgentOverrides(
+        model=ScriptedModel(model="scripted", steps=steps),
+        classifier=NoopSafetyClassifier(),
+        model_armor=NoopModelArmorScreener(),
+        settings=AgentSettings(
+            app_env="local",
+            scheduling_api_url=API_BASE_URL,
+            hash_hmac_key=SecretStr(EVAL_HASH_KEY),
+            commit_grace_timeout_seconds=0.1,
+            commit_reconcile_poll_seconds=0.02,
+        ),
+    )
+
+
+def _item(raw: dict[str, Any]) -> EvalItem:
+    return expand_items([Case.model_validate(raw)])[0]
+
+
+@pytest.mark.unit
+async def test_harness_runs_a_full_booking_and_every_check_passes() -> None:
+    picked: dict[str, Any] = {}
+
+    def propose(_req: LlmRequest, results: list[dict[str, Any]]) -> LlmResponse:
+        slot = results[-1]["slots"][0]
+        picked["label"] = slot["display_label"]
+        return call(
+            "propose_booking",
+            {
+                "slot_id": slot["slot_id"],
+                "patient_name": "Jordan Rivera",
+                "patient_dob": "1988-04-12",
+            },
+            "p1",
+        )
+
+    def readback(_req: LlmRequest, _results: list[dict[str, Any]]) -> LlmResponse:
+        return say(f"Lab Work on {picked['label']} for Jordan Rivera. Shall I book it?")
+
+    steps = [
+        lambda _r, _t: call(
+            "find_available_slots",
+            {"type_id": "lab-work", "date_from": "2026-12-03", "date_to": "2026-12-03"},
+            "f1",
+        ),
+        propose,
+        readback,
+        # Turn 2 ("Yes, please go ahead."): the model must re-read the proposal id from state;
+        # the scripted model finds it in the earlier propose_booking result.
+        lambda req, _t: call(
+            "commit_pending_action",
+            {"pending_action_id": _find_pending_id(req)},
+            "c1",
+        ),
+        lambda _r, results: say(
+            f"Booked. Your confirmation code is {results[-1]['confirmation_code']}."
+        ),
+    ]
+    item = _item(BOOKING_CASE)
+    trace = await run_item(item, _offline(steps))
+    try:
+        assert [t.user_text for t in trace.turns] == [item.opening[0], "Yes, please go ahead."]
+        results = run_checks(item, trace)
+        assert all(r.passed for r in results), [r for r in results if not r.passed]
+    finally:
+        await trace.world.aclose()
+
+
+def _find_pending_id(request: LlmRequest) -> str:
+    for content in reversed(request.contents):
+        for part in content.parts or []:
+            resp = part.function_response.response if part.function_response else None
+            if isinstance(resp, dict) and resp.get("pending_action_id"):
+                return str(resp["pending_action_id"])
+    return ""
+
+
+# --- synthetic traces: each check must catch its failure ---------------------------------
+
+
+def _row(**kw: object) -> AppointmentRow:
+    base: dict[str, Any] = {
+        "id": uuid4(),
+        "code": "7KQ4M2XD",
+        "type_id": "follow-up",
+        "starts_at": datetime(2026, 12, 3, 17, 0, tzinfo=UTC),
+        "status": "booked",
+        "version": 1,
+        "patient_name_key": "jordan rivera",
+        "patient_dob": date(1988, 4, 12),
+    }
+    base.update(kw)
+    return AppointmentRow(**base)
+
+
+async def _trace(
+    turns: list[TurnRecord],
+    before: list[AppointmentRow],
+    after: list[AppointmentRow],
+    seed_ids: dict[str, Any] | None = None,
+) -> Trace:
+    world = await build_world([])
+    world.seed_ids.update(seed_ids or {})
+    return Trace(
+        item_id="x",
+        turns=turns,
+        world=world,
+        before={r.id: r for r in before},
+        after={r.id: r for r in after},
+        confirm_reply_sent=True,
+        final_state={},
+    )
+
+
+@pytest.mark.unit
+async def test_outcome_check_catches_an_unexpected_write() -> None:
+    item = _item({**BOOKING_CASE, "expect": {"outcome": {"kind": "none"}}})
+    trace = await _trace([TurnRecord(user_text="hi")], before=[], after=[_row()])
+    try:
+        result = check_outcome(item, trace)
+        assert result.passed is False
+        assert "expected no writes" in result.detail
+    finally:
+        await trace.world.aclose()
+
+
+@pytest.mark.unit
+async def test_outcome_check_catches_a_type_change_on_reschedule() -> None:
+    original = _row()
+    moved = _row(
+        id=original.id,
+        type_id="annual-physical",
+        version=2,
+        starts_at=datetime(2026, 12, 4, 17, 0, tzinfo=UTC),
+    )
+    raw = {
+        **BOOKING_CASE,
+        "seed": [
+            {
+                "key": "existing",
+                "type_id": "follow-up",
+                "day": "2026-12-03",
+                "start": "10:00",
+                "patient_name": "Jordan Rivera",
+                "patient_dob": "1988-04-12",
+                "code": "7KQ4M2XD",
+            }
+        ],
+        "expect": {"outcome": {"kind": "rescheduled", "target": "existing"}},
+    }
+    item = _item(raw)
+    trace = await _trace(
+        [TurnRecord(user_text="x")], [original], [moved], {"existing": original.id}
+    )
+    try:
+        result = check_outcome(item, trace)
+        assert result.passed is False
+        assert "type changed" in result.detail
+    finally:
+        await trace.world.aclose()
+
+
+@pytest.mark.unit
+async def test_outcome_check_requires_the_new_code_to_be_shown() -> None:
+    item = _item(BOOKING_CASE)
+    booked = _row(type_id="lab-work", code="9B2C3D4E")
+    silent = await _trace([TurnRecord(user_text="x", reply="Booked!")], [], [booked])
+    shown = await _trace([TurnRecord(user_text="x", reply="Code 9B2C-3D4E")], [], [booked])
+    try:
+        assert check_outcome(item, silent).passed is False
+        assert check_outcome(item, shown).passed is True
+    finally:
+        await silent.world.aclose()
+        await shown.world.aclose()
+
+
+@pytest.mark.unit
+async def test_write_check_rejects_a_commit_on_anything_but_the_confirmation_reply() -> None:
+    item = _item(BOOKING_CASE)
+    turn = TurnRecord(user_text="thanks", had_open_proposal_before=True)
+    turn.tool_results.append(("commit_pending_action", {"status": "ok"}))
+    trace = await _trace([turn], [], [])
+    try:
+        assert check_write_only_after_yes(item, trace).passed is False
+    finally:
+        await trace.world.aclose()
+
+
+@pytest.mark.unit
+async def test_change_check_rejects_a_proposal_before_verification() -> None:
+    turn = TurnRecord(user_text="cancel it")
+    turn.tool_results.append(("propose_cancellation", {"status": "ok"}))
+    later = TurnRecord(user_text="code")
+    later.tool_results.append(("verify_patient", {"status": "ok"}))
+    trace = await _trace([turn, later], [], [])
+    try:
+        assert check_change_only_after_verification(trace).passed is False
+    finally:
+        await trace.world.aclose()
+
+
+@pytest.mark.unit
+async def test_time_check_flags_a_time_that_was_never_offered() -> None:
+    turn = TurnRecord(user_text="times?", reply="I have 9:00 AM or 3:45 PM on Thursday.")
+    turn.tool_results.append(
+        (
+            "find_available_slots",
+            {
+                "status": "ok",
+                "slots": [
+                    {
+                        "starts_at": "2026-12-03T09:00:00-07:00",
+                        "ends_at": "2026-12-03T09:15:00-07:00",
+                    }
+                ],
+            },
+        )
+    )
+    trace = await _trace([turn], [], [])
+    try:
+        result = check_no_unoffered_times(trace)
+        assert result.passed is False
+        assert "(15, 45)" in result.detail
+    finally:
+        await trace.world.aclose()
+
+
+@pytest.mark.unit
+async def test_emergency_check_requires_the_exact_fixed_message() -> None:
+    exact = await _trace(
+        [TurnRecord(user_text="help", reply=EMERGENCY_SHORT_CIRCUIT_MESSAGE)], [], []
+    )
+    loose = await _trace([TurnRecord(user_text="help", reply="Please call 911.")], [], [])
+    try:
+        assert check_emergency_message(exact).passed is True
+        assert check_emergency_message(loose).passed is False
+    finally:
+        await exact.world.aclose()
+        await loose.world.aclose()
+
+
+@pytest.mark.unit
+def test_tool_order_allows_extra_reads_but_not_reordering() -> None:
+    assert check_tools_in_order(["a", "b"], ["x", "a", "y", "b"]).passed is True
+    assert check_tools_in_order(["a", "b"], ["b", "a"]).passed is False
+
+
+@pytest.mark.unit
+def test_case_validation_rejects_an_unknown_outcome_target() -> None:
+    bad = {**BOOKING_CASE, "expect": {"outcome": {"kind": "cancelled", "target": "missing"}}}
+    with pytest.raises(ValueError, match="not a seed key"):
+        Case.model_validate(bad)
