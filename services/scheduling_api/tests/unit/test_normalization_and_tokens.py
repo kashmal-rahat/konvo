@@ -258,6 +258,30 @@ def test_appointment_token_signer_distinguishes_expired_vs_failed() -> None:
         signer.verify(token, expected_appointment_id=appt_a, now=now + timedelta(minutes=15))
     assert exp_exc.value.code is ErrorCode.VERIFICATION_EXPIRED
 
+    # Replay grace (F-03): an expired token is accepted only within the grace, and a wrong
+    # scope is still rejected inside it.
+    in_grace = signer.verify(
+        token,
+        expected_appointment_id=appt_a,
+        now=now + timedelta(minutes=15, seconds=29),
+        expiry_grace=timedelta(seconds=30),
+    )
+    assert in_grace.appointment_id == appt_a
+    with pytest.raises(VerificationExpiredError):
+        signer.verify(
+            token,
+            expected_appointment_id=appt_a,
+            now=now + timedelta(minutes=15, seconds=30),
+            expiry_grace=timedelta(seconds=30),
+        )
+    with pytest.raises(VerificationFailedError):
+        signer.verify(
+            token,
+            expected_appointment_id=appt_b,
+            now=now + timedelta(minutes=15, seconds=1),
+            expiry_grace=timedelta(seconds=30),
+        )
+
     # Wrong appointment scope -> VerificationFailedError even if token is also expired
     with pytest.raises(VerificationFailedError) as scope_exc:
         signer.verify(token, expected_appointment_id=appt_b, now=now + timedelta(minutes=20))

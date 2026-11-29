@@ -1072,3 +1072,90 @@ async def test_run_model_stream_closes_inner_generator_via_aclosing_on_cancel() 
     with pytest.raises(asyncio.CancelledError):
         await task
     assert inner_closed.is_set()
+
+
+@respx.mock
+async def test_reconciliation_reuses_the_first_attempts_token_across_its_expiry() -> None:
+    """F-03: when the first attempt's outcome is unknown and the verification token expires
+    before the retry, the retry must still send that token (so scheduling-api can replay the
+    completed write) instead of stopping with a local verification_expired."""
+    from datetime import timedelta
+    from uuid import UUID
+
+    from riverbend_agent.pending import create_cancel_pending_action
+    from riverbend_agent.state import store_verification_token
+
+    appt_id = UUID("01930000-0000-7000-8000-000000000301")
+    clock = FixedClock(FROZEN_NOW)
+    calls: list[str] = []
+
+    async def _timeout_then_ok(request: httpx.Request) -> httpx.Response:
+        calls.append(request.headers["x-appointment-token"])
+        if len(calls) == 1:
+            # The write commits server-side, but the response is lost and the token's
+            # 15 minutes run out before the retry.
+            clock.advance(timedelta(seconds=5))
+            raise httpx.ReadTimeout("response lost")
+        return httpx.Response(
+            200,
+            json={
+                "appointment": {
+                    "id": str(appt_id),
+                    "confirmation_code": "7KQ4M2XD",
+                    "type_id": "follow-up",
+                    "type_name": "Follow-up Visit",
+                    "duration_minutes": 30,
+                    "starts_at": "2026-12-03T10:00:00-07:00",
+                    "ends_at": "2026-12-03T10:30:00-07:00",
+                    "status": "cancelled",
+                    "is_past": False,
+                    "version": 2,
+                }
+            },
+        )
+
+    route = respx.post(f"{BASE_URL}/v1/appointments/{appt_id}:cancel").mock(
+        side_effect=_timeout_then_ok
+    )
+    sealer = PendingActionSealer(TEST_KEY)
+    settings = AgentSettings(
+        app_env="local",
+        scheduling_api_url=BASE_URL,
+        hash_hmac_key=SecretStr(TEST_KEY),
+        mutation_max_retries=0,
+    )
+    state: dict[str, Any] = {}
+    store_verification_token(
+        state,
+        appt_id,
+        "tok-about-to-expire",
+        FROZEN_NOW + timedelta(seconds=2),
+        starts_at=datetime(2026, 12, 3, 17, 0, tzinfo=UTC),
+    )
+    pending = create_cancel_pending_action(
+        appointment_id=appt_id,
+        expected_version=1,
+        type_id=AppointmentTypeId.FOLLOW_UP,
+        type_name="Follow-up Visit",
+        starts_at=datetime(2026, 12, 3, 17, 0, tzinfo=UTC),
+        display_time="Thu Dec 3, 2026, 10:00 AM MST",
+        advisory_note=None,
+        now=FROZEN_NOW,
+        proposed_at_turn=1,
+    )
+    set_pending_action(state, pending)
+
+    async with SchedulingApiClient(
+        base_url=BASE_URL, id_token_provider=NoopIdTokenProvider(), mutation_max_retries=0
+    ) as client:
+        deps = ToolDependencies(client=client, clock=clock, sealer=sealer, settings=settings)
+        result = await shielded_execute_pending_action(
+            pending, deps=deps, state=state, grace_seconds=2.0, reconcile_poll_seconds=0.01
+        )
+
+    assert result["status"] == "ok"
+    assert route.call_count == 2
+    assert calls == ["tok-about-to-expire", "tok-about-to-expire"]
+    outcome = get_last_action_outcome(state)
+    assert outcome is not None
+    assert outcome.status == "succeeded"

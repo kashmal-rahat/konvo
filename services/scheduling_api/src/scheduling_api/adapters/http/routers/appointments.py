@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC
+from datetime import UTC, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -38,6 +38,11 @@ from scheduling_api.domain.models import IdempotencyCompletion, IdempotencyRecor
 from scheduling_api.domain.normalization import normalize_patient_name
 
 router = APIRouter(prefix="/v1", tags=["Appointments"])
+
+# How long after expiry a genuine X-Appointment-Token may still replay a completed idempotent
+# write. Covers the gateway's 5 s commit grace and reconciliation retries with a wide margin
+# while keeping any fresh token a replay returns close to the original response (F-03).
+REPLAY_TOKEN_EXPIRY_GRACE = timedelta(seconds=30)
 
 
 def _problem_responses(*statuses: int) -> dict[int | str, dict[str, Any]]:
@@ -79,11 +84,20 @@ def _verify_appointment_token(
     appointment_id: UUID,
     raw_token: str,
 ) -> str:
+    """Route-level token check for mutating routes.
+
+    Signature and appointment binding are always enforced. A token up to
+    ``REPLAY_TOKEN_EXPIRY_GRACE`` past expiry is let through so that a reconciliation retry
+    can replay an idempotent write that already completed (F-03). It cannot start a new write:
+    each use case re-verifies the token with no grace before writing, and a new execution with
+    an expired token is rejected with verification_expired and its lease released.
+    """
     token = _require_non_empty_token(raw_token)
     container.appointment_signer.verify(
         token,
         expected_appointment_id=appointment_id,
         now=container.clock.now(),
+        expiry_grace=REPLAY_TOKEN_EXPIRY_GRACE,
     )
     return token
 

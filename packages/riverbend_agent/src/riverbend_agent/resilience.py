@@ -15,6 +15,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
+from uuid import UUID
 
 import structlog
 from google.adk.models.base_llm import BaseLlm
@@ -615,8 +616,10 @@ async def shielded_execute_pending_action(
     """Shield ``execute_pending_action`` from outer turn cancellation and reconcile unknowns."""
     from riverbend_agent.tools.commit import execute_pending_action
 
+    # One cache per commit: retries reuse the first attempt's verification token (F-03).
+    token_cache: dict[UUID, str] = {}
     return await shielded_commit(
-        lambda: execute_pending_action(pending, deps=deps, state=state),
+        lambda: execute_pending_action(pending, deps=deps, state=state, token_cache=token_cache),
         pending=pending,
         clock=deps.clock,
         state=state,

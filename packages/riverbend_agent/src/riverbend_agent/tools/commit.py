@@ -90,6 +90,8 @@ class _CommitRun:
     state: WritableState
     now: datetime
     req_ctx: TempRequestContext
+    # Tokens resolved by an earlier attempt of the same commit (see execute_pending_action).
+    token_cache: dict[UUID, str] | None = None
     # Set immediately before each API call: any later unexpected error is an unknown outcome.
     request_sent: bool = False
 
@@ -130,10 +132,17 @@ async def execute_pending_action(
     deps: ToolDependencies,
     state: WritableState | None = None,
     tool_context: ToolContext | None = None,
+    token_cache: dict[UUID, str] | None = None,
 ) -> dict[str, Any]:
     """Execute a validated PendingAction against scheduling-api and update session state.
 
     Shared by commit_pending_action and (in M7) direct gateway button commits.
+
+    Pass the same ``token_cache`` to every attempt of one commit (the first try and its
+    reconciliation retries). The verification token is then resolved once, on the first
+    attempt, and reused even if it expires before a retry, so scheduling-api can replay a
+    write that already completed instead of the retry stopping at verification_expired (F-03).
+    A new commit always starts with an empty cache and a fresh token check.
     """
     target_state: WritableState
     if state is not None:
@@ -150,6 +159,7 @@ async def execute_pending_action(
         state=target_state,
         now=deps.clock.now(),
         req_ctx=get_temp_request_context(target_state),
+        token_cache=token_cache,
     )
     appt_id = pending.args.appointment_id
 
@@ -242,10 +252,16 @@ async def _execute_appointment_change(run: _CommitRun) -> dict[str, Any]:
             "Pending action is missing appointment metadata. Please propose again."
         )
 
-    token_or_err = resolve_verification_token(run.state, appt_id, now=run.now)
-    if isinstance(token_or_err, dict):
-        return token_or_err
-    token = token_or_err
+    cached = run.token_cache.get(appt_id) if run.token_cache is not None else None
+    if cached is not None:
+        token = cached
+    else:
+        token_or_err = resolve_verification_token(run.state, appt_id, now=run.now)
+        if isinstance(token_or_err, dict):
+            return token_or_err
+        token = token_or_err
+        if run.token_cache is not None:
+            run.token_cache[appt_id] = token
 
     if pending.action_type == PendingActionType.RESCHEDULE:
         return await _execute_reschedule(run, appt_id, expected_version, token)
@@ -434,8 +450,11 @@ def build_commit_tools(deps: ToolDependencies) -> list[ToolFunc]:
                 ),
             }
 
+        token_cache: dict[UUID, str] = {}
         return await shielded_commit(
-            lambda: execute_pending_action(pending, deps=deps, state=tool_context.state),
+            lambda: execute_pending_action(
+                pending, deps=deps, state=tool_context.state, token_cache=token_cache
+            ),
             pending=pending,
             clock=deps.clock,
             state=tool_context.state,

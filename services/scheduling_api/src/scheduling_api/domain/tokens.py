@@ -280,12 +280,17 @@ class AppointmentTokenSigner:
         *,
         expected_appointment_id: UUID,
         now: datetime,
+        expiry_grace: timedelta = timedelta(0),
     ) -> AppointmentTokenPayload:
         """Verify signature, appointment scope, and expiry.
 
         Raises VerificationExpiredError (403 verification_expired) only when the
         signature and appointment scope match but the fixed TTL has elapsed, so
         expired tokens never increment brute-force lockout counters.
+
+        ``expiry_grace`` accepts a genuine token for that long after it expires. Only the
+        HTTP layer uses it, to let a retry replay an already-completed idempotent write;
+        every use case still verifies with no grace before it writes anything.
         """
         if now.tzinfo is None:
             raise ValidationDomainError("Current timestamp must be timezone-aware.")
@@ -307,7 +312,7 @@ class AppointmentTokenSigner:
             raise VerificationFailedError("Verification token is not valid for this appointment.")
 
         expires_at = datetime.fromtimestamp(raw_exp, tz=UTC)
-        if now.astimezone(UTC) >= expires_at:
+        if now.astimezone(UTC) >= expires_at + expiry_grace:
             raise VerificationExpiredError(
                 "Appointment verification token has expired; please verify again."
             )

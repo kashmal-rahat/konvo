@@ -1112,3 +1112,64 @@ async def test_idempotency_releases_lease_on_transient_verification_errors(
                 execute_action=_unused,
                 replay_completed=_never_replay,
             )
+
+
+@pytest.mark.unit
+async def test_completed_change_replays_shortly_after_token_expiry_but_new_writes_do_not(
+    harness: HarnessProtocol,
+) -> None:
+    """F-03: a reconciliation retry that crosses the 15-minute token expiry must get the
+    already-committed result back instead of verification_expired. Only replays of completed
+    keys are allowed, only within a short grace, and new writes still need a valid token."""
+    avail = await harness.client.get(
+        "/v1/availability",
+        params={"type": "lab-work", "from": "2026-12-03", "to": "2026-12-03", "limit": "10"},
+    )
+    slots = avail.json()["slots"]
+    sess = harness.hasher.hash_session_ref("session-expiry")
+    booked = []
+    for idx, slot in enumerate(slots[:2]):
+        resp = await harness.client.post(
+            "/v1/appointments",
+            headers={"Idempotency-Key": f"k-book-exp-{idx}", "X-Session-Ref-Hash": sess},
+            json={
+                "slot_id": slot["slot_id"],
+                "patient": {"name": f"Pat {idx}", "dob": "1990-01-01"},
+            },
+        )
+        assert resp.status_code == 201
+        booked.append(resp.json())
+    appt_a, token_a = booked[0]["appointment"]["id"], booked[0]["verification_token"]
+    appt_b, token_b = booked[1]["appointment"]["id"], booked[1]["verification_token"]
+
+    cancel_headers = {
+        "X-Appointment-Token": token_a,
+        "If-Match": '"1"',
+        "Idempotency-Key": "k-cancel-exp",
+        "X-Session-Ref-Hash": sess,
+    }
+    first = await harness.client.post(f"/v1/appointments/{appt_a}:cancel", headers=cancel_headers)
+    assert first.status_code == 200
+
+    # Both tokens are now 10 s past their 15-minute expiry.
+    harness.clock.advance(timedelta(minutes=15, seconds=10))
+
+    replay = await harness.client.post(f"/v1/appointments/{appt_a}:cancel", headers=cancel_headers)
+    assert replay.status_code == 200
+    assert replay.json()["appointment"]["status"] == "cancelled"
+
+    new_write = await harness.client.post(
+        f"/v1/appointments/{appt_b}:confirm",
+        headers={
+            "X-Appointment-Token": token_b,
+            "If-Match": '"1"',
+            "Idempotency-Key": "k-confirm-exp",
+            "X-Session-Ref-Hash": sess,
+        },
+    )
+    _assert_problem(new_write, status=403, code=ErrorCode.VERIFICATION_EXPIRED)
+
+    # Past the replay grace even a completed key needs a fresh verification.
+    harness.clock.advance(timedelta(seconds=60))
+    late = await harness.client.post(f"/v1/appointments/{appt_a}:cancel", headers=cancel_headers)
+    _assert_problem(late, status=403, code=ErrorCode.VERIFICATION_EXPIRED)
