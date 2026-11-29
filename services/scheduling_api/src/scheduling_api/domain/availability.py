@@ -91,6 +91,79 @@ def validate_availability_date_range(
         )
 
 
+def _active_booking_windows(
+    bookings: Sequence[BookedInterval],
+    *,
+    resource_id: UUID,
+    for_appointment_id: UUID | None,
+) -> list[tuple[datetime, datetime]]:
+    """UTC windows that block new slots: non-cancelled bookings on this resource.
+
+    The appointment being rescheduled or replaced (`for_appointment_id`) does not block,
+    so its own time can be chosen again.
+    """
+    return [
+        (b.starts_at.astimezone(UTC), b.ends_at.astimezone(UTC))
+        for b in bookings
+        if b.status is not AppointmentStatus.CANCELLED
+        and b.resource_id == resource_id
+        and b.appointment_id != for_appointment_id
+    ]
+
+
+def _open_starts_for_day(
+    current_date: date,
+    *,
+    schedule: ClinicSchedule,
+    duration: timedelta,
+    min_start_utc: datetime,
+    active_bookings: Sequence[tuple[datetime, datetime]],
+    time_from: time | None,
+    time_to: time | None,
+) -> list[datetime]:
+    """Open local start times on one day, walking the slot grid in UTC across DST changes."""
+    day_hours = schedule.office_hours.hours_for_date(current_date)
+    if day_hours is None:
+        return []
+
+    tz = schedule.time_zone
+    grid_step = timedelta(minutes=SLOT_GRID_MINUTES)
+    open_utc = (
+        datetime.combine(current_date, day_hours.open, tzinfo=tz).replace(fold=0).astimezone(UTC)
+    )
+    close_utc = (
+        datetime.combine(current_date, day_hours.close, tzinfo=tz).replace(fold=1).astimezone(UTC)
+    )
+
+    day_open_local: list[datetime] = []
+    candidate_utc = open_utc
+    while candidate_utc + duration <= close_utc:
+        candidate_end_utc = candidate_utc + duration
+        if candidate_utc >= min_start_utc and not any(
+            candidate_utc < b_end and b_start < candidate_end_utc
+            for b_start, b_end in active_bookings
+        ):
+            local_dt = candidate_utc.astimezone(tz)
+            local_t = local_dt.time()
+            if (time_from is None or local_t >= time_from) and (
+                time_to is None or local_t <= time_to
+            ):
+                day_open_local.append(local_dt)
+        candidate_utc += grid_step
+    return day_open_local
+
+
+def _day_summary(current_date: date, day_open_local: list[datetime]) -> DayAvailability:
+    if day_open_local:
+        return DayAvailability(
+            local_date=current_date,
+            open_slots=len(day_open_local),
+            first_start=day_open_local[0],
+            last_start=day_open_local[-1],
+        )
+    return DayAvailability(local_date=current_date, open_slots=0, first_start=None, last_start=None)
+
+
 def available_slots(
     *,
     type_id: AppointmentTypeId,
@@ -142,72 +215,28 @@ def available_slots(
     )
     spec = schedule.appointment_types[type_id]
     duration = timedelta(minutes=spec.duration_minutes)
-    grid_step = timedelta(minutes=SLOT_GRID_MINUTES)
     min_start_utc = now_utc + timedelta(minutes=schedule.min_lead_minutes)
 
-    active_bookings = [
-        (b.starts_at.astimezone(UTC), b.ends_at.astimezone(UTC))
-        for b in bookings
-        if b.status is not AppointmentStatus.CANCELLED
-        and b.resource_id == resource_id
-        and b.appointment_id != for_appointment_id
-    ]
+    active_bookings = _active_booking_windows(
+        bookings, resource_id=resource_id, for_appointment_id=for_appointment_id
+    )
 
     day_summaries: list[DayAvailability] = []
     all_open_local: list[datetime] = []
 
     current_date = date_from
     while current_date <= date_to:
-        day_hours = schedule.office_hours.hours_for_date(current_date)
-        day_open_local: list[datetime] = []
-
-        if day_hours is not None:
-            open_utc = (
-                datetime.combine(current_date, day_hours.open, tzinfo=tz)
-                .replace(fold=0)
-                .astimezone(UTC)
-            )
-            close_utc = (
-                datetime.combine(current_date, day_hours.close, tzinfo=tz)
-                .replace(fold=1)
-                .astimezone(UTC)
-            )
-
-            candidate_utc = open_utc
-            while candidate_utc + duration <= close_utc:
-                candidate_end_utc = candidate_utc + duration
-                if candidate_utc >= min_start_utc and not any(
-                    candidate_utc < b_end and b_start < candidate_end_utc
-                    for b_start, b_end in active_bookings
-                ):
-                    local_dt = candidate_utc.astimezone(tz)
-                    local_t = local_dt.time()
-                    if (time_from is None or local_t >= time_from) and (
-                        time_to is None or local_t <= time_to
-                    ):
-                        day_open_local.append(local_dt)
-                candidate_utc += grid_step
-
-        if day_open_local:
-            day_summaries.append(
-                DayAvailability(
-                    local_date=current_date,
-                    open_slots=len(day_open_local),
-                    first_start=day_open_local[0],
-                    last_start=day_open_local[-1],
-                )
-            )
-            all_open_local.extend(day_open_local)
-        else:
-            day_summaries.append(
-                DayAvailability(
-                    local_date=current_date,
-                    open_slots=0,
-                    first_start=None,
-                    last_start=None,
-                )
-            )
-
+        day_open_local = _open_starts_for_day(
+            current_date,
+            schedule=schedule,
+            duration=duration,
+            min_start_utc=min_start_utc,
+            active_bookings=active_bookings,
+            time_from=time_from,
+            time_to=time_to,
+        )
+        day_summaries.append(_day_summary(current_date, day_open_local))
+        all_open_local.extend(day_open_local)
         current_date += timedelta(days=1)
 
     if preferred_time is not None:
