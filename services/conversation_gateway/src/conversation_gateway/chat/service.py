@@ -796,7 +796,11 @@ class ChatService:
                     if isinstance(exc, asyncio.CancelledError):
                         state.outcome_result = "cancelled"
                         with contextlib.suppress(Exception, asyncio.CancelledError):
-                            await asyncio.shield(self._clear_stale_pending_action(ctx.session_id))
+                            await asyncio.shield(
+                                self._clear_stale_pending_action(
+                                    ctx.session_id, include_current_turn=True
+                                )
+                            )
                         raise
 
                     async with contextlib.aclosing(self._emit_turn_timeout(state, ctx)) as frames:
@@ -1000,7 +1004,9 @@ class ChatService:
         self, state: _TextTurnState, ctx: TurnRequestContext
     ) -> AsyncGenerator[str]:
         """Hard turn budget exceeded with no completed write: clear stale state, report timeout."""
-        await self._clear_stale_pending_action(ctx.session_id)
+        # The readback card is only sent by _emit_turn_end, so any proposal made in this turn
+        # was never shown and must not stay confirmable.
+        await self._clear_stale_pending_action(ctx.session_id, include_current_turn=True)
         state.outcome_result = "timeout"
         logger.warning(
             "chat_turn_timeout",
@@ -1064,7 +1070,8 @@ class ChatService:
             )
             return
 
-        await self._clear_stale_pending_action(ctx.session_id)
+        # No write completed and no readback card was shown: clear any proposal from this turn.
+        await self._clear_stale_pending_action(ctx.session_id, include_current_turn=True)
         fallback_text = self._degraded.reply(user_text)
         yield format_sse_event(ChatSseEventType.TOKEN, {"text": fallback_text})
         yield self._format_done_event(
@@ -1157,8 +1164,14 @@ class ChatService:
         pending = get_pending_action(session.state)
         return pending is not None and not pending.is_expired(self._clock.now())
 
-    async def _clear_stale_pending_action(self, session_id: str) -> None:
-        """Best-effort clear of any pending action left over from an earlier typed turn."""
+    async def _clear_stale_pending_action(
+        self, session_id: str, *, include_current_turn: bool = False
+    ) -> None:
+        """Best-effort clear of any pending action left over from an earlier typed turn.
+
+        ``include_current_turn=True`` also clears a proposal created in this turn; failed turns
+        use it because their readback card was never shown (F-01).
+        """
         try:
             async with asyncio.timeout(5.0):
                 session = await self._session_service.get_session(
@@ -1167,7 +1180,9 @@ class ChatService:
                     session_id=session_id,
                 )
                 if session is None or not should_clear_stale_pending_action(
-                    session.state, now=self._clock.now()
+                    session.state,
+                    now=self._clock.now(),
+                    include_current_turn=include_current_turn,
                 ):
                     return
                 await self._session_service.append_event(

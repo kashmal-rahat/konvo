@@ -297,16 +297,23 @@ def should_clear_stale_pending_action(
     state: ReadableState,
     *,
     now: datetime,
+    include_current_turn: bool = False,
 ) -> bool:
     """Return True if a pending action is expired or came from an earlier typed turn.
 
     Called at the end of a typed user turn. A proposal created during the current turn
     has ``proposed_at_turn == get_turn_count(state)`` and is kept; any proposal from an
     earlier turn that was not committed or replaced during this turn is stale and cleared.
+
+    ``include_current_turn=True`` is for turns that failed (timeout, model error, cancel)
+    before the readback card was shown: the patient never saw that proposal, so it must
+    not stay confirmable by a later "okay" or a Confirm button.
     """
     pending = get_pending_action(state)
     if pending is None:
         return False
+    if include_current_turn:
+        return True
     return pending.is_expired(now) or get_turn_count(state) > pending.proposed_at_turn
 
 

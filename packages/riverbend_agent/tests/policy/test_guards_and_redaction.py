@@ -290,6 +290,9 @@ def test_check_commit_allowed_enforces_hash_expiry_turn_separation_and_affirmati
     # should_clear_stale_pending_action: false on same turn, true on later turn or expiry
     assert should_clear_stale_pending_action({}, now=FROZEN_NOW) is False
     assert should_clear_stale_pending_action(state, now=FROZEN_NOW) is False
+    # A turn that failed before showing its readback clears even its own proposal (F-01).
+    assert should_clear_stale_pending_action(state, now=FROZEN_NOW, include_current_turn=True)
+    assert should_clear_stale_pending_action({}, now=FROZEN_NOW, include_current_turn=True) is False
     assert should_clear_stale_pending_action(state, now=FROZEN_NOW + timedelta(minutes=11)) is True
     state["turn_count"] = 2
     assert should_clear_stale_pending_action(state, now=FROZEN_NOW) is True

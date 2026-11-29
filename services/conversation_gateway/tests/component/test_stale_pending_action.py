@@ -600,8 +600,9 @@ class _ProposeThenFailLlm(BaseLlm):
 
 
 @pytest.mark.unit
-async def test_timeout_or_error_does_not_clear_proposal_created_in_same_turn() -> None:
-    """A proposal created in the current turn is preserved even if narration times out or errors."""
+async def test_timeout_or_error_clears_proposal_the_patient_never_saw() -> None:
+    """F-01: if narration times out or errors after propose_*, the readback card was never shown,
+    so the proposal must not stay armed for a later "okay" or a Confirm button."""
     clock = FixedClock(FROZEN_NOW)
     api_client, _ = _make_scheduling_client(clock)
     avail = await api_client.find_availability(
@@ -655,15 +656,17 @@ async def test_timeout_or_error_does_not_clear_proposal_created_in_same_turn() -
             )
 
             ev_same = await _send_text(client, "Book that slot for Pat Current, 1990-05-14")
-            assert [p for name, p in ev_same if name == "done"][-1]["pending_active"] is True
+            names = [name for name, _ in ev_same]
+            # The turn failed: no readback card was sent, and none may stay armed.
+            assert "pending_action" not in names
+            assert [p for name, p in ev_same if name == "done"][-1]["pending_active"] is False
             after = await gw.session_service.get_session(
                 app_name=gw.settings.adk_app_name, user_id=sid, session_id=sid
             )
             assert after is not None
-            kept = get_pending_action(after.state)
-            assert kept is not None
-            assert kept.args.slot_id == slot.slot_id
-            assert kept.proposed_at_turn == 1
+            assert get_pending_action(after.state) is None
+            history = (await client.get("/v1/chat/sessions/current/history")).json()
+            assert history.get("pending_action") is None
 
 
 @pytest.mark.unit
