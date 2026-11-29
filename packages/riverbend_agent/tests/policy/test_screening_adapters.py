@@ -257,6 +257,10 @@ async def test_flash_lite_safety_classifier_parses_structured_json_and_enforces_
     assert recorded_calls[0]["model"] == "gemini-3.5-flash-lite"
     # Rules live in system_instruction; user text is wrapped in explicit delimiters
     assert getattr(recorded_calls[0]["config"], "system_instruction", None)
+    # F-02: medical_only mode still asks for an active-emergency judgement, not a fixed false
+    medical_only_rules = str(recorded_calls[0]["config"].system_instruction)
+    assert "happening now" in medical_only_rules
+    assert "is_active_emergency: false (unless" not in medical_only_rules
     assert getattr(recorded_calls[0]["config"], "http_options", None) is None
     assert "<user_message>" in recorded_calls[0]["contents"]
     assert "</user_message>" in recorded_calls[0]["contents"]

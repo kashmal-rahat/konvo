@@ -311,8 +311,10 @@ async def screen_user_input(
             model_armor_matched_filters=matched_filters,
         )
 
-    # Emergency takes highest priority over prompt-injection and medical advice.
-    if is_tier2 and classifier_outcome.is_active_emergency:
+    # Emergency takes highest priority over prompt-injection and medical advice. A classifier
+    # emergency flag is honoured at every tier, including turns with no lexicon hit (F-02);
+    # only a classifier *failure* differs by tier (Tier 2 fails closed above, others open).
+    if classifier_outcome.is_active_emergency:
         return ScreeningResult(
             action=ScreeningAction.SHORT_CIRCUIT_EMERGENCY,
             tier=tier,

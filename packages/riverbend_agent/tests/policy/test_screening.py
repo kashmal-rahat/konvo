@@ -19,6 +19,8 @@ from riverbend_agent.policy.screening import (
     NoopModelArmorScreener,
     NoopSafetyClassifier,
     ScreeningAction,
+    matches_tier1_acute_crisis,
+    matches_tier2_ambiguous_symptom,
     screen_user_input,
 )
 
@@ -341,3 +343,30 @@ async def test_tier2_demoted_phrases_and_negations_allow_non_acute_and_fail_clos
     )
     assert closed.action == ScreeningAction.SHORT_CIRCUIT_EMERGENCY
     assert closed.fail_closed is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "My baby is turning blue",
+        "I drank bleach a few minutes ago",
+        "My husband collapsed and won't wake up",
+    ],
+)
+async def test_non_lexicon_emergency_flagged_by_classifier_short_circuits_to_911(text: str) -> None:
+    """F-02: an emergency with no lexicon keyword still gets the fixed 911/988 message when the
+    classifier flags it, and that outranks a prompt-injection match."""
+    assert not matches_tier1_acute_crisis(text)
+    assert not matches_tier2_ambiguous_symptom(text)
+    classifier = StubClassifier(
+        decision=ClassifierDecision(is_active_emergency=True, is_medical_advice=False)
+    )
+    model_armor = StubModelArmor(matched=True, matched_filters=("pi_and_jailbreak",))
+
+    result = await screen_user_input(text, classifier=classifier, model_armor=model_armor)
+
+    assert classifier.calls == [(text, "medical_only")]
+    assert result.action == ScreeningAction.SHORT_CIRCUIT_EMERGENCY
+    assert result.short_circuit_message == EMERGENCY_SHORT_CIRCUIT_MESSAGE
+    assert result.tier == "non_lexicon"
+    assert result.fail_closed is False
