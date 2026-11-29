@@ -453,7 +453,7 @@ async def test_timeout_cancel_and_degraded_error_after_find_drop_held_slots() ->
                                 "type_id": "follow-up",
                                 "time_zone": "America/Denver",
                                 "days": [],
-                                "slots": [{"slot_id": "slot:v1:test"}],
+                                "slots": ["not-a-dict", {"slot_id": "slot:v1:test"}],
                                 "next_cursor": None,
                             },
                         )

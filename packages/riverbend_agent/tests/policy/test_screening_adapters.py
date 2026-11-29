@@ -638,3 +638,12 @@ def test_before_tool_callback_blocks_malformed_or_non_string_appointment_id() ->
     assert isinstance(non_str_avail, dict)
     assert non_str_avail["status"] == "error"
     assert non_str_avail["code"] == "invalid_argument"
+
+    # Non-string slot_ref passes through _slot_gate (deferred to tool/schema validation)
+    non_str_slot = cb(
+        _DummyTool("propose_booking"),
+        {"slot_ref": 123, "patient_name": "Jane Doe", "patient_dob": "1990-01-01"},
+        SimpleNamespace(state={}, session=SimpleNamespace(events=[])),  # type: ignore[arg-type]
+    )  # type: ignore[operator]
+    assert isinstance(non_str_slot, dict)
+    assert non_str_slot["code"] == "patient_identity_not_provided"

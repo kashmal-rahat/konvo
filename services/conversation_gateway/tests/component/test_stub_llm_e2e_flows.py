@@ -269,6 +269,12 @@ async def test_stub_llm_ignores_unoffered_pasted_slot_id() -> None:
         assert "slot_id was not returned" not in text.lower()
         assert not [p for name, p in ev if name == "pending_action"]
 
+    from conversation_gateway.stub_llm import _match_offered_slot
+
+    offered = [{"slot_id": "slot:v1:offered-1", "slot_ref": "S1", "display_label": "9:00 AM MST"}]
+    assert _match_offered_slot("pick slot:v1:offered-1", offered) == offered[0]
+    assert _match_offered_slot("pick slot:v1:other", offered) is None
+
 
 @pytest.mark.unit
 async def test_typed_commit_unknown_outcome_preserves_cancel_action_type(

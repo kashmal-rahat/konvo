@@ -344,6 +344,17 @@ def test_slot_refs_created_resolved_evicted_and_scoped() -> None:
     assert parsed_state.next_slot_ref_seq == 109
     assert "S1" not in parsed_state.slot_refs
 
+    # Evicting a legacy offered slot that had no slot_ref does not fail.
+    legacy_state: dict[str, object] = {"offered_slot_ids": ["legacy-no-ref"], "offered_slots": {}}
+    record_offered_slots(legacy_state, batch)
+    assert "legacy-no-ref" not in get_offered_slot_ids(legacy_state)
+
+    # set_temp_last_slots handles dicts without slot_id or slot_ref cleanly across merges.
+    temp_state: dict[str, object] = {}
+    set_temp_last_slots(temp_state, [{"display_label": "No Key Slot"}])
+    set_temp_last_slots(temp_state, [{"slot_ref": "S1", "display_label": "Keyed Slot"}])
+    assert len(get_temp_last_slots(temp_state)) == 2
+
 
 def test_state_evicts_offered_slots_beyond_cap_and_handles_extra_temp_helpers() -> None:
     """Offered slots cap at 100 entries; temp user message and LLM counter work cleanly."""
