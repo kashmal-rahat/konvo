@@ -1,6 +1,6 @@
 # How AI tools were used
 
-The conversation threads are not committed here. They are available separately on request.
+> **Why the AI threads are not in this repository:** this repository is public, and the full threads contain sensitive details from building and deploying the system: the GCP project name, the billing account ID and the chat access code for the live demo. So the threads are not committed here; they are available separately on request.
 
 This page explains how the work was split between the AI tools, and where the results of each step can be found in the repository.
 
@@ -10,7 +10,7 @@ This page explains how the work was split between the AI tools, and where the re
 |---|---|---|
 | Google Antigravity | Gemini Neon | Main implementation of the milestones; brainstorming the product, GCP services and models; cross-checking the plan |
 | Claude Code (desktop app) | Claude Opus 5.5 | Planning, reviewing each milestone, and building the evaluations and the documentation |
-| — | Gemini Carbon | Final security review of the code |
+| Google Antigravity | Gemini Carbon | Final security review of the code |
 
 ## Workflow
 
