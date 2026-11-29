@@ -220,3 +220,13 @@ def test_core_instructions_forbid_invented_provider_or_facility_claims() -> None
     ).lower()
     assert "never make claims about providers, staff, qualifications, quality, services" in text
     assert "not in the clinic data" in text
+
+
+def test_core_instructions_explain_type_change_before_offering_slots() -> None:
+    """M9 live finding: the agent jumped straight to Annual Physical slots without first
+    explaining that an appointment type cannot be changed by rescheduling."""
+    text = InstructionProvider(channel=Channel.WEB, clock=FixedClock(FROZEN_NOW))(
+        FakeContext()  # type: ignore[arg-type]
+    ).lower()
+    assert "before offering slots for the new type" in text
+    assert "cannot be changed by rescheduling" in text
