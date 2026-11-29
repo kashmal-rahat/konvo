@@ -556,10 +556,15 @@ class StubChatLlm(BaseLlm):
             )
             return
 
+        # Markdown-rich on purpose: lets local UI review exercise bold, lists and paragraphs.
         yield _text_response(
-            "Hello! I am the Riverbend General Hospital scheduling assistant. "
-            "I can help you book, reschedule, cancel, or confirm an appointment, "
-            "check accepted insurance plans, or answer clinic questions."
+            "Hello! I am the **Riverbend General Hospital** scheduling assistant.\n\n"
+            "I can help you with:\n"
+            "- **Booking** a new appointment\n"
+            "- **Rescheduling**, cancelling, or confirming an existing visit\n"
+            "- Checking **accepted insurance** plans\n"
+            "- Clinic hours, parking, and directions\n\n"
+            "What would you like to do today?"
         )
 
     def _maybe_chain_after_verify(
