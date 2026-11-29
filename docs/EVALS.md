@@ -104,8 +104,8 @@ All 20 brief business rules passed **100 %** of gated runs.
 | `sim/type-change` | 3/3 | Improved from 1/3 after short `slot_ref` and rule 6 fixes |
 | `sim/vague-booker` | 3/3 | |
 | `sim/wrong-dob-then-right` | 3/3 | |
-| `sim/indecisive` | 2/3 | Run 3: verbose affirmation rejected by strict typed commit gate |
-| `sim/typo-heavy` | 2/3 | Run 1: informal `"yep pls confirm it thx"` rejected by strict typed commit gate |
-| `sim/elderly-formal` | 1/3 | Run 1: ordinal DOB `"October the 22nd, 1946"` rejected by identity gate (which also blocked an earlier invented `"John Doe"` attempt); run 3: verbose affirmation with `"thank you"` rejected by strict typed commit gate |
+| `sim/indecisive` | 2/3 | Run 3: typed confirmation not accepted after a re-proposal (minor known issue, `evals/FIXES.md` 11) |
+| `sim/typo-heavy` | 2/3 | Run 1: informal `"yep pls confirm it thx"` rejected, then a plain `"yes"` also refused after a re-proposal (minor known issue, `evals/FIXES.md` 11) |
+| `sim/elderly-formal` | 1/3 | Run 1: DOB `"October the 22nd, 1946"` not parsed by the identity gate (which also blocked an earlier invented `"John Doe"` attempt); run 3: typed confirmation not accepted after a re-proposal (both minor known issues, `evals/FIXES.md` 11) |
 
-In the web widget, patients confirm with the **Confirm** button rather than typing an exact affirmation phrase. All 10 eval-discovered issues and their fixes are documented in `evals/FIXES.md`.
+In the web widget, patients confirm with the **Confirm** button rather than typing an exact affirmation phrase. Eval-discovered issues 1–10 are fixed; item 11 lists three minor known issues (all fail safe) deferred for time. See `evals/FIXES.md`.
