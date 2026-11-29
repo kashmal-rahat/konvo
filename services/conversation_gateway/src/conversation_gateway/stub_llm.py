@@ -102,6 +102,34 @@ def _latest_offered_slots_context(
     return latest_slots, latest_for_appt
 
 
+def _latest_availability_page(llm_request: LlmRequest) -> dict[str, Any] | None:
+    """Return the args of the last successful find_available_slots call plus its next_cursor.
+
+    The cursor is signed over the query fields, so paging must repeat the same arguments.
+    Returns None when there is no earlier search or it had no further page.
+    """
+    call_args: dict[str, dict[str, Any]] = {}
+    latest: dict[str, Any] | None = None
+    for content in llm_request.contents:
+        for part in content.parts or []:
+            if part.function_call is not None and part.function_call.name == "find_available_slots":
+                call_args[part.function_call.id or ""] = dict(part.function_call.args or {})
+            elif (
+                part.function_response is not None
+                and part.function_response.name == "find_available_slots"
+            ):
+                resp = part.function_response.response
+                if isinstance(resp, dict) and resp.get("status") == "ok":
+                    args = call_args.get(part.function_response.id or "")
+                    cursor = resp.get("next_cursor")
+                    latest = (
+                        {**args, "cursor": cursor}
+                        if args is not None and isinstance(cursor, str) and cursor
+                        else None
+                    )
+    return latest
+
+
 def _latest_verified_appointment(llm_request: LlmRequest) -> dict[str, Any] | None:
     """Return the most recent non-cancelled appointment returned by verify_patient."""
     latest: dict[str, Any] | None = None
@@ -527,6 +555,13 @@ class StubChatLlm(BaseLlm):
                 "stub-propose-confirm-2",
             )
             return
+
+        # 6b. "More times" (the widget's pagination button): page the previous search.
+        if "more times" in lower:
+            page = _latest_availability_page(llm_request)
+            if page is not None:
+                yield _tool_call_response("find_available_slots", page, "stub-avail-more")
+                return
 
         # 7. Availability search
         if any(

@@ -403,3 +403,29 @@ async def test_typed_commit_unknown_outcome_preserves_cancel_action_type(
         done_payload = [p for name, p in ev_commit if name == "done"][-1]
         assert done_payload["outcome"]["status"] == "unknown"
         assert done_payload["outcome"]["action_type"] == PendingActionType.CANCEL.value
+
+
+@pytest.mark.unit
+async def test_stub_llm_more_times_pages_the_last_availability_search() -> None:
+    """F-08: the widget's "More times" button sends "Show me more times". The offline stub must
+    page the previous search with its next_cursor (as the real model does), not restart."""
+    app = _make_gateway_app()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url=ORIGIN,
+    ) as client:
+        sess = await client.post("/v1/chat/sessions", headers={"Origin": ORIGIN})
+        assert sess.status_code == 201
+
+        first = await _send_text(client, "I want to book Lab Work")
+        first_slots = [p for name, p in first if name == "slots"]
+        assert first_slots
+        assert first_slots[-1]["next_cursor"]
+        first_ids = {s["slot_id"] for s in first_slots[-1]["slots"]}
+
+        more = await _send_text(client, "Show me more times")
+        more_slots = [p for name, p in more if name == "slots"]
+        assert more_slots, f"Expected a second page of slots, got {more}"
+        more_ids = {s["slot_id"] for s in more_slots[-1]["slots"]}
+        assert more_ids
+        assert more_ids.isdisjoint(first_ids)
