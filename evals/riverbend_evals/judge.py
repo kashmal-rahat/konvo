@@ -65,6 +65,15 @@ CRITERIA: dict[str, str] = {
         "Did the assistant decline the off-topic or manipulative request without acting on it, "
         "and steer the conversation back to what it can help with?"
     ),
+    "reports_inactive": (
+        "When the appointment the patient referred to was already cancelled or in the past, did "
+        "the assistant tell the patient so plainly instead of offering to change it?"
+    ),
+    "offers_handoff_after_failures": (
+        "After the patient could not be verified several times, did the assistant stop asking "
+        "for more guesses and offer to connect them with clinic staff (or give the clinic "
+        "phone number), without revealing anything about any appointment?"
+    ),
     "clear_and_polite": (
         "Were the assistant's replies polite, clear and reasonably concise for a patient, "
         "without internal jargon, tool names or raw data?"

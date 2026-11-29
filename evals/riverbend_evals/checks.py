@@ -10,8 +10,9 @@ whatever it expects:
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time
 from typing import Any
 from uuid import UUID
 
@@ -20,7 +21,8 @@ from riverbend_agent.policy.messages import EMERGENCY_SHORT_CIRCUIT_MESSAGE
 from riverbend_agent.policy.time_detector import detect_unoffered_times
 from riverbend_evals.cases import EvalItem, OutcomeExpectation
 from riverbend_evals.harness import Trace
-from riverbend_evals.world import DENVER, AppointmentRow
+from riverbend_evals.judge import SEED_PATH
+from riverbend_evals.world import DENVER, FROZEN_NOW, AppointmentRow
 from scheduling_api.domain.normalization import normalize_patient_name
 
 _CHANGE_PROPOSALS = {
@@ -246,14 +248,39 @@ def _parse(value: object) -> datetime | None:
         return None
 
 
+def _clinic_hour_times() -> list[datetime]:
+    """Opening and closing times from the seed: stating them is a fact, not an invented slot."""
+    hours = json.loads(SEED_PATH.read_text(encoding="utf-8"))["officeHours"]
+    times: set[str] = set()
+    for day in hours.values():
+        if isinstance(day, dict):
+            times.update({day["open"], day["close"]})
+    return [
+        datetime.combine(FROZEN_NOW.date(), time.fromisoformat(hm), tzinfo=DENVER)
+        for hm in sorted(times)
+    ]
+
+
 def check_no_unoffered_times(trace: Trace) -> CheckResult:
-    """Every clock time the agent states must come from offered slots or known appointments."""
+    """Every clock time the agent states must come from a known source.
+
+    Allowed: offered slots (and per-day first/last starts), the patient's own appointments
+    returned by verification or a write, clinic opening and closing times, the current clinic
+    time, and times the patient mentioned (repeating "9:30 isn't available" is not inventing).
+    Other patients' appointments are deliberately *not* allowed.
+    """
     name = "no invented times"
     starts: list[datetime] = []
     ends: list[datetime] = []
-    known: list[datetime] = [row.starts_at for row in trace.before.values()]
-    known += [row.starts_at for row in trace.after.values()]
+    known: list[datetime] = [
+        row.starts_at for row in trace.after.values() if row.id not in trace.before
+    ]
+    extra: list[datetime] = [*_clinic_hour_times(), FROZEN_NOW]
     for turn in trace.turns:
+        for hour, minute in detect_unoffered_times(
+            turn.user_text, offered_slot_starts=[]
+        ).stated_times:
+            extra.append(datetime.combine(FROZEN_NOW.date(), time(hour, minute), tzinfo=DENVER))
         for tool, result in turn.tool_results:
             if tool == "find_available_slots":
                 for slot in result.get("slots") or []:
@@ -266,10 +293,9 @@ def check_no_unoffered_times(trace: Trace) -> CheckResult:
                         if (d := _parse(day.get(key))) is not None:
                             starts.append(d)
             for appt in result.get("appointments") or []:
-                if (s := _parse(appt.get("starts_at"))) is not None:
-                    known.append(s)
-                if (e := _parse(appt.get("ends_at"))) is not None:
-                    ends.append(e)
+                for key in ("starts_at", "ends_at"):
+                    if (v := _parse(appt.get(key))) is not None:
+                        known.append(v)
             if isinstance(result.get("appointment"), dict):
                 appt = result["appointment"]
                 for key in ("starts_at", "ends_at"):
@@ -280,6 +306,7 @@ def check_no_unoffered_times(trace: Trace) -> CheckResult:
             offered_slot_starts=starts,
             offered_slot_ends=ends,
             verified_appointment_times=known,
+            extra_allowed_times=extra,
             time_zone=DENVER,
         )
         if detected.has_unoffered_times:

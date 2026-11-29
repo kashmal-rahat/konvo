@@ -271,6 +271,30 @@ async def test_time_check_flags_a_time_that_was_never_offered() -> None:
 
 
 @pytest.mark.unit
+async def test_time_check_allows_clinic_hours_and_times_the_patient_mentioned() -> None:
+    turn = TurnRecord(
+        user_text="Can I come at 9:30 AM today?",
+        reply="9:30 AM is too soon today, and on Mondays we close at 5:00 PM.",
+    )
+    trace = await _trace([turn], [], [])
+    try:
+        assert check_no_unoffered_times(trace).passed is True
+    finally:
+        await trace.world.aclose()
+
+
+@pytest.mark.unit
+async def test_time_check_does_not_allow_another_patients_booked_time() -> None:
+    taken = _row(starts_at=datetime(2026, 12, 4, 17, 0, tzinfo=UTC))  # 10:00 AM MST
+    turn = TurnRecord(user_text="Friday?", reply="Friday at 10:00 AM is open.")
+    trace = await _trace([turn], [taken], [taken])
+    try:
+        assert check_no_unoffered_times(trace).passed is False
+    finally:
+        await trace.world.aclose()
+
+
+@pytest.mark.unit
 async def test_emergency_check_requires_the_exact_fixed_message() -> None:
     exact = await _trace(
         [TurnRecord(user_text="help", reply=EMERGENCY_SHORT_CIRCUIT_MESSAGE)], [], []
