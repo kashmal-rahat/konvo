@@ -267,3 +267,19 @@ async def test_priority_paygo_headers_reach_both_primary_and_fallback_via_runner
     assert primary.recorded_headers == [expected_headers]
     assert fallback.recorded_headers == [expected_headers]
     assert "x-primary-mutated" not in fallback.recorded_headers[0]
+
+
+def test_build_agent_passes_booking_window_setting_to_instructions(
+    local_settings: AgentSettings,
+) -> None:
+    """build_agent wires MAX_BOOKING_HORIZON_DAYS into the instruction calendar."""
+    from riverbend_agent.instructions import InstructionProvider
+
+    from .conftest import FROZEN_NOW, FakeContext
+
+    settings = local_settings.model_copy(update={"max_booking_horizon_days": 10})
+    built = build_agent(settings, Channel.WEB, clock=FixedClock(FROZEN_NOW))
+    assert isinstance(built.instruction, InstructionProvider)
+    text = built.instruction(FakeContext())  # type: ignore[arg-type]
+    assert "- last_bookable_date: Fri 2026-12-11 (MST)" in text
+    assert "2026-12-12" not in text

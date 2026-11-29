@@ -484,3 +484,10 @@ def test_chat_done_sse_payload_contract() -> None:
 
     with pytest.raises(ValidationError):
         ChatDoneSsePayload.model_validate({"degraded": False, "pending_active": False, "extra": 1})
+
+
+def test_default_booking_horizon_is_sixty_days() -> None:
+    """The shared booking-window default is 60 days (owner decision, 2026-11-29)."""
+    from riverbend_contracts import DEFAULT_BOOKING_HORIZON_DAYS
+
+    assert DEFAULT_BOOKING_HORIZON_DAYS == 60

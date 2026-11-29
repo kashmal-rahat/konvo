@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from importlib import resources
 from zoneinfo import ZoneInfo
 
@@ -15,9 +15,8 @@ from riverbend_agent.state import (
     get_temp_medical_advice_refusal,
     read_session_state,
 )
-from riverbend_contracts import Channel
+from riverbend_contracts import DEFAULT_BOOKING_HORIZON_DAYS, Channel
 
-_CALENDAR_DAYS = 21
 _DEFAULT_TIME_ZONE = "America/Denver"
 
 
@@ -29,22 +28,32 @@ def _load_instruction_file(*parts: str) -> str:
     return target.read_text(encoding="utf-8").strip()
 
 
-def format_denver_calendar(now: datetime, *, time_zone: ZoneInfo) -> list[str]:
-    """Generate an exact 21-day clinic-local calendar resilient to DST transitions."""
+def _format_local_day(day: date, time_zone: ZoneInfo) -> str:
+    # Anchor at local noon so DST transition days (02:00 switch) reflect the day's zone.
+    noon_local = datetime.combine(day, time(12, 0), tzinfo=time_zone)
+    return f"{noon_local.strftime('%a')} {day.isoformat()} ({noon_local.tzname() or ''})"
+
+
+def format_denver_calendar(
+    now: datetime,
+    *,
+    time_zone: ZoneInfo,
+    booking_horizon_days: int = DEFAULT_BOOKING_HORIZON_DAYS,
+) -> list[str]:
+    """List every clinic-local date in the booking window (today through today + horizon).
+
+    The last date matches scheduling-api's own check (``today + max_horizon_days`` is still
+    bookable), so a date missing from this list really is past the booking window.
+    """
     today_local = now.astimezone(time_zone).date()
-    lines: list[str] = []
-    for offset in range(_CALENDAR_DAYS):
-        day = today_local + timedelta(days=offset)
-        # Anchor at local noon so DST transition days (02:00 switch) reflect the day's zone.
-        noon_local = datetime.combine(day, time(12, 0), tzinfo=time_zone)
-        weekday = noon_local.strftime("%a")
-        tz_abbr = noon_local.tzname() or ""
-        lines.append(f"{weekday} {day.isoformat()} ({tz_abbr})")
-    return lines
+    return [
+        _format_local_day(today_local + timedelta(days=offset), time_zone)
+        for offset in range(booking_horizon_days + 1)
+    ]
 
 
 class InstructionProvider:
-    """ADK InstructionProvider callable injecting time, 21-day calendar, and non-PII state."""
+    """ADK InstructionProvider callable injecting time, booking-window calendar, and state."""
 
     def __init__(
         self,
@@ -52,8 +61,13 @@ class InstructionProvider:
         channel: Channel,
         clock: Clock,
         time_zone: str = _DEFAULT_TIME_ZONE,
+        booking_horizon_days: int = DEFAULT_BOOKING_HORIZON_DAYS,
     ) -> None:
+        if booking_horizon_days < 1:
+            msg = "booking_horizon_days must be at least 1."
+            raise ValueError(msg)
         self._channel = channel
+        self._booking_horizon_days = booking_horizon_days
         self._clock = clock
         self._time_zone_name = time_zone
         self._time_zone = ZoneInfo(time_zone)
@@ -87,7 +101,9 @@ class InstructionProvider:
             f"{weekday} {local_now.strftime('%Y-%m-%d %H:%M')} {tz_abbr} ({self._time_zone_name})"
         )
 
-        calendar_lines = format_denver_calendar(now, time_zone=self._time_zone)
+        calendar_lines = format_denver_calendar(
+            now, time_zone=self._time_zone, booking_horizon_days=self._booking_horizon_days
+        )
         session_state = read_session_state(ctx.state)
         is_verified = session_state.has_active_verification(now)
 
@@ -118,7 +134,13 @@ class InstructionProvider:
         if refusal_directive is not None:
             context_lines.append(f"- MANDATORY_TURN_DIRECTIVE: {refusal_directive}")
 
-        context_lines.append("- next_21_days_calendar:")
+        first_day, last_day = calendar_lines[0], calendar_lines[-1]
+        context_lines.append(
+            f"- booking_window: {first_day.rsplit(' (', 1)[0]} through "
+            f"{last_day.rsplit(' (', 1)[0]} ({self._booking_horizon_days} days ahead)"
+        )
+        context_lines.append(f"- last_bookable_date: {last_day}")
+        context_lines.append("- booking_window_calendar:")
         context_lines.extend(f"  - {day_line}" for day_line in calendar_lines)
 
         return f"{self._base_instruction}\n\n" + "\n".join(context_lines)

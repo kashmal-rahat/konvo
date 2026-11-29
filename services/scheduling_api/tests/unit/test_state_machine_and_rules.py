@@ -221,8 +221,16 @@ def test_validate_slot_timing_distinguishes_all_error_codes(schedule: ClinicSche
     )
     assert ends_at == datetime(2026, 12, 1, 10, 30, tzinfo=DENVER)
 
-    # 3. Beyond 90-day horizon -> invalid_date_range
-    beyond_horizon = datetime(2027, 3, 2, 9, 0, tzinfo=DENVER)  # 91 days after Dec 1, 2026
+    # 3. Booking window is 60 days: the 60th day is bookable, the 61st is not.
+    last_bookable = datetime(2027, 1, 30, 9, 0, tzinfo=DENVER)  # Sat, 60 days after Dec 1, 2026
+    assert validate_slot_timing(
+        starts_at=last_bookable,
+        type_spec=lab_work,
+        now=now,
+        schedule=schedule,
+    ) == datetime(2027, 1, 30, 9, 15, tzinfo=DENVER)
+    # Sun 2027-01-31 is 61 days ahead: the window check runs before the closed-day check.
+    beyond_horizon = datetime(2027, 1, 31, 9, 0, tzinfo=DENVER)
     with pytest.raises(InvalidDateRangeError) as horizon_exc:
         validate_slot_timing(
             starts_at=beyond_horizon,

@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from riverbend_contracts import DEFAULT_BOOKING_HORIZON_DAYS
+
 ThinkingLevelName = Literal["LOW", "MEDIUM", "HIGH"]
 
 
@@ -44,6 +46,8 @@ class AgentSettings(BaseSettings):
 
     clinic_time_zone: str = Field(default="America/Denver", min_length=1)
     clinic_clock_override: str | None = None
+    # Booking window shown to the model; same env name and default as scheduling-api.
+    max_booking_horizon_days: int = Field(default=DEFAULT_BOOKING_HORIZON_DAYS, ge=1, le=365)
 
     tool_timeout_seconds: float = Field(default=3.0, gt=0.0, le=30.0)
     screening_timeout_seconds: float = Field(default=0.6, gt=0.0, le=5.0)

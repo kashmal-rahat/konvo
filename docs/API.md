@@ -65,7 +65,7 @@ All business routes are versioned under `/v1`. All appointment timestamps are re
 
 **Query Parameters:**
 - `type` *(required)*: `new-patient` \| `follow-up` \| `annual-physical` \| `lab-work`
-- `from`, `to` *(required)*: `YYYY-MM-DD` local dates (`today <= from <= to`, max 31-day span, max 90-day horizon)
+- `from`, `to` *(required)*: `YYYY-MM-DD` local dates (`today <= from <= to`, max 31-day span, `to` at most 60 days after today; the window is set by `MAX_BOOKING_HORIZON_DAYS`)
 - `time_from`, `time_to`, `preferred_time` *(optional)*: local wall-clock `HH:MM`
 - `limit` *(optional)*: `1..20` (default `6`)
 - `cursor` *(optional)*: opaque HMAC-signed cursor bound to exact query parameters
@@ -160,7 +160,7 @@ Every error response uses `Content-Type: application/problem+json`:
 | `422` | `invalid_slot_id` | Malformed or forged `slot_id` signature. |
 | `422` | `slot_expired` | Signed `slot_id` passed its 15-minute validity window. |
 | `422` | `idempotency_key_reused` | `Idempotency-Key` reused with a different request payload or `If-Match` version. |
-| `422` | `invalid_date_range` | Inverted range, span > 31 days, or date beyond the 90-day booking horizon. |
+| `422` | `invalid_date_range` | Inverted range, span > 31 days, or date beyond the booking window (60 days by default, `MAX_BOOKING_HORIZON_DAYS`). |
 | `422` | `validation_error` | Schema/input validation failure (includes non-PII `errors[]` list). |
 | `429` | `verification_locked` | Brute-force lockout active (includes `Retry-After` header). |
 | `429` | `rate_limited` | Gateway per-IP rate limit or 15-minute access-code lockout active (includes `Retry-After`). |

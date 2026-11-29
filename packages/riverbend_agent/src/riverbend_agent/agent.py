@@ -175,6 +175,7 @@ def build_agent(
         channel=channel_profile,
         clock=resolved_clock,
         time_zone=settings.clinic_time_zone,
+        booking_horizon_days=settings.max_booking_horizon_days,
     )
     tools: list[Callable[..., Any] | BaseTool | BaseToolset] = list(
         build_tools(

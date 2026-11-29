@@ -12,6 +12,7 @@ from riverbend_contracts.chat import (
     PendingActionSummary,
 )
 from riverbend_contracts.clinic import (
+    DEFAULT_BOOKING_HORIZON_DAYS,
     Address,
     AppointmentType,
     ClinicInfoResponse,
@@ -63,6 +64,7 @@ from riverbend_contracts.scheduling import (
 
 __all__ = [
     "CONFIRMATION_CODE_PATTERN",
+    "DEFAULT_BOOKING_HORIZON_DAYS",
     "PROBLEM_JSON_MEDIA_TYPE",
     "PROBLEM_TYPE_PREFIX",
     "Address",

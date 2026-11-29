@@ -7,6 +7,7 @@ from pydantic import SecretStr, ValidationError
 
 from conversation_gateway.config import ClientIpMode, GatewaySettings, LlmMode
 from conversation_gateway.security.credentials import validate_startup_guards
+from riverbend_contracts import DEFAULT_BOOKING_HORIZON_DAYS
 
 
 def _prod_base_kwargs() -> dict[str, object]:
@@ -191,10 +192,16 @@ def test_gateway_settings_project_priority_paygo_and_capacity_open_seconds(
     monkeypatch.setenv("SESSION_COOKIE_KEY", "test-cookie-key")
     monkeypatch.setenv("GEMINI_PRIORITY_PAYGO", "true")
     monkeypatch.setenv("CIRCUIT_BREAKER_CAPACITY_OPEN_SECONDS", "45.0")
+    monkeypatch.setenv("MAX_BOOKING_HORIZON_DAYS", "30")
 
     gw_settings = GatewaySettings()
     assert gw_settings.gemini_priority_paygo is True
     assert gw_settings.circuit_breaker_capacity_open_seconds == 45.0
+    assert gw_settings.max_booking_horizon_days == 30
     agent_settings = gw_settings.to_agent_settings()
     assert agent_settings.gemini_priority_paygo is True
     assert agent_settings.circuit_breaker_capacity_open_seconds == 45.0
+    assert agent_settings.max_booking_horizon_days == 30
+
+    monkeypatch.delenv("MAX_BOOKING_HORIZON_DAYS")
+    assert GatewaySettings().max_booking_horizon_days == DEFAULT_BOOKING_HORIZON_DAYS

@@ -17,7 +17,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import SecretStr, ValidationError
 
-from riverbend_contracts import ErrorCode
+from riverbend_contracts import DEFAULT_BOOKING_HORIZON_DAYS, ErrorCode
 from scheduling_api.adapters.clock import FixedClock
 from scheduling_api.adapters.http.app import create_app
 from scheduling_api.adapters.http.auth import truncate_ip_prefix
@@ -26,6 +26,7 @@ from scheduling_api.adapters.http.logging import scrub_pii_processor
 from scheduling_api.adapters.http.telemetry import AllowListSpanExporter
 from scheduling_api.adapters.persistence.in_memory import InMemoryVerificationLockoutStore
 from scheduling_api.config import SchedulingApiSettings
+from scheduling_api.domain import MAX_BOOKING_HORIZON_DAYS
 from scheduling_api.domain.errors import VerificationBusyError
 from scheduling_api.domain.hashing import DomainSeparatedHasher
 from scheduling_api.domain.tokens import AppointmentTokenSigner
@@ -104,6 +105,9 @@ def test_settings_fail_safe_defaults_and_cloud_run_guards() -> None:
     )
     assert prod.app_env == "production"
     assert prod.is_local is False
+    # Booking window defaults to the shared contracts value (60 days)
+    assert prod.max_booking_horizon_days == DEFAULT_BOOKING_HORIZON_DAYS == 60
+    assert MAX_BOOKING_HORIZON_DAYS == DEFAULT_BOOKING_HORIZON_DAYS
 
     # Production refuses CLINIC_CLOCK_OVERRIDE
     with pytest.raises(ValidationError):

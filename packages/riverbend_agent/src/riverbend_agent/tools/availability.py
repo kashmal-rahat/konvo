@@ -45,6 +45,10 @@ def build_availability_tools(deps: ToolDependencies) -> list[ToolFunc]:
     ) -> dict[str, Any]:
         """Search open appointment slots and per-day summaries in America/Denver time.
 
+        This is the authority on whether a date can be booked: call it before accepting or
+        refusing any requested date. Dates after the clinic's booking window return
+        ``invalid_date_range``.
+
         Args:
             type_id: Canonical appointment type id (new-patient, follow-up, annual-physical,
                 or lab-work).

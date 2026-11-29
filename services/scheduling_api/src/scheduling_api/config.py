@@ -9,6 +9,8 @@ from typing import Literal
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from riverbend_contracts import DEFAULT_BOOKING_HORIZON_DAYS
+
 
 def _default_seed_path() -> Path:
     """Locate config/seed/riverbend-seed-data.json relative to repo or container root."""
@@ -50,7 +52,8 @@ class SchedulingApiSettings(BaseSettings):
     hash_hmac_key: SecretStr
 
     min_lead_minutes: int = Field(default=60, ge=0)
-    max_booking_horizon_days: int = Field(default=90, ge=1, le=365)
+    # Same env name and default as riverbend_agent: set MAX_BOOKING_HORIZON_DAYS on both services.
+    max_booking_horizon_days: int = Field(default=DEFAULT_BOOKING_HORIZON_DAYS, ge=1, le=365)
 
     trusted_gateway_sa_email: str | None = None
     id_token_audience: str | None = None

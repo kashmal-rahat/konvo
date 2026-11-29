@@ -14,6 +14,7 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from riverbend_agent.config import AgentSettings, ThinkingLevelName
+from riverbend_contracts import DEFAULT_BOOKING_HORIZON_DAYS
 
 
 class LlmMode(StrEnum):
@@ -123,6 +124,8 @@ class GatewaySettings(BaseSettings):
     # Clinic clock & observability
     clinic_time_zone: str = Field(default="America/Denver", min_length=1)
     clinic_clock_override: str | None = None
+    # Booking window shown to the model; same env name and default as scheduling-api.
+    max_booking_horizon_days: int = Field(default=DEFAULT_BOOKING_HORIZON_DAYS, ge=1, le=365)
     log_level: str = Field(default="INFO")
     otel_exporter: Literal["none", "console", "otlp"] = Field(default="none")
     otel_otlp_traces_endpoint: str = Field(
@@ -381,6 +384,7 @@ class GatewaySettings(BaseSettings):
             hash_hmac_key=self.hash_hmac_key,
             clinic_time_zone=self.clinic_time_zone,
             clinic_clock_override=self.clinic_clock_override,
+            max_booking_horizon_days=self.max_booking_horizon_days,
             tool_timeout_seconds=self.tool_timeout_seconds,
             screening_timeout_seconds=self.screening_timeout_seconds,
             first_token_timeout_seconds=self.first_token_timeout_seconds,

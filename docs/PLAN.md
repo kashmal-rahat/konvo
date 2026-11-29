@@ -226,7 +226,7 @@ handoff_requests    (id, reason, conversation_ref, created_at, status)
 
 ### 4.3 Availability algorithm (pure function)
 `available_slots(type, from, to, now, hours, closed_dates, bookings) -> list[Slot]`
-1. Iterate over local dates in `America/Denver` (`zoneinfo`) between `from` and `to`. The horizon is capped at 90 days, and one query may cover at most 31 days.
+1. Iterate over local dates in `America/Denver` (`zoneinfo`) between `from` and `to`. The booking window is 60 days (today through today + 60, `MAX_BOOKING_HORIZON_DAYS`, owner decision 2026-11-29), and one query may cover at most 31 days.
 2. Skip Sundays (`null` hours) and `closedDates`.
 3. Generate candidate starts on a **15-minute grid** from open time, keeping those where `start + duration <= close`.
 4. Drop any slot where `start < now + MIN_LEAD` (default 60 min, configurable).
@@ -370,7 +370,7 @@ The tools take only what they need. Patient data passes as arguments and stays o
 | **Abuse and cost** | Per session: at most 40 turns, at most 8 LLM calls per turn, and token budgets. Per IP: in-app per-IP rate limits in `conversation-gateway` (per-instance in v1; upgraded to Cloud Armor edge limits in the production path), plus Cloud Run `max-instances` and a monthly billing budget alert. Exceeding a session limit triggers a graceful handoff. |
 
 ### 5.4 Instructions and time handling
-- An `InstructionProvider` composes `core.md` + the channel profile + **dynamic context**. The dynamic context gives the current Denver date-time and weekday, plus a 21-day calendar ("Tue 2026-12-01 … Mon 2026-12-21"). This removes most relative-date arithmetic ("next Tuesday") from the model's job. The verified-patient status goes in as a boolean only, never the name or date of birth.
+- An `InstructionProvider` composes `core.md` + the channel profile + **dynamic context**. The dynamic context gives the current Denver date-time and weekday, plus a calendar of every date in the booking window ("Tue 2026-12-01 … Sat 2027-01-30") and the last bookable date. The calendar and `scheduling-api` read the same `MAX_BOOKING_HORIZON_DAYS` setting, so a date missing from it really cannot be booked; the agent still asks `find_available_slots` before accepting or refusing any date. This removes most relative-date arithmetic ("next Tuesday") from the model's job. The verified-patient status goes in as a boolean only, never the name or date of birth.
 - Instructions are versioned files, and the instruction hash is attached to every trace. Any change to an instruction must pass the eval gate.
 
 ### 5.5 Session and state
@@ -692,7 +692,7 @@ konvo/
 - **Single-project and environment tradeoffs:** one environment and one GCP project mean there is no pre-prod staging environment and live evals run in the same project (scoped via a `roles/aiplatform.user`-only SA, synthetic data only until BAA). Cloud Run canary rollout with automatic rollback is the primary deployment safety net. Both risks are documented in `docs/ASSUMPTIONS.md` and `docs/THREAT_MODEL.md`.
 - **Confirmation code persistence:** v1 sends no email or SMS, so once a chat ends the patient cannot recover their code from the browser. The widget provides a **Copy confirmation code** button and reminds the patient to save it before pressing End chat.
 - **Staff tooling out of scope:** there is no staff UI or admin API for managing bookings, updating closed dates, or working a handoff queue in v1 (recorded as out of scope in `docs/ASSUMPTIONS.md` and `docs/ARCHITECTURE.md`).
-- **Slot grid and lead time:** a 15-minute grid, a 60-minute minimum lead time, and a 90-day booking horizon (all configurable).
+- **Slot grid and lead time:** a 15-minute grid, a 60-minute minimum lead time, and a 60-day booking window (all configurable). The brief and seed set no limit; the window keeps bookings near the dates the seed's `closedDates` covers and bounds date arithmetic. `MAX_BOOKING_HORIZON_DAYS` must be the same on `scheduling-api` and `conversation-gateway`.
 - **Times:** every time is in America/Denver, shown with the zone name. Patients elsewhere are told times in clinic time.
 - **Patient identity:** there is no patient registry. A "patient" is the name + date of birth on an appointment. Names match after normalisation (case, whitespace, diacritics); the date of birth must match exactly. Several matches lead to a list of future appointments to choose from.
 - **Verification also gates confirming attendance**, since it reveals appointment details. This goes beyond the brief and is deliberate.

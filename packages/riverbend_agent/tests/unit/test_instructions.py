@@ -23,7 +23,7 @@ from .conftest import APPT_ID_1, FROZEN_NOW, FakeContext, make_token_expiry
 
 
 def test_instruction_provider_composes_core_web_and_dynamic_context() -> None:
-    """Web instruction includes core rules, 21-day Denver calendar, verified bool, and outcome."""
+    """Web instruction includes core rules, booking-window calendar, verified bool, and outcome."""
     clock = FixedClock(FROZEN_NOW)  # Tue 2026-12-01 09:00 MST
     provider = InstructionProvider(channel=Channel.WEB, clock=clock)
     ctx = FakeContext()
@@ -44,9 +44,14 @@ def test_instruction_provider_composes_core_web_and_dynamic_context() -> None:
     assert "one short sentence" in text.lower()
     # Dynamic context
     assert "Tue 2026-12-01 09:00 MST" in text
-    assert "Tue 2026-12-01" in text
-    assert "Mon 2026-12-21" in text
-    assert "Tue 2026-12-22" not in text
+    # Calendar covers the whole 60-day booking window (today through day 60), nothing past it
+    assert "- booking_window: Tue 2026-12-01 through Sat 2027-01-30 (60 days ahead)" in text
+    assert "- last_bookable_date: Sat 2027-01-30 (MST)" in text
+    assert "  - Tue 2026-12-01 (MST)" in text
+    assert "  - Tue 2026-12-22 (MST)" in text
+    assert "  - Sat 2027-01-30 (MST)" in text
+    assert "2027-01-31" not in text
+    assert "next_21_days_calendar" not in text
     assert "patient_verified: false" in text
 
     # Store active verification token + outcome + medical advice directive
@@ -113,7 +118,7 @@ def test_instruction_provider_voice_profile() -> None:
 
 
 def test_instruction_provider_calendar_handles_dst_spring_forward_and_fall_back() -> None:
-    """21-day calendar transitions cleanly across 2027-03-14 and 2027-11-07 DST boundaries."""
+    """Booking-window calendar transitions cleanly across 2027-03-14 and 2027-11-07 DST."""
     denver = ZoneInfo("America/Denver")
 
     spring_clock = FixedClock(datetime(2027, 3, 10, 9, 0, tzinfo=denver).astimezone(UTC))
@@ -122,8 +127,8 @@ def test_instruction_provider_calendar_handles_dst_spring_forward_and_fall_back(
     assert "Wed 2027-03-10 (MST)" in spring_text
     assert "Sat 2027-03-13 (MST)" in spring_text
     assert "Sun 2027-03-14 (MDT)" in spring_text
-    assert "Tue 2027-03-30 (MDT)" in spring_text
-    assert "Wed 2027-03-31" not in spring_text
+    assert "- last_bookable_date: Sun 2027-05-09 (MDT)" in spring_text
+    assert "2027-05-10" not in spring_text
 
     fall_clock = FixedClock(datetime(2027, 11, 1, 9, 0, tzinfo=denver).astimezone(UTC))
     fall_provider = InstructionProvider(channel=Channel.WEB, clock=fall_clock)
@@ -131,8 +136,32 @@ def test_instruction_provider_calendar_handles_dst_spring_forward_and_fall_back(
     assert "Mon 2027-11-01 (MDT)" in fall_text
     assert "Sat 2027-11-06 (MDT)" in fall_text
     assert "Sun 2027-11-07 (MST)" in fall_text
-    assert "Sun 2027-11-21 (MST)" in fall_text
-    assert "Mon 2027-11-22" not in fall_text
+    assert "- last_bookable_date: Fri 2027-12-31 (MST)" in fall_text
+    assert "2028-01-01" not in fall_text
+
+
+def test_instruction_provider_uses_configured_booking_window() -> None:
+    """The calendar length follows booking_horizon_days, so it always matches the API setting."""
+    provider = InstructionProvider(
+        channel=Channel.WEB, clock=FixedClock(FROZEN_NOW), booking_horizon_days=10
+    )
+    text = provider(FakeContext())  # type: ignore[arg-type]
+    assert "- booking_window: Tue 2026-12-01 through Fri 2026-12-11 (10 days ahead)" in text
+    assert "  - Fri 2026-12-11 (MST)" in text
+    assert "2026-12-12" not in text
+
+
+def test_core_instructions_make_the_slot_tool_decide_dates() -> None:
+    """The model must ask find_available_slots before ruling a date in or out."""
+    text = InstructionProvider(channel=Channel.WEB, clock=FixedClock(FROZEN_NOW))(
+        FakeContext()  # type: ignore[arg-type]
+    )
+    lowered = text.lower()
+    assert "never decide on your own that a requested date can or cannot be booked" in lowered
+    assert "if you do not know the appointment type yet, ask for it" in lowered
+    assert "only tell a patient a date is too far ahead" in lowered
+    assert "`invalid_date_range`" in text
+    assert "21-day" not in text
 
 
 def test_instruction_provider_attaches_sha256_hash_to_active_otel_span() -> None:
@@ -152,3 +181,13 @@ def test_instruction_provider_attaches_sha256_hash_to_active_otel_span() -> None
     assert len(spans) == 1
     assert spans[0].attributes is not None
     assert spans[0].attributes["riverbend.instruction_hash"] == provider.instruction_hash
+
+
+def test_instruction_provider_rejects_non_positive_booking_window() -> None:
+    """A zero-day window would render an empty calendar, so it is refused up front."""
+    import pytest
+
+    with pytest.raises(ValueError, match="booking_horizon_days"):
+        InstructionProvider(
+            channel=Channel.WEB, clock=FixedClock(FROZEN_NOW), booking_horizon_days=0
+        )

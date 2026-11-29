@@ -227,3 +227,26 @@ def test_capacity_open_seconds_and_priority_paygo_settings(
                 circuit_breaker_capacity_open_seconds=bad_seconds,
                 hash_hmac_key=SecretStr("secret-key-for-test"),
             )
+
+
+def test_booking_horizon_defaults_to_shared_value_and_reads_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MAX_BOOKING_HORIZON_DAYS defaults to the contracts value and uses the API's env name."""
+    from riverbend_contracts import DEFAULT_BOOKING_HORIZON_DAYS
+
+    base = {
+        "_env_file": None,
+        "app_env": "local",
+        "hash_hmac_key": SecretStr("secret-key-for-test"),
+    }
+    monkeypatch.delenv("MAX_BOOKING_HORIZON_DAYS", raising=False)
+    assert AgentSettings(**base).max_booking_horizon_days == DEFAULT_BOOKING_HORIZON_DAYS  # type: ignore[arg-type]
+
+    monkeypatch.setenv("MAX_BOOKING_HORIZON_DAYS", "45")
+    assert AgentSettings(**base).max_booking_horizon_days == 45  # type: ignore[arg-type]
+
+    for bad in ("0", "366"):
+        monkeypatch.setenv("MAX_BOOKING_HORIZON_DAYS", bad)
+        with pytest.raises(ValidationError):
+            AgentSettings(**base)  # type: ignore[arg-type]

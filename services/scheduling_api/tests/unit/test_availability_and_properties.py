@@ -327,12 +327,24 @@ def test_availability_validation_errors() -> None:
             slot_signer=SLOT_SIGNER,
         )
 
-    # > 90-day horizon
+    # 60-day booking window: ending on day 60 (Sat 2027-01-30) is allowed ...
+    within_window = available_slots(
+        type_id=AppointmentTypeId.LAB_WORK,
+        date_from=date(2027, 1, 29),
+        date_to=date(2027, 1, 30),
+        now=now,
+        schedule=SEED_SCHEDULE,
+        bookings=(),
+        slot_signer=SLOT_SIGNER,
+    )
+    assert within_window.slots
+
+    # ... ending on day 61 (Sun 2027-01-31) is not.
     with pytest.raises(InvalidDateRangeError):
         available_slots(
             type_id=AppointmentTypeId.FOLLOW_UP,
-            date_from=date(2027, 3, 1),
-            date_to=date(2027, 3, 2),
+            date_from=date(2027, 1, 30),
+            date_to=date(2027, 1, 31),
             now=now,
             schedule=SEED_SCHEDULE,
             bookings=(),
@@ -497,7 +509,8 @@ def test_availability_validation_errors() -> None:
 @given(
     base_date=st.sampled_from([date(2026, 12, 1), date(2027, 3, 10), date(2027, 11, 3)]),
     type_id=st.sampled_from(list(AppointmentTypeId)),
-    start_offset_days=st.integers(min_value=0, max_value=84),
+    # start + span (max 6) stays within the 60-day booking window
+    start_offset_days=st.integers(min_value=0, max_value=54),
     span_days=st.integers(min_value=0, max_value=6),
     now_hour=st.integers(min_value=6, max_value=18),
     now_minute=st.sampled_from([0, 10, 15, 30, 45]),
@@ -554,7 +567,7 @@ def test_property_all_returned_slots_satisfy_every_invariant(
     booked_indices: list[int],
     limit: int,
 ) -> None:
-    """Every slot across holidays, DST, and 90-day horizon passes timing and conflict checks."""
+    """Every slot across holidays, DST, and the 60-day window passes timing and conflict checks."""
     now = datetime.combine(base_date, time(now_hour, now_minute), tzinfo=DENVER)
     date_from = base_date + timedelta(days=start_offset_days)
     date_to = date_from + timedelta(days=span_days)
