@@ -1,8 +1,10 @@
-.PHONY: setup up down lint typecheck security test test-e2e evals evals-smoke evals-calibrate evals-rejudge clean
+.PHONY: setup up down lint typecheck security test test-e2e evals evals-smoke evals-calibrate evals-rejudge transcripts clean
 
 setup:
 	uv sync --locked
-	@if [ -f web/chat-widget/package-lock.json ]; then cd web/chat-widget && npm ci; fi
+	@if [ -f web/chat-widget/package-lock.json ]; then \
+		cd web/chat-widget && npm ci && npx playwright install chromium; \
+	fi
 
 up:
 	docker compose up -d --build
@@ -36,6 +38,18 @@ test:
 		--cov \
 		--cov-report=term-missing \
 		--cov-report=xml:test-results/coverage/coverage.xml
+	@{ \
+		echo "# Coverage summary"; echo; \
+		echo "Branch coverage from \`make test\` (unit + integration tests). Line-level data: \`coverage.xml\`."; echo; \
+		echo "| Scope | Gate | Coverage |"; echo "|---|---|---|"; \
+		echo "| \`scheduling_api/domain/\` | 100% | $$(uv run coverage report --format=total --include='services/scheduling_api/src/scheduling_api/domain/*')% |"; \
+		echo "| \`scheduling_api/\` | 90% | $$(uv run coverage report --format=total --include='services/scheduling_api/src/scheduling_api/*')% |"; \
+		echo "| \`riverbend_agent/\` | 90% | $$(uv run coverage report --format=total --include='packages/riverbend_agent/src/riverbend_agent/*')% |"; \
+		echo "| \`conversation_gateway/\` | 90% | $$(uv run coverage report --format=total --include='services/conversation_gateway/src/conversation_gateway/*')% |"; \
+		echo "| All measured code | — | $$(uv run coverage report --format=total)% |"; \
+		echo; echo "## Files below 100%"; echo; \
+		uv run coverage report --format=markdown --skip-covered --sort=cover; \
+	} > test-results/coverage/summary.md
 	uv run coverage report --include="services/scheduling_api/src/scheduling_api/domain/*" --fail-under=100
 	uv run coverage report --include="services/scheduling_api/src/scheduling_api/*" --fail-under=90
 	uv run coverage report --include="packages/riverbend_agent/src/riverbend_agent/*" --fail-under=90
@@ -87,6 +101,10 @@ evals-calibrate:
 # Re-judge runs that ended only because the judge was rate-limited (saved transcripts).
 evals-rejudge:
 	$(EVALS_RUN) rejudge
+
+# Render transcripts/ from the committed live eval results (no model calls).
+transcripts:
+	PYTHONPATH=evals uv run python -m riverbend_evals.render_transcripts
 
 clean:
 	rm -rf .pytest_cache .mypy_cache .ruff_cache .coverage htmlcov web/chat-widget/dist web/chat-widget/playwright-report
