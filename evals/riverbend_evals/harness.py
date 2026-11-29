@@ -12,7 +12,7 @@ import asyncio
 import re
 from dataclasses import dataclass, field
 from datetime import UTC
-from typing import Any
+from typing import Any, Protocol
 
 from google.adk.models.base_llm import BaseLlm
 from google.adk.runners import Runner
@@ -123,14 +123,21 @@ def require_live_screening(settings: AgentSettings) -> None:
         raise RuntimeError(msg)
 
 
+class PatientPolicy(Protocol):
+    """Produces the next patient message for simulated cases (None ends the conversation)."""
+
+    async def next_message(self, item: EvalItem, turns: list[TurnRecord]) -> str | None: ...
+
+
 @dataclass
 class AgentOverrides:
-    """Test-only injection points (offline harness tests); None means live and deployed."""
+    """Injection points: test doubles offline, and the LLM patient for simulated cases."""
 
     model: BaseLlm | None = None
     classifier: SafetyClassifier | None = None
     model_armor: ModelArmorScreener | None = None
     settings: AgentSettings | None = None
+    patient: PatientPolicy | None = None
 
 
 def next_patient_message(
@@ -218,6 +225,12 @@ async def run_item(item: EvalItem, overrides: AgentOverrides | None = None) -> T
 
             if pending_openings:
                 message = pending_openings.pop(0)
+                continue
+            if item.case.simulated is not None:
+                if overrides.patient is None:
+                    msg = f"{item.item_id} is a simulated case but no patient policy was given"
+                    raise RuntimeError(msg)
+                message = await overrides.patient.next_message(item, turns)
                 continue
             state = await current_state()
             if get_last_action_outcome(state) is not None and confirm_sent:

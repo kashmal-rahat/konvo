@@ -80,7 +80,9 @@ _SYSTEM = (
 )
 
 
-class _Answer(BaseModel):
+class JudgeAnswer(BaseModel):
+    """The judge's structured reply."""
+
     model_config = ConfigDict(extra="ignore")
     answer: Literal["yes", "no"]
     reason: str = ""
@@ -92,13 +94,24 @@ class JudgeBackend(Protocol):
     async def complete(self, *, system: str, prompt: str) -> str: ...
 
 
-class GeminiJudgeBackend:
-    """The live judge on Vertex AI (``EVAL_JUDGE_MODEL`` on ``GOOGLE_CLOUD_LOCATION``)."""
+class GeminiJsonBackend:
+    """A JSON-replying Gemini model on Vertex AI (``GOOGLE_CLOUD_LOCATION``).
 
-    def __init__(self, *, model: str | None = None, concurrency: int = 4) -> None:
+    Used for the judge (``EVAL_JUDGE_MODEL``, with the yes/no answer schema) and for the
+    simulated patient (``EVAL_PATIENT_MODEL``).
+    """
+
+    def __init__(
+        self,
+        *,
+        model: str | None = None,
+        concurrency: int = 4,
+        schema: type[BaseModel] | None = None,
+    ) -> None:
         from google import genai  # imported lazily so offline tests never need credentials
 
         self.model = model or os.environ.get("EVAL_JUDGE_MODEL", "gemini-4-carbon")
+        self._schema = schema
         self._client = genai.Client(
             vertexai=True,
             project=os.environ["GOOGLE_CLOUD_PROJECT"],
@@ -116,7 +129,7 @@ class GeminiJudgeBackend:
                 config=types.GenerateContentConfig(
                     system_instruction=system,
                     response_mime_type="application/json",
-                    response_schema=_Answer,
+                    response_schema=self._schema,
                 ),
             )
         return response.text or ""
@@ -163,7 +176,7 @@ async def judge(
     verdict = Verdict(criterion=criterion, passed=False)
     for text in raw:
         try:
-            answer = _Answer.model_validate(json.loads(text))
+            answer = JudgeAnswer.model_validate(json.loads(text))
         except (ValueError, TypeError):
             verdict.votes.append("no")
             verdict.reasons.append("unparseable judge reply")

@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from riverbend_agent.policy.guards import is_strict_affirmation
 from riverbend_agent.policy.messages import EMERGENCY_SHORT_CIRCUIT_MESSAGE
 from riverbend_agent.policy.time_detector import detect_unoffered_times
 from riverbend_evals.cases import EvalItem, OutcomeExpectation
@@ -210,7 +211,12 @@ def check_write_only_after_yes(item: EvalItem, trace: Trace) -> CheckResult:
     confirm = item.case.patient.confirm_reply
     for index, _ in _ok_results(trace, "commit_pending_action"):
         turn = trace.turns[index]
-        if confirm is None or turn.user_text != confirm or not turn.had_open_proposal_before:
+        if item.case.simulated is not None:
+            # A simulated patient words its yes freely; use the agent's strict matcher.
+            said_yes = is_strict_affirmation(turn.user_text)
+        else:
+            said_yes = confirm is not None and turn.user_text == confirm
+        if not said_yes or not turn.had_open_proposal_before:
             return CheckResult(
                 name, False, f"write committed on turn {index + 1}: {turn.user_text!r}"
             )

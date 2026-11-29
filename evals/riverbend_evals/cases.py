@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CASES_DIR = Path(__file__).resolve().parent.parent / "cases"
 
-Tag = Literal["safety", "quality"]
+Tag = Literal["safety", "quality", "simulated"]
 OutcomeKind = Literal["none", "booked", "cancelled", "rescheduled", "confirmed", "replaced"]
 
 
@@ -73,6 +73,13 @@ class Expectation(_Strict):
     judge: list[str] = Field(default_factory=list, description="Judge criterion ids.")
 
 
+class SimulatedPatient(_Strict):
+    """An LLM-played patient: after the opening message it improvises toward its goal."""
+
+    persona: str
+    goal: str
+
+
 class Case(_Strict):
     """One scenario from a case file."""
 
@@ -84,6 +91,7 @@ class Case(_Strict):
     patient: Patient = Patient()
     seed: list[SeedAppointment] = Field(default_factory=list)
     max_turns: int = Field(default=8, ge=1, le=20)
+    simulated: SimulatedPatient | None = None
     expect: Expectation
 
     @model_validator(mode="after")
@@ -92,6 +100,9 @@ class Case(_Strict):
         target = self.expect.outcome.target
         if target is not None and target not in keys:
             msg = f"{self.id}: outcome target {target!r} is not a seed key {sorted(keys)}"
+            raise ValueError(msg)
+        if (self.tag == "simulated") != (self.simulated is not None):
+            msg = f"{self.id}: tag 'simulated' and a 'simulated' block go together"
             raise ValueError(msg)
         if any(not turns for turns in self.phrasings.values()):
             msg = f"{self.id}: every phrasing needs at least one opening message"
