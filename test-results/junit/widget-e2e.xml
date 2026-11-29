@@ -1,0 +1,16 @@
+<testsuites id="" name="" tests="6" failures="0" skipped="0" errors="0" time="55.550004">
+<testsuite name="e2e.spec.ts" timestamp="2026-11-29T17:42:23.618Z" hostname="chromium" tests="6" failures="0" skipped="0" time="54.915" errors="0">
+<testcase name="Riverbend Chat Widget — Full-Stack E2E &amp; WCAG 2.2 AA › embeds cleanly in a plain host HTML page with hostile CSS and zero Shadow DOM leakage" classname="e2e.spec.ts" time="0.381">
+</testcase>
+<testcase name="Riverbend Chat Widget — Full-Stack E2E &amp; WCAG 2.2 AA › enforces shared access code gate (wrong code, valid code, End chat re-prompt, zero storage, zero axe violations)" classname="e2e.spec.ts" time="0.905">
+</testcase>
+<testcase name="Riverbend Chat Widget — Full-Stack E2E &amp; WCAG 2.2 AA › completes booking, confirm, reschedule, cancel, and End Chat flows via keyboard only with zero axe-core violations" classname="e2e.spec.ts" time="28.735">
+</testcase>
+<testcase name="Riverbend Chat Widget — Full-Stack E2E &amp; WCAG 2.2 AA › renders degraded-mode banner and absorbs 409 turn_in_progress cleanly in browser" classname="e2e.spec.ts" time="0.472">
+</testcase>
+<testcase name="Riverbend Chat Widget — Full-Stack E2E &amp; WCAG 2.2 AA › renders supported Markdown (bold, list, code) in assistant bubbles and keeps user bubbles plain" classname="e2e.spec.ts" time="0.435">
+</testcase>
+<testcase name="Riverbend Chat Widget — Full-Stack E2E &amp; WCAG 2.2 AA › removes the Confirm card after a typed side question and still commits when Confirm is clicked immediately" classname="e2e.spec.ts" time="23.987">
+</testcase>
+</testsuite>
+</testsuites>
