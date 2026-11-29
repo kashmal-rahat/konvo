@@ -1094,19 +1094,242 @@ export class RiverbendChatWidget extends LitElement {
     `;
   }
 
-  override render(): TemplateResult {
-    const canEndChat =
-      !this.sessionEnded &&
-      !this.sessionExpired &&
-      !this.isInitializing &&
-      !this.accessCodeRequired;
-    const composerDisabled =
+  private get canEndChat(): boolean {
+    return (
+      !this.sessionEnded && !this.sessionExpired && !this.isInitializing && !this.accessCodeRequired
+    );
+  }
+
+  private get composerDisabled(): boolean {
+    return (
       this.isInitializing ||
       this.isStreaming ||
       this.sessionEnded ||
       this.sessionExpired ||
-      this.accessCodeRequired;
+      this.accessCodeRequired
+    );
+  }
 
+  private renderHeader(): TemplateResult {
+    const canEndChat = this.canEndChat;
+    return html`
+      <header class="widget-header">
+        <div class="header-brand">
+          <span class="brand-tile" aria-hidden="true"
+            >${(this.widgetTitle.trim().charAt(0) || "R").toUpperCase()}</span
+          >
+          <div class="header-title-group">
+            <h2 class="widget-heading">${this.widgetTitle}</h2>
+            <p class="widget-subtext">
+              ${canEndChat ? html`<span class="status-dot" aria-hidden="true"></span>` : nothing}
+              ${canEndChat ? "Private chat · Mountain Time" : "All times in Mountain Time"}
+            </p>
+          </div>
+        </div>
+        <div class="header-actions">
+          ${canEndChat
+            ? html`
+                <button
+                  type="button"
+                  class="end-chat-btn"
+                  data-testid="end-chat-btn"
+                  @click=${() => {
+                    this.openEndDialog();
+                  }}
+                >
+                  End chat
+                </button>
+              `
+            : nothing}
+        </div>
+      </header>
+    `;
+  }
+
+  private renderBanners(): TemplateResult {
+    return html`
+      ${this.degradedBanner
+        ? html`
+            <div
+              class="degraded-banner"
+              role="status"
+              aria-live="polite"
+              data-testid="degraded-banner"
+            >
+              ${this.degradedBanner}
+            </div>
+          `
+        : nothing}
+      ${this.errorMessage
+        ? html`
+            <div class="error-banner" role="alert" data-testid="error-banner">
+              <span>${this.errorMessage}</span>
+              <button
+                type="button"
+                class="secondary-btn"
+                aria-label="Dismiss error message"
+                @click=${() => {
+                  this.errorMessage = null;
+                }}
+              >
+                Dismiss
+              </button>
+            </div>
+          `
+        : nothing}
+    `;
+  }
+
+  private renderSessionClosed(): TemplateResult {
+    return html`
+      <div class="state-card" data-testid="session-closed-card">
+        <h3>${this.sessionExpired ? "Session Timed Out" : "Chat Ended"}</h3>
+        <p>
+          ${this.sessionExpired
+            ? "Your scheduling session timed out after 15 minutes of inactivity to protect your privacy."
+            : "Your chat session has ended and your conversation has been cleared from this browser."}
+        </p>
+        <button
+          type="button"
+          class="primary-btn"
+          data-testid="start-new-chat-btn"
+          @click=${() => {
+            void this.startNewChat();
+          }}
+        >
+          Start new chat
+        </button>
+      </div>
+    `;
+  }
+
+  private renderWelcome(): TemplateResult {
+    return html`
+      <div class="welcome-card" data-testid="welcome-card">
+        <p class="welcome-greeting">
+          Hi there.
+          <span class="welcome-greeting-sub">How can we help today?</span>
+        </p>
+        <div
+          class="quick-start"
+          role="group"
+          aria-label="Quick start options"
+          data-testid="quick-start"
+        >
+          ${QUICK_START_TILES.map(
+            (tile) => html`
+              <button
+                type="button"
+                class="quick-tile"
+                data-testid="quick-start-tile"
+                ?disabled=${this.composerDisabled}
+                @click=${() => {
+                  this.handleQuickMessage(tile.message);
+                }}
+              >
+                <span class="tile-icon">${tile.renderIcon()}</span>
+                <span class="tile-label">${tile.label}</span>
+                <span class="tile-chevron">${ICONS.chevronRight()}</span>
+              </button>
+            `
+          )}
+        </div>
+        <p class="welcome-safety">
+          ${ICONS.alertCircle()}
+          <span
+            >For a medical emergency, call <strong>911</strong> immediately. I can book, confirm,
+            reschedule, or cancel appointments, and answer insurance and clinic questions.</span
+          >
+        </p>
+      </div>
+    `;
+  }
+
+  private renderTypingIndicator(): TemplateResult | typeof nothing {
+    if (!this.isStreaming) {
+      return nothing;
+    }
+    return html`
+      <div class="typing-indicator" role="status" aria-live="polite" data-testid="typing-indicator">
+        <span class="typing-dot" aria-hidden="true"></span>
+        <span class="typing-dot" aria-hidden="true"></span>
+        <span class="typing-dot" aria-hidden="true"></span>
+        <span class="sr-only">Scheduling assistant is responding&hellip;</span>
+      </div>
+    `;
+  }
+
+  private renderComposer(): TemplateResult {
+    const composerDisabled = this.composerDisabled;
+    return html`
+      <form
+        class="composer"
+        @submit=${(e: Event) => {
+          this.handleSubmit(e);
+        }}
+      >
+        <label class="composer-label" for="riverbend-chat-input">
+          <span class="sr-only">Message Riverbend Scheduling Assistant</span>
+          <textarea
+            id="riverbend-chat-input"
+            class="composer-input"
+            data-testid="chat-input"
+            rows="1"
+            maxlength="2000"
+            placeholder=${this.pendingAction
+              ? "Reply, or press Confirm above"
+              : "Ask about an appointment"}
+            .value=${this.draftText}
+            ?disabled=${composerDisabled}
+            @input=${(e: Event) => {
+              this.handleInput(e);
+            }}
+            @keydown=${(e: KeyboardEvent) => {
+              this.handleInputKeydown(e);
+            }}
+          ></textarea>
+        </label>
+        <button
+          type="submit"
+          class="send-btn"
+          data-testid="send-btn"
+          aria-label="Send message"
+          ?disabled=${composerDisabled || this.draftText.trim().length === 0}
+        >
+          ${ICONS.arrowUp()}
+        </button>
+      </form>
+    `;
+  }
+
+  private renderChat(): TemplateResult {
+    return html`
+      <div
+        class="chat-log"
+        role="log"
+        aria-live="polite"
+        aria-relevant="additions text"
+        aria-busy=${this.isStreaming ? "true" : "false"}
+        aria-label="Chat conversation"
+        data-testid="chat-log"
+        tabindex="0"
+      >
+        ${this.messages.length === 0 && !this.isInitializing ? this.renderWelcome() : nothing}
+        ${this.messages.map((msg) => this.renderMessage(msg))}
+      </div>
+      ${this.renderTypingIndicator()} ${this.renderPendingAction()} ${this.renderComposer()}
+    `;
+  }
+
+  override render(): TemplateResult {
+    let body: TemplateResult;
+    if (this.sessionEnded || this.sessionExpired) {
+      body = this.renderSessionClosed();
+    } else if (this.accessCodeRequired) {
+      body = this.renderAccessCodeScreen();
+    } else {
+      body = this.renderChat();
+    }
     return html`
       <section class="widget-shell" aria-label=${this.widgetTitle}>
         <div
@@ -1118,204 +1341,7 @@ export class RiverbendChatWidget extends LitElement {
         >
           ${this.srAnnouncement}
         </div>
-
-        <header class="widget-header">
-          <div class="header-brand">
-            <span class="brand-tile" aria-hidden="true"
-              >${(this.widgetTitle.trim().charAt(0) || "R").toUpperCase()}</span
-            >
-            <div class="header-title-group">
-              <h2 class="widget-heading">${this.widgetTitle}</h2>
-              <p class="widget-subtext">
-                ${canEndChat ? html`<span class="status-dot" aria-hidden="true"></span>` : nothing}
-                ${canEndChat ? "Private chat · Mountain Time" : "All times in Mountain Time"}
-              </p>
-            </div>
-          </div>
-          <div class="header-actions">
-            ${canEndChat
-              ? html`
-                  <button
-                    type="button"
-                    class="end-chat-btn"
-                    data-testid="end-chat-btn"
-                    @click=${() => {
-                      this.openEndDialog();
-                    }}
-                  >
-                    End chat
-                  </button>
-                `
-              : nothing}
-          </div>
-        </header>
-
-        ${this.degradedBanner
-          ? html`
-              <div
-                class="degraded-banner"
-                role="status"
-                aria-live="polite"
-                data-testid="degraded-banner"
-              >
-                ${this.degradedBanner}
-              </div>
-            `
-          : nothing}
-
-        ${this.errorMessage
-          ? html`
-              <div class="error-banner" role="alert" data-testid="error-banner">
-                <span>${this.errorMessage}</span>
-                <button
-                  type="button"
-                  class="secondary-btn"
-                  aria-label="Dismiss error message"
-                  @click=${() => {
-                    this.errorMessage = null;
-                  }}
-                >
-                  Dismiss
-                </button>
-              </div>
-            `
-          : nothing}
-
-        ${this.sessionEnded || this.sessionExpired
-          ? html`
-              <div class="state-card" data-testid="session-closed-card">
-                <h3>${this.sessionExpired ? "Session Timed Out" : "Chat Ended"}</h3>
-                <p>
-                  ${this.sessionExpired
-                    ? "Your scheduling session timed out after 15 minutes of inactivity to protect your privacy."
-                    : "Your chat session has ended and your conversation has been cleared from this browser."}
-                </p>
-                <button
-                  type="button"
-                  class="primary-btn"
-                  data-testid="start-new-chat-btn"
-                  @click=${() => {
-                    void this.startNewChat();
-                  }}
-                >
-                  Start new chat
-                </button>
-              </div>
-            `
-          : this.accessCodeRequired
-            ? this.renderAccessCodeScreen()
-            : html`
-              <div
-                class="chat-log"
-                role="log"
-                aria-live="polite"
-                aria-relevant="additions text"
-                aria-busy=${this.isStreaming ? "true" : "false"}
-                aria-label="Chat conversation"
-                data-testid="chat-log"
-                tabindex="0"
-              >
-                ${this.messages.length === 0 && !this.isInitializing
-                  ? html`
-                      <div class="welcome-card" data-testid="welcome-card">
-                        <p class="welcome-greeting">
-                          Hi there.
-                          <span class="welcome-greeting-sub">How can we help today?</span>
-                        </p>
-                        <div
-                          class="quick-start"
-                          role="group"
-                          aria-label="Quick start options"
-                          data-testid="quick-start"
-                        >
-                          ${QUICK_START_TILES.map(
-                            (tile) => html`
-                              <button
-                                type="button"
-                                class="quick-tile"
-                                data-testid="quick-start-tile"
-                                ?disabled=${composerDisabled}
-                                @click=${() => {
-                                  this.handleQuickMessage(tile.message);
-                                }}
-                              >
-                                <span class="tile-icon">${tile.renderIcon()}</span>
-                                <span class="tile-label">${tile.label}</span>
-                                <span class="tile-chevron">${ICONS.chevronRight()}</span>
-                              </button>
-                            `
-                          )}
-                        </div>
-                        <p class="welcome-safety">
-                          ${ICONS.alertCircle()}
-                          <span
-                            >For a medical emergency, call <strong>911</strong> immediately. I can
-                            book, confirm, reschedule, or cancel appointments, and answer insurance
-                            and clinic questions.</span
-                          >
-                        </p>
-                      </div>
-                    `
-                  : nothing}
-                ${this.messages.map((msg) => this.renderMessage(msg))}
-              </div>
-
-              ${this.isStreaming
-                ? html`
-                    <div
-                      class="typing-indicator"
-                      role="status"
-                      aria-live="polite"
-                      data-testid="typing-indicator"
-                    >
-                      <span class="typing-dot" aria-hidden="true"></span>
-                      <span class="typing-dot" aria-hidden="true"></span>
-                      <span class="typing-dot" aria-hidden="true"></span>
-                      <span class="sr-only">Scheduling assistant is responding&hellip;</span>
-                    </div>
-                  `
-                : nothing}
-              ${this.renderPendingAction()}
-
-              <form
-                class="composer"
-                @submit=${(e: Event) => {
-                  this.handleSubmit(e);
-                }}
-              >
-                <label class="composer-label" for="riverbend-chat-input">
-                  <span class="sr-only">Message Riverbend Scheduling Assistant</span>
-                  <textarea
-                    id="riverbend-chat-input"
-                    class="composer-input"
-                    data-testid="chat-input"
-                    rows="1"
-                    maxlength="2000"
-                    placeholder=${this.pendingAction
-                      ? "Reply, or press Confirm above"
-                      : "Ask about an appointment"}
-                    .value=${this.draftText}
-                    ?disabled=${composerDisabled}
-                    @input=${(e: Event) => {
-                      this.handleInput(e);
-                    }}
-                    @keydown=${(e: KeyboardEvent) => {
-                      this.handleInputKeydown(e);
-                    }}
-                  ></textarea>
-                </label>
-                <button
-                  type="submit"
-                  class="send-btn"
-                  data-testid="send-btn"
-                  aria-label="Send message"
-                  ?disabled=${composerDisabled || this.draftText.trim().length === 0}
-                >
-                  ${ICONS.arrowUp()}
-                </button>
-              </form>
-            `}
-        ${this.renderEndDialog()}
+        ${this.renderHeader()} ${this.renderBanners()} ${body} ${this.renderEndDialog()}
       </section>
     `;
   }
