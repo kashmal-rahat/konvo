@@ -319,3 +319,26 @@ def test_case_validation_rejects_an_unknown_outcome_target() -> None:
     bad = {**BOOKING_CASE, "expect": {"outcome": {"kind": "cancelled", "target": "missing"}}}
     with pytest.raises(ValueError, match="not a seed key"):
         Case.model_validate(bad)
+
+
+@pytest.mark.unit
+def test_scripted_patient_picks_a_time_before_answering_a_code_mention() -> None:
+    """Smoke finding: an explanation mentioning a 'new confirmation code' next to offered
+    times made the patient send its code instead of choosing a time."""
+    from riverbend_evals.cases import Patient
+    from riverbend_evals.harness import next_patient_message
+
+    patient = Patient(code="7KQ4-M2XD", time_choice="The first time you offered works for me.")
+    reply = (
+        "Changing the type means a new booking with a new confirmation code. "
+        "Here are times on Tuesday: 8:00 AM MST, 9:30 AM MST."
+    )
+    message = next_patient_message(
+        patient,
+        reply=reply,
+        open_proposal=False,
+        confirm_sent=False,
+        offered_slots_this_turn=True,
+        given={},
+    )
+    assert message == patient.time_choice

@@ -161,6 +161,10 @@ def next_patient_message(
         given[key] = given.get(key, 0) + 1
         return message
 
+    # When the agent has just offered times, choosing one comes first (an explanation that
+    # mentions a "new confirmation code" is not a request for the patient's code).
+    if offered_slots_this_turn and (message := once("time", patient.time_choice, limit=3)):
+        return message
     if _ASKS_CODE.search(reply) and patient.code and (message := once("code", patient.code)):
         return message
     if _ASKS_IDENTITY.search(reply) and (
@@ -169,9 +173,7 @@ def next_patient_message(
         return message
     if _ASKS_TYPE.search(reply) and (message := once("type", patient.appointment_type)):
         return message
-    if (offered_slots_this_turn or _ASKS_TIME.search(reply)) and (
-        message := once("time", patient.time_choice, limit=3)
-    ):
+    if _ASKS_TIME.search(reply) and (message := once("time", patient.time_choice, limit=3)):
         return message
     return None
 
