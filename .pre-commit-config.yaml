@@ -13,7 +13,7 @@ repos:
         types: [python]
       - id: mypy
         name: mypy strict
-        entry: uv run mypy --strict packages services tests
+        entry: uv run mypy --strict packages services tests evals
         language: system
         pass_filenames: false
         types: [python]

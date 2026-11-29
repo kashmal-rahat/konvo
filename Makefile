@@ -20,7 +20,7 @@ lint:
 	@if [ -f web/chat-widget/package.json ]; then cd web/chat-widget && npm run lint; fi
 
 typecheck:
-	uv run mypy --strict packages services tests
+	uv run mypy --strict packages services tests evals
 	@if [ -f web/chat-widget/package.json ]; then cd web/chat-widget && npx tsc --noEmit; fi
 
 security:

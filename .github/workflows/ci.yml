@@ -45,7 +45,7 @@ jobs:
         run: uv run ruff format --check .
 
       - name: Mypy strict typecheck
-        run: uv run mypy --strict packages services tests
+        run: uv run mypy --strict packages services tests evals
 
       - name: Import-linter architectural boundaries
         run: uv run lint-imports
