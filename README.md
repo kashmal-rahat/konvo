@@ -38,7 +38,7 @@ Things to try: "Book a follow-up visit next Thursday", "Do you take Blue Cross?"
 
 Optional: `actionlint` and `gitleaks` on your `PATH` for `make lint` and `make security`; `terraform` and `gcloud` only to deploy to your own GCP project.
 
-**Colima users:** the PostgreSQL tests use Testcontainers, which needs these two variables:
+**Colima users:** clone the repository somewhere under your home directory. Colima shares only `$HOME` with its VM, so from elsewhere (for example `/tmp`) Compose mounts the database init script as an empty folder and `make up` fails with `database "agent_sessions" does not exist`. The PostgreSQL tests use Testcontainers, which also needs these two variables:
 
 ```bash
 export DOCKER_HOST="unix://$HOME/.colima/default/docker.sock"

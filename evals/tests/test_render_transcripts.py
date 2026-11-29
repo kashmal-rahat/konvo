@@ -10,6 +10,7 @@ import pytest
 from riverbend_evals.render_transcripts import (
     SELECTIONS,
     TranscriptError,
+    main,
     parse_transcript,
     pick_run,
     render_all,
@@ -182,3 +183,59 @@ def test_committed_transcripts_match_the_committed_eval_results(tmp_path: Path) 
         assert (COMMITTED_TRANSCRIPTS / name).read_text(encoding="utf-8") == (
             tmp_path / name
         ).read_text(encoding="utf-8"), f"transcripts/{name} is stale; run `make transcripts`"
+
+
+def test_parse_keeps_multi_line_patient_text_and_ignores_stray_lines() -> None:
+    text = "\n".join(
+        [
+            "PATIENT: first line",
+            "second line",
+            "  [tool call] a({})",
+            "  [tool call] b({})",
+            "  [tool result] a: {'status': 'ok'}",
+            "stray line after a tool result",
+            "ASSISTANT: done",
+        ]
+    )
+    turn = parse_transcript(text)[0]
+    assert turn.patient == "first line\nsecond line"
+    assert [(s.call, s.result) for s in turn.steps] == [
+        ("a({})", "{'status': 'ok'}"),
+        ("b({})", None),
+    ]
+    assert turn.assistant == "done"
+
+
+def test_render_shows_unmatched_results_and_runs_without_a_model(tmp_path: Path) -> None:
+    uneven = "\n".join(
+        [
+            "PATIENT: I have chest pain right now",
+            "  [tool call] lonely({})",
+            "  [tool result] orphan: {'status': 'ok'}",
+            "ASSISTANT: Call 911.",
+        ]
+    )
+    runs = [_run(s.item_id) for s in SELECTIONS]
+    runs[0] = _run(SELECTIONS[0].item_id, transcript=uneven, models=[], judge=[])
+    render_all(_results(runs), tmp_path)
+    text = (tmp_path / f"01-{SELECTIONS[0].slug}.md").read_text(encoding="utf-8")
+    assert "→ lonely({})\n← orphan: {'status': 'ok'}" in text
+    assert "none (answered before the model" in text
+    assert "judge criteria" not in text
+
+
+def test_main_renders_from_a_results_file_and_refuses_the_access_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    results_path = tmp_path / "results.json"
+    results_path.write_text(json.dumps(_results()), encoding="utf-8")
+    out = tmp_path / "out"
+    monkeypatch.delenv("CHAT_ACCESS_CODE", raising=False)
+    monkeypatch.delenv("E2E_ACCESS_CODE", raising=False)
+    assert main(["--results", str(results_path), "--out", str(out)]) == 0
+    assert (out / "README.md").exists()
+    assert "wrote " in capsys.readouterr().out
+
+    monkeypatch.setenv("CHAT_ACCESS_CODE", "Done.")
+    with pytest.raises(TranscriptError, match="forbidden"):
+        main(["--results", str(results_path), "--out", str(tmp_path / "blocked")])
