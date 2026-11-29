@@ -429,3 +429,61 @@ async def test_stub_llm_more_times_pages_the_last_availability_search() -> None:
         more_ids = {s["slot_id"] for s in more_slots[-1]["slots"]}
         assert more_ids
         assert more_ids.isdisjoint(first_ids)
+
+
+@pytest.mark.unit
+def test_stub_llm_more_times_only_pages_a_successful_search_with_a_cursor() -> None:
+    """F-08 edge cases: no earlier search, a failed search, or a last page give no page args."""
+    from conversation_gateway.stub_llm import _latest_availability_page
+
+    def _req(*responses: dict[str, Any]) -> LlmRequest:
+        contents: list[types.Content] = [
+            types.Content(role="user", parts=[types.Part.from_text(text="Lab work please")])
+        ]
+        for idx, resp in enumerate(responses):
+            call_id = f"c{idx}"
+            contents.append(
+                types.Content(
+                    role="model",
+                    parts=[
+                        types.Part(
+                            function_call=types.FunctionCall(
+                                id=call_id,
+                                name="find_available_slots",
+                                args={"type_id": "lab-work"},
+                            )
+                        )
+                    ],
+                )
+            )
+            contents.append(
+                types.Content(
+                    role="user",
+                    parts=[
+                        types.Part(
+                            function_response=types.FunctionResponse(
+                                id=call_id, name="find_available_slots", response=resp
+                            )
+                        )
+                    ],
+                )
+            )
+        return LlmRequest(contents=contents)
+
+    assert _latest_availability_page(_req()) is None
+    assert (
+        _latest_availability_page(_req({"status": "error", "code": "invalid_date_range"})) is None
+    )
+    assert _latest_availability_page(_req({"status": "ok", "next_cursor": None})) is None
+    paged = _latest_availability_page(_req({"status": "ok", "next_cursor": "cur-1"}))
+    assert paged == {"type_id": "lab-work", "cursor": "cur-1"}
+
+
+@pytest.mark.unit
+async def test_stub_llm_more_times_without_an_earlier_search_falls_back_to_greeting() -> None:
+    app = _make_gateway_app()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN) as client:
+        await client.post("/v1/chat/sessions", headers={"Origin": ORIGIN})
+        events = await _send_text(client, "Show me more times")
+        assert not [p for name, p in events if name == "slots"]
+        assert "scheduling assistant" in "".join(p["text"] for name, p in events if name == "token")
