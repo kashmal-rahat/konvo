@@ -123,3 +123,26 @@ async def test_gemini_backend_retries_rate_limits_with_backoff() -> None:
     backend._init_for_tests(models=flaky, backoff_seconds=0.0)
     assert '"yes"' in await backend.complete(system="s", prompt="p")
     assert flaky.calls == 3
+
+
+@pytest.mark.unit
+async def test_judging_starts_only_after_every_conversation_finished() -> None:
+    events: list[str] = []
+
+    class OrderJudge:
+        async def complete(self, *, system: str, prompt: str) -> str:
+            _ = system, prompt
+            events.append("judge")
+            return json.dumps({"answer": "yes"})
+
+    base = _factory(0)
+
+    def factory() -> AgentOverrides:
+        events.append("conversation")
+        return base()
+
+    items = expand_items([Case.model_validate(FAQ_CASE)])
+    results = await run_suite(items, overrides_factory=factory, judge_backend=OrderJudge(), runs=3)
+    assert [r.outcome for r in results] == ["pass"] * 3
+    first_judge = events.index("judge")
+    assert events[:first_judge] == ["conversation"] * 3

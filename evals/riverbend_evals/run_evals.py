@@ -92,6 +92,7 @@ async def _run(args: argparse.Namespace) -> int:
         judge_backend=judge_backend,
         concurrency=args.concurrency,
         runs=args.runs,
+        infra_retry_wait_seconds=30.0,
     )
     gate = evaluate_gate([r.to_record() for r in results])
     out_dir = Path(args.out)
@@ -135,7 +136,7 @@ def main() -> None:
     parser.add_argument("command", nargs="?", default="run", choices=["run", "calibrate"])
     parser.add_argument("--only", action="append", default=[], help="item id substring or glob")
     parser.add_argument("--runs", type=int, default=None, help="override repeats (smoke runs)")
-    parser.add_argument("--concurrency", type=int, default=4)
+    parser.add_argument("--concurrency", type=int, default=2)
     parser.add_argument("--out", default=str(DEFAULT_OUT))
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")

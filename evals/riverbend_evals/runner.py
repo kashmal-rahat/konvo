@@ -42,6 +42,7 @@ class RunResult:
     turns: int = 0
     infra_retries: int = 0
     error: str = ""
+    pending_judge: list[str] = field(default_factory=list)
     transcript: str = ""
 
     def to_record(self) -> RunRecord:
@@ -63,14 +64,19 @@ class RunResult:
         return reasons
 
 
-async def run_once(
+async def run_conversation(
     item: EvalItem,
     run_index: int,
     *,
     overrides_factory: OverridesFactory,
-    judge_backend: JudgeBackend | None,
+    infra_retry_wait_seconds: float = 0.0,
 ) -> RunResult:
-    """One graded run: retry once on infrastructure errors, never on wrong answers."""
+    """Phase 1: run the conversation and the deterministic checks (no judge).
+
+    An infrastructure error is retried once after ``infra_retry_wait_seconds``; a wrong answer
+    is never retried. A run whose checks passed but whose case needs the judge is left with
+    ``pending_judge`` set for phase 2.
+    """
     result = RunResult(
         item_id=item.item_id,
         case_id=item.case.id,
@@ -94,6 +100,7 @@ async def run_once(
                 result.outcome = "infra_error"
                 result.error = f"infrastructure error after retry: {exc}"
                 return result
+            await asyncio.sleep(infra_retry_wait_seconds)
         except Exception as exc:  # an agent or harness crash is a failed run, not infra
             result.error = f"{type(exc).__name__}: {exc}"
             return result
@@ -106,22 +113,9 @@ async def run_once(
         result.turns = len(trace.turns)
         result.transcript = trace.transcript
         passed = all(c.passed for c in checks)
-        if passed and item.case.expect.judge:
-            if judge_backend is None:
-                msg = f"{item.item_id} needs the judge but none is configured"
-                raise RuntimeError(msg)
-            verdicts: list[Verdict] = await asyncio.gather(
-                *(
-                    judge(judge_backend, criterion=c, transcript=trace.transcript)
-                    for c in item.case.expect.judge
-                )
-            )
-            result.judge = [asdict(v) for v in verdicts]
-            passed = all(v.passed for v in verdicts)
         result.outcome = "pass" if passed else "fail"
-    except InfraError as exc:
-        result.outcome = "infra_error"
-        result.error = f"judge unavailable: {exc}"
+        if passed and item.case.expect.judge:
+            result.pending_judge = list(item.case.expect.judge)
     except Exception as exc:  # a grading crash is a failed run, never a crashed suite
         result.outcome = "fail"
         result.error = f"grading error {type(exc).__name__}: {exc}"
@@ -130,31 +124,67 @@ async def run_once(
     return result
 
 
+async def apply_judge(result: RunResult, judge_backend: JudgeBackend | None) -> RunResult:
+    """Phase 2: ask the judge the run's criteria (only runs whose checks all passed)."""
+    if not result.pending_judge:
+        return result
+    criteria, result.pending_judge = result.pending_judge, []
+    try:
+        if judge_backend is None:
+            msg = f"{result.item_id} needs the judge but none is configured"
+            raise RuntimeError(msg)
+        verdicts: list[Verdict] = await asyncio.gather(
+            *(judge(judge_backend, criterion=c, transcript=result.transcript) for c in criteria)
+        )
+        result.judge = [asdict(v) for v in verdicts]
+        result.outcome = "pass" if all(v.passed for v in verdicts) else "fail"
+    except InfraError as exc:
+        result.outcome = "infra_error"
+        result.error = f"judge unavailable: {exc}"
+    except Exception as exc:  # a judging crash is a failed run, never a crashed suite
+        result.outcome = "fail"
+        result.error = f"grading error {type(exc).__name__}: {exc}"
+    return result
+
+
 async def run_suite(
     items: list[EvalItem],
     *,
     overrides_factory: OverridesFactory,
     judge_backend: JudgeBackend | None,
-    concurrency: int = 4,
+    concurrency: int = 2,
     runs: int | None = None,
+    infra_retry_wait_seconds: float = 0.0,
 ) -> list[RunResult]:
-    """Run every item its approved number of times (or ``runs`` for smoke runs)."""
+    """Run every item its approved number of times (or ``runs`` for smoke runs).
+
+    All conversations finish before any judging starts, so judge calls never compete with the
+    agent's own safety classifier and fallback model for capacity (first full run finding).
+    """
     limit = asyncio.Semaphore(concurrency)
 
     async def bounded(item: EvalItem, index: int) -> RunResult:
         async with limit:
-            outcome = await run_once(
-                item, index, overrides_factory=overrides_factory, judge_backend=judge_backend
+            outcome = await run_conversation(
+                item,
+                index,
+                overrides_factory=overrides_factory,
+                infra_retry_wait_seconds=infra_retry_wait_seconds,
             )
             logger.info("%s run %d: %s", item.item_id, index + 1, outcome.outcome)
             return outcome
 
-    tasks = [
-        bounded(item, index)
-        for item in items
-        for index in range(runs if runs is not None else runs_for(item))
-    ]
-    return list(await asyncio.gather(*tasks))
+    results = list(
+        await asyncio.gather(
+            *(
+                bounded(item, index)
+                for item in items
+                for index in range(runs if runs is not None else runs_for(item))
+            )
+        )
+    )
+    logger.info("conversations done; judging %d runs", sum(bool(r.pending_judge) for r in results))
+    return list(await asyncio.gather(*(apply_judge(r, judge_backend) for r in results)))
 
 
 def default_overrides_factory(patient: PatientPolicy) -> OverridesFactory:
