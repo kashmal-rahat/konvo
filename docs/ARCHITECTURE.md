@@ -174,3 +174,28 @@ All secrets live in Secret Manager. Rotate by adding a new version and redeployi
 - **Chat access code (`CHAT_ACCESS_CODE`):** new chats need the new code at once. Chats already open carry on until they end or idle out (15 minutes), because the code is checked only when a chat starts. Share the new code with testers separately.
 - **`HASH_HMAC_KEY`:** every keyed hash changes, so active lockout windows reset, idempotency keys still in flight can no longer be matched, and pending bookings awaiting a yes (at most 10 minutes old) are refused on confirm and must be proposed again ([ADR-009](adr/ADR-009-pending-action-pii-sealing.md)). Rotate at a quiet time.
 - **`SLOT_TOKEN_HMAC_KEY`, `APPOINTMENT_TOKEN_HMAC_KEY`:** slots offered and verification tokens issued before the rotation stop working; patients pick a time again or verify again. Both expire within 15 minutes anyway.
+
+## Production path (described, not built)
+
+v1 is deliberately small: one GCP project, Terraform applies by hand, images pinned by digest. These are the next steps before real patients and real traffic, in rough order. The compliance gates are listed in [SECURITY_AND_COMPLIANCE.md](SECURITY_AND_COMPLIANCE.md#before-real-patient-data).
+
+**Delivery**
+- An automated `deploy.yml`: build once; attach an SBOM and SLSA v1 Build L3 provenance (GitHub OIDC with `actions/attest-build-provenance`); deploy by digest as a zero-traffic tagged revision (`gcloud run deploy --no-traffic --tag`); smoke-test the tag's URL; then shift traffic. Rolling back is routing traffic to the previous revision.
+- Binary Authorization, so only images with verified provenance can run.
+- The deploy identity stays least-privilege. The custom `riverbendCloudRunDeployer` role already omits `run.routes.invoke` and `run.jobs.run`; in the pipeline, `run.jobs.run` is granted only on the two migration jobs.
+
+**Network and edge**
+- A network layer in front of `scheduling-api` (internal-only ingress or Private Service Connect). This is a Terraform-only change with no application changes, and it is recommended before real patient data ([ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)).
+- An external HTTPS load balancer on the hospital's domain, with Cloud Armor (WAF and edge rate limits) and Cloud CDN for the widget.
+- VPC Service Controls and Private Service Connect for Google APIs (these need a GCP Organization), and CMEK if the hospital requires customer-managed keys (on Cloud SQL that means a new instance).
+
+**Scale and resilience**
+- `enable_sql_ha=true` for a regional, high-availability Cloud SQL instance. It was applied and failed over live on 2026-11-28, then switched off to save cost. The SLO targets rise with it to 99.9% (API) and 99.5% (chat turns).
+- Rate limits and circuit-breaker state shared across instances, instead of per instance.
+- k6 load tests for the latency SLOs. Booking contention is already proven by the parallel-race test.
+
+**Access**
+- reCAPTCHA Enterprise at session creation was dropped because the access code already gates the chat. Add it back, with a live test, if the chat is ever opened without a code ([ADR-011](adr/ADR-011-shared-chat-access-code.md)).
+- Beyond the shared code: per-person invite codes, Identity-Aware Proxy for staff testers, or real patient sign-in.
+
+**Part 2: voice.** A voice channel that reuses the agent's tools, policy and state unchanged ([ADR-003](adr/ADR-003-cascade-live-callbacks.md)).

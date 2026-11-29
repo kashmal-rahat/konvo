@@ -3,7 +3,7 @@
 * **Status:** Accepted (approved by project owner, 2026-11-27)
 * **Date:** 2026-11-27
 * **Deciders:** Project Owner, Engineering
-* **Related Docs:** `docs/PLAN.md` §5.3 & §5.5, `docs/MILESTONES.md` M5 & M7, `docs/RUNBOOK.md` (M11)
+* **Related Docs:** `docs/PLAN.md` §5.3 & §5.5, `docs/MILESTONES.md` M5 & M7, `docs/ARCHITECTURE.md` ("Rotating secrets")
 
 ## Context and Problem Statement
 

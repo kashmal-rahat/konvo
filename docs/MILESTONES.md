@@ -371,6 +371,7 @@ M1 (Repo, Seed, Contracts, CI)
   * a "containerised `make test`" (no such container exists, and the tests need Docker for Testcontainers and compose);
   * the optional `stream_text_turn` refactor (already done in `95e7068`) and moving the routes into router modules;
   * re-running the live evals (not needed, because no agent code or prompts change).
+* **Added after owner review (2026-11-29):** `docs/SECURITY_AND_COMPLIANCE.md` (HIPAA safeguard mapping), a restructured README, `ai-threads/README.md`, and a short "Production path" section in ARCHITECTURE (many docs already pointed to it).
 * **Files / modules touched:**
   * `README.md`, `docs/ARCHITECTURE.md`, `docs/ASSUMPTIONS.md`, `docs/API.md`
   * `docs/adr/ADR-005-gemini-location.md`, `docs/adr/ADR-007-baa-and-zero-data-retention.md`, `docs/PLAN.md` (§9.2, §9.3)
