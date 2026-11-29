@@ -20,13 +20,44 @@ from riverbend_agent.tools._common import (
     map_api_error,
     parse_iso_date,
 )
-from riverbend_contracts import ErrorCode, SearchAppointmentsRequest
+from riverbend_contracts import (
+    ErrorCode,
+    SearchAppointmentsRequest,
+    is_valid_confirmation_code,
+    normalize_confirmation_code,
+)
 
 ToolFunc = Callable[..., Awaitable[dict[str, Any]]]
 
 
 def build_verification_tools(deps: ToolDependencies) -> list[ToolFunc]:
     """Create the verify_patient tool."""
+
+    def _not_found(tool_context: ToolContext, *, malformed_code: bool) -> dict[str, Any]:
+        failed = increment_failed_verifications(tool_context.state)
+        handoff_recommended = failed >= deps.settings.max_verification_failures_before_handoff
+        if handoff_recommended:
+            message = (
+                "No matching appointment was found after multiple attempts. "
+                "Offer to hand off to clinic staff."
+            )
+        elif malformed_code:
+            message = (
+                "That is not a valid confirmation code: codes have 8 letters and digits "
+                "(for example 7KQ4-M2XD). Ask the patient to check it, or to verify with "
+                "their full name and date of birth instead."
+            )
+        else:
+            message = (
+                "No matching appointment was found. Please double-check the "
+                "confirmation code or patient name and date of birth."
+            )
+        return {
+            "status": "not_found",
+            "failed_attempts": failed,
+            "handoff_recommended": handoff_recommended,
+            "message": message,
+        }
 
     async def verify_patient(
         tool_context: ToolContext,
@@ -61,6 +92,17 @@ def build_verification_tools(deps: ToolDependencies) -> list[ToolFunc]:
                     "message": "patient_dob must be a valid date in YYYY-MM-DD format.",
                 }
 
+        # A code-only attempt that is still malformed after normalization is a failed
+        # verification attempt like any wrong code, so it counts toward the handoff (F-09).
+        # The API is not called: there is nothing it could match.
+        code_only = cleaned_code is not None and cleaned_name is None and parsed_dob is None
+        if (
+            code_only
+            and cleaned_code is not None
+            and not is_valid_confirmation_code(normalize_confirmation_code(cleaned_code))
+        ):
+            return _not_found(tool_context, malformed_code=True)
+
         try:
             search_req = SearchAppointmentsRequest(
                 code=cleaned_code,
@@ -90,22 +132,7 @@ def build_verification_tools(deps: ToolDependencies) -> list[ToolFunc]:
             return map_api_error(exc)
 
         if not response.results:
-            failed = increment_failed_verifications(tool_context.state)
-            handoff_recommended = failed >= deps.settings.max_verification_failures_before_handoff
-            return {
-                "status": "not_found",
-                "failed_attempts": failed,
-                "handoff_recommended": handoff_recommended,
-                "message": (
-                    "No matching appointment was found after multiple attempts. "
-                    "Offer to hand off to clinic staff."
-                    if handoff_recommended
-                    else (
-                        "No matching appointment was found. Please double-check the "
-                        "confirmation code or patient name and date of birth."
-                    )
-                ),
-            }
+            return _not_found(tool_context, malformed_code=False)
 
         reset_failed_verifications(tool_context.state)
         appointments_out: list[dict[str, Any]] = []

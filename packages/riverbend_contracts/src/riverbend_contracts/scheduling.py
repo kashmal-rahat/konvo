@@ -13,6 +13,23 @@ from riverbend_contracts.enums import AppointmentStatus, AppointmentTypeId, Hand
 
 CONFIRMATION_CODE_PATTERN = r"^[0-9A-HJKMNP-TV-Z]{8}$"
 _CODE_SEPARATOR_RE = re.compile(r"[\s-]+")
+_CONFIRMATION_CODE_RE = re.compile(CONFIRMATION_CODE_PATTERN)
+# Crockford Base32 decoding of characters patients commonly type instead of 0 and 1.
+_CROCKFORD_LOOK_ALIKES = str.maketrans({"O": "0", "I": "1", "L": "1"})
+
+
+def normalize_confirmation_code(value: str) -> str:
+    """Normalize a patient-typed confirmation code: drop spaces/hyphens, uppercase, decode O/I/L.
+
+    Issued codes never contain I, L, O or U, so decoding the look-alikes cannot turn one
+    real code into another.
+    """
+    return _CODE_SEPARATOR_RE.sub("", value).upper().translate(_CROCKFORD_LOOK_ALIKES)
+
+
+def is_valid_confirmation_code(value: str) -> bool:
+    """Return True if an already-normalized value is a well-formed confirmation code."""
+    return _CONFIRMATION_CODE_RE.fullmatch(value) is not None
 
 
 class PatientInput(BaseModel):
@@ -114,9 +131,9 @@ class SearchAppointmentsRequest(BaseModel):
     @field_validator("code", mode="before")
     @classmethod
     def normalize_confirmation_code(cls, value: object) -> object:
-        """Normalize user-entered confirmation codes (strip spaces/hyphens, uppercase)."""
+        """Normalize user-entered confirmation codes (spaces/hyphens, case, O/I/L look-alikes)."""
         if isinstance(value, str):
-            return _CODE_SEPARATOR_RE.sub("", value).upper()
+            return normalize_confirmation_code(value)
         return value
 
     @model_validator(mode="after")

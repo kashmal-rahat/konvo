@@ -60,6 +60,8 @@ from riverbend_contracts.scheduling import (
     RescheduleAppointmentRequest,
     SearchAppointmentsRequest,
     SearchAppointmentsResponse,
+    is_valid_confirmation_code,
+    normalize_confirmation_code,
 )
 
 __all__ = [
@@ -114,4 +116,6 @@ __all__ = [
     "SearchAppointmentsRequest",
     "SearchAppointmentsResponse",
     "SeedData",
+    "is_valid_confirmation_code",
+    "normalize_confirmation_code",
 ]

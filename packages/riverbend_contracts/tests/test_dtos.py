@@ -154,6 +154,10 @@ def test_search_appointments_request_requires_either_code_or_name_and_dob() -> N
         ("7KQ4M2XD", "7KQ4M2XD"),
         ("7kq4-m2xd", "7KQ4M2XD"),
         ("  7kq4 m2xd  ", "7KQ4M2XD"),
+        # Crockford decoding of look-alikes a patient may type (F-09): O->0, I/L->1
+        ("7KQ4-M2XO", "7KQ4M2X0"),
+        ("7kq4m2xi", "7KQ4M2X1"),
+        ("7KQ4 M2XL", "7KQ4M2X1"),
     ],
 )
 def test_confirmation_code_normalizes_crockford_base32_on_search(
@@ -178,9 +182,12 @@ def test_confirmation_code_normalizes_crockford_base32_on_search(
     ],
 )
 def test_confirmation_code_rejects_invalid_crockford_base32(bad_code: str) -> None:
-    with pytest.raises(ValidationError):
-        SearchAppointmentsRequest(code=bad_code)
+    # Patient-typed search input decodes the I/L/O look-alikes; every other bad code is rejected.
+    if bad_code[-1] not in "ILO":
+        with pytest.raises(ValidationError):
+            SearchAppointmentsRequest(code=bad_code)
 
+    # Server-issued codes stay strict: a look-alike letter is never a valid stored code.
     with pytest.raises(ValidationError):
         AppointmentSummary(
             id=uuid4(),

@@ -175,6 +175,50 @@ async def test_catalog_insurance_clinic_info_and_handoff_tools(
 
 
 @respx.mock
+async def test_verify_patient_counts_malformed_codes_and_decodes_look_alikes(
+    frozen_clock: FixedClock,
+    sealer: PendingActionSealer,
+    local_settings: AgentSettings,
+    fake_ctx: FakeContext,
+) -> None:
+    """F-09: a code-only attempt that is still not a valid code counts toward the 3-strike
+    handoff (without calling the API), and O/I/L look-alikes are decoded before lookup."""
+    search_route = respx.post(f"{BASE_URL}/v1/appointments:search").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "appointment": make_appointment_payload(),
+                        "verification_token": "tok-verified-1",
+                        "verification_token_expires_at": make_token_expiry(),
+                    }
+                ]
+            },
+        )
+    )
+    async with SchedulingApiClient(
+        base_url=BASE_URL, id_token_provider=NoopIdTokenProvider()
+    ) as client:
+        tools = _tool_map(client=client, clock=frozen_clock, sealer=sealer, settings=local_settings)
+
+        outcomes = [
+            await tools["verify_patient"](confirmation_code=bad, tool_context=fake_ctx)
+            for bad in ("7KQ4-M2XU", "7KQ4M2X", "ABCD-EFGH-1")
+        ]
+        assert [o["status"] for o in outcomes] == ["not_found"] * 3
+        assert [o["failed_attempts"] for o in outcomes] == [1, 2, 3]
+        assert [o["handoff_recommended"] for o in outcomes] == [False, False, True]
+        assert search_route.call_count == 0
+
+        ok = await tools["verify_patient"](confirmation_code="7kq4-m2xo", tool_context=fake_ctx)
+        assert ok["status"] == "ok"
+        assert search_route.call_count == 1
+        sent = json.loads(search_route.calls.last.request.content)
+        assert sent["code"] == "7KQ4M2X0"
+
+
+@respx.mock
 async def test_verify_patient_stores_tokens_never_pii_and_tracks_failures(
     frozen_clock: FixedClock,
     sealer: PendingActionSealer,
