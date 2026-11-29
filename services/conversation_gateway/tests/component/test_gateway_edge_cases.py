@@ -1074,7 +1074,7 @@ async def test_gateway_turn_outcomes_r2_r3_r5_r6_edge_paths(
                             types.Part.from_function_call(
                                 name="propose_booking",
                                 args={
-                                    "slot_id": slot.slot_id,
+                                    "slot_ref": slot.slot_id,
                                     "patient_name": "Jane Doe",
                                     "patient_dob": "1985-04-12",
                                 },

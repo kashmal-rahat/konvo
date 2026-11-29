@@ -24,6 +24,7 @@ from riverbend_agent.state import (
     clear_verification_token,
     get_channel,
     get_temp_user_message_text,
+    resolve_slot_ref,
     set_pending_action,
 )
 from riverbend_agent.tools._common import parse_uuid
@@ -162,20 +163,22 @@ def _verification_gate(
 def _slot_gate(
     tool_name: str, args: dict[str, Any], tool_context: ToolContext
 ) -> dict[str, Any] | None:
-    """2. Offered-slot & scope gate (defense in depth alongside tools + API)."""
+    """2. Offered-slot & scope gate (resolves short slot_ref -> signed slot_id server-side)."""
     if tool_name not in _SLOT_SCOPED_TOOLS:
         return None
-    raw_slot_id = args.get("slot_id")
-    if not isinstance(raw_slot_id, str):
+    raw_slot_ref = args.get("slot_ref")
+    if not isinstance(raw_slot_ref, str):
         return None
     for_appt = None
     if tool_name in {"propose_reschedule", "propose_replacement"}:
         raw_id = args.get("appointment_id")
         if isinstance(raw_id, str):
             for_appt = parse_uuid(raw_id)
+    resolved = resolve_slot_ref(tool_context.state, raw_slot_ref)
+    resolved_slot_id = resolved.slot_id if resolved is not None else raw_slot_ref
     slot_decision = check_slot_offered(
         tool_context.state,
-        slot_id=raw_slot_id,
+        slot_id=resolved_slot_id,
         for_appointment_id=for_appt,
     )
     if slot_decision.allowed:

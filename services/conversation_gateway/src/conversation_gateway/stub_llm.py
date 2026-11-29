@@ -189,12 +189,12 @@ def _match_offered_slot(
     text: str,
     offered_slots: list[dict[str, Any]],
 ) -> dict[str, Any] | None:
-    """Match an explicit slot_id or a human-readable display_label from offered slots."""
+    """Match an explicit slot_id/slot_ref or a human-readable display_label from offered slots."""
     slot_id_match = _SLOT_ID_RE.search(text)
     if slot_id_match:
         target_id = slot_id_match.group(1)
         for slot in offered_slots:
-            if slot.get("slot_id") == target_id:
+            if slot.get("slot_id") == target_id or slot.get("slot_ref") == target_id:
                 return slot
         return None
 
@@ -475,11 +475,11 @@ class StubChatLlm(BaseLlm):
         patient_name, patient_dob = _extract_name_and_dob(user_text)
 
         if matched_slot is not None:
-            slot_id = str(matched_slot["slot_id"])
+            slot_ref = str(matched_slot.get("slot_ref") or matched_slot["slot_id"])
             if slots_for_appt_id:
                 yield _tool_call_response(
                     "propose_reschedule",
-                    {"appointment_id": slots_for_appt_id, "slot_id": slot_id},
+                    {"appointment_id": slots_for_appt_id, "slot_ref": slot_ref},
                     "stub-propose-resched-1",
                 )
                 return
@@ -487,7 +487,7 @@ class StubChatLlm(BaseLlm):
                 yield _tool_call_response(
                     "propose_booking",
                     {
-                        "slot_id": slot_id,
+                        "slot_ref": slot_ref,
                         "patient_name": patient_name,
                         "patient_dob": patient_dob,
                     },
@@ -511,7 +511,7 @@ class StubChatLlm(BaseLlm):
                 yield _tool_call_response(
                     "propose_booking",
                     {
-                        "slot_id": str(prior_slot["slot_id"]),
+                        "slot_ref": str(prior_slot.get("slot_ref") or prior_slot["slot_id"]),
                         "patient_name": patient_name,
                         "patient_dob": patient_dob,
                     },

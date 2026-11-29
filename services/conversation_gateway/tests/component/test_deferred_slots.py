@@ -182,8 +182,8 @@ class _FindAndProposeRescheduleLlm(BaseLlm):
                     ):
                         slots = part.function_response.response.get("slots") or []
                         if slots:
-                            self.found_slot_id = str(slots[0]["slot_id"])
-            slot_arg = "slot:v1:not-an-offered-slot" if self.fail_propose else self.found_slot_id
+                            self.found_slot_id = str(slots[0]["slot_ref"])
+            slot_arg = "S999" if self.fail_propose else self.found_slot_id
             yield LlmResponse(
                 content=types.Content(
                     role="model",
@@ -192,7 +192,7 @@ class _FindAndProposeRescheduleLlm(BaseLlm):
                             function_call=types.FunctionCall(
                                 id="fc-propose",
                                 name="propose_reschedule",
-                                args={"appointment_id": self.appt_id, "slot_id": slot_arg},
+                                args={"appointment_id": self.appt_id, "slot_ref": slot_arg},
                             )
                         )
                     ],
@@ -323,12 +323,16 @@ async def test_find_and_propose_turn_suppresses_slots_and_emits_pending_action()
     assert names.count("pending_action") == 1
     assert names.index("token") < names.index("pending_action") < names.index("done")
 
-    # Invariant 3: offered_slot_ids registration is unchanged
+    # Invariant 3: offered_slot_ids registration is unchanged and slot_ref resolves to signed id
+    from riverbend_agent.state import resolve_slot_ref
+
     sess = await gw.session_service.get_session(
         app_name=gw.settings.adk_app_name, user_id="fp-sess", session_id="fp-sess"
     )
     assert sess is not None
-    assert get_offered_slot(sess.state, llm.found_slot_id) is not None
+    resolved = resolve_slot_ref(sess.state, llm.found_slot_id)
+    assert resolved is not None
+    assert get_offered_slot(sess.state, resolved.slot_id) is not None
 
 
 @pytest.mark.unit

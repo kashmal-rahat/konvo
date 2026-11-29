@@ -292,6 +292,59 @@ def test_typed_session_state_accessors_and_temp_keys(sealer: PendingActionSealer
     assert len(TEST_HMAC_KEY) >= 32
 
 
+def test_slot_refs_created_resolved_evicted_and_scoped() -> None:
+    """Offered slots get monotonic short slot_refs (S1, S2...) that resolve to signed slot_ids."""
+    from riverbend_agent.state import resolve_slot_ref
+
+    raw_state: dict[str, object] = {}
+    slot_a = AppointmentSlot.model_validate(make_slot_payload(slot_id="signed-slot-a"))
+    slot_b = AppointmentSlot.model_validate(make_slot_payload(slot_id="signed-slot-b"))
+
+    refs = record_offered_slots(raw_state, [slot_a, slot_b])
+    assert refs == {"signed-slot-a": "S1", "signed-slot-b": "S2"}
+
+    # Re-offering the same signed slot_id reuses its existing ref.
+    again = record_offered_slots(raw_state, [slot_a])
+    assert again == {"signed-slot-a": "S1"}
+
+    # Scoped slot gets the next monotonic ref and preserves for_appointment_id.
+    slot_c = AppointmentSlot.model_validate(make_slot_payload(slot_id="signed-slot-c"))
+    scoped_refs = record_offered_slots(raw_state, [slot_c], for_appointment_id=APPT_ID_1)
+    assert scoped_refs == {"signed-slot-c": "S3"}
+
+    resolved_a = resolve_slot_ref(raw_state, " s1 ")
+    assert resolved_a is not None
+    assert resolved_a.slot_id == "signed-slot-a"
+    assert resolved_a.slot_ref == "S1"
+    assert resolved_a.for_appointment_id is None
+
+    resolved_c = resolve_slot_ref(raw_state, "S3")
+    assert resolved_c is not None
+    assert resolved_c.slot_id == "signed-slot-c"
+    assert resolved_c.for_appointment_id == APPT_ID_1
+
+    # Raw offered slot_id still resolves (subject to slot gate); unknown ref/id returns None.
+    assert resolve_slot_ref(raw_state, "signed-slot-b") is not None
+    assert resolve_slot_ref(raw_state, "S999") is None
+    assert resolve_slot_ref(raw_state, "   ") is None
+    assert resolve_slot_ref(raw_state, "unoffered-raw-slot") is None
+
+    # Evicting past 100 invalidates stale refs without ever reusing old ref numbers.
+    batch = [
+        AppointmentSlot.model_validate(make_slot_payload(slot_id=f"signed-bulk-{idx}"))
+        for idx in range(105)
+    ]
+    bulk_refs = record_offered_slots(raw_state, batch)
+    assert bulk_refs["signed-bulk-0"] == "S4"
+    assert bulk_refs["signed-bulk-104"] == "S108"
+    assert resolve_slot_ref(raw_state, "S1") is None
+    assert resolve_slot_ref(raw_state, "S2") is None
+    assert resolve_slot_ref(raw_state, "S108") is not None
+    parsed_state = read_session_state(raw_state)
+    assert parsed_state.next_slot_ref_seq == 109
+    assert "S1" not in parsed_state.slot_refs
+
+
 def test_state_evicts_offered_slots_beyond_cap_and_handles_extra_temp_helpers() -> None:
     """Offered slots cap at 100 entries; temp user message and LLM counter work cleanly."""
     from riverbend_agent.state import (

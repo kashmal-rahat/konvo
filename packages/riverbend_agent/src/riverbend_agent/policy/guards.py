@@ -12,10 +12,10 @@ from uuid import UUID
 from riverbend_agent.pending import PendingActionSealer
 from riverbend_agent.state import (
     ReadableState,
-    get_offered_slot,
     get_pending_action,
     get_turn_count,
     get_verification_token,
+    resolve_slot_ref,
 )
 from riverbend_contracts import Channel, ErrorCode, PendingActionType
 
@@ -325,16 +325,16 @@ def check_slot_offered(
     slot_id: str,
     for_appointment_id: UUID | None = None,
 ) -> GuardDecision:
-    """Verify slot_id came from find_available_slots and respects for_appointment_id scoping."""
-    offered = get_offered_slot(state, slot_id.strip())
+    """Verify slot_ref / slot_id came from find_available_slots and respects appointment scoping."""
+    offered = resolve_slot_ref(state, slot_id)
     if offered is None:
         return GuardDecision(
             allowed=False,
             code=ErrorCode.INVALID_SLOT_ID.value,
             reason="slot_not_offered",
             message=(
-                "That slot_id was not returned by find_available_slots in this session. "
-                "Search availability first and use an offered slot_id."
+                "That slot_ref was not returned by find_available_slots in this session. "
+                "Search availability first and use an offered slot_ref."
             ),
         )
     if for_appointment_id is None:

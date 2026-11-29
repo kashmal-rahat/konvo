@@ -339,13 +339,13 @@ Each tool is a thin, typed wrapper over the API client. Tools return **structure
 | Tool | Kind | Notes |
 |---|---|---|
 | `list_appointment_types()` | read | |
-| `find_available_slots(type_id, date_from, date_to, time_from?, time_to?, preferred_time?, cursor?, for_appointment_id?)` | read | Returns the per-day summary plus a time-spread page of up to 6 slots, each with a `slot_id` and a human label. The gateway also renders the slots as cards. For a reschedule or replacement, the agent passes `for_appointment_id`, and the tool attaches that appointment's token from state. The verification gate applies. |
+| `find_available_slots(type_id, date_from, date_to, time_from?, time_to?, preferred_time?, cursor?, for_appointment_id?)` | read | Returns the per-day summary plus a time-spread page of up to 6 slots, each with a short per-session `slot_ref` (e.g. `S1`, `S2`) and a human label; the mapping `slot_ref → signed slot_id` stays in session state so the model never has to echo long opaque tokens. The gateway also renders the slots as cards. For a reschedule or replacement, the agent passes `for_appointment_id`, and the tool attaches that appointment's token from state. The verification gate applies. |
 | `verify_patient(code? \| name+dob)` | read | On success, stores the appointment ids and their **opaque verification tokens** in state, never the name or date of birth. The agent hands off after 3 failures in a session. The API's own lockout (§4.4) is the real limit. |
-| `propose_booking(slot_id, name, dob)` | prepare | Creates a `PendingAction` and returns the readback text |
-| `propose_reschedule(appointment_id, slot_id)` | prepare | Rejects a type mismatch before the server does |
+| `propose_booking(slot_ref, name, dob)` | prepare | Resolves `slot_ref` server-side to the HMAC-signed `slot_id` before the slot gate and API call, creates a `PendingAction`, and returns the readback text |
+| `propose_reschedule(appointment_id, slot_ref)` | prepare | Resolves `slot_ref` server-side and rejects a type mismatch before the server does |
 | `propose_cancellation(appointment_id)` | prepare | Mentions the 24-hour policy when it applies |
 | `propose_confirmation(appointment_id)` | prepare | |
-| `propose_replacement(appointment_id, slot_id)` | prepare | For a type change. The readback says plainly that this cancels the current appointment and books a new one with a new confirmation code. |
+| `propose_replacement(appointment_id, slot_ref)` | prepare | Resolves `slot_ref` server-side for a type change. The readback says plainly that this cancels the current appointment and books a new one with a new confirmation code. |
 | `commit_pending_action(pending_action_id)` | **write** | The only write tool, behind the commit gate (§5.3) |
 | `check_insurance(plan_name)` | read | |
 | `get_clinic_info(topic)` | read | hours, address, directions, parking, transit, phone, faq |

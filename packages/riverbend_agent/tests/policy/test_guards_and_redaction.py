@@ -376,6 +376,40 @@ def test_check_slot_offered_enforces_offered_and_scoped_rules() -> None:
     )
 
 
+def test_check_slot_offered_enforces_slot_refs_and_scope() -> None:
+    """Short per-session slot_refs pass the same offered/scope gate as raw slot_ids."""
+    state: dict[str, object] = {}
+    unscoped_slot = AppointmentSlot(
+        slot_id="signed-unscoped",
+        type_id=AppointmentTypeId.FOLLOW_UP,
+        starts_at=datetime(2026, 12, 3, 17, 0, tzinfo=UTC),
+        ends_at=datetime(2026, 12, 3, 17, 30, tzinfo=UTC),
+        duration_minutes=30,
+        display_label="Thu Dec 3, 2026, 10:00 AM MST",
+    )
+    scoped_slot = AppointmentSlot(
+        slot_id="signed-scoped-1",
+        type_id=AppointmentTypeId.ANNUAL_PHYSICAL,
+        starts_at=datetime(2026, 12, 3, 17, 0, tzinfo=UTC),
+        ends_at=datetime(2026, 12, 3, 17, 45, tzinfo=UTC),
+        duration_minutes=45,
+        display_label="Thu Dec 3, 2026, 10:00 AM MST",
+    )
+    unscoped_refs = record_offered_slots(state, [unscoped_slot])
+    scoped_refs = record_offered_slots(state, [scoped_slot], for_appointment_id=APPT_1)
+    unscoped_ref = unscoped_refs["signed-unscoped"]
+    scoped_ref = scoped_refs["signed-scoped-1"]
+
+    assert check_slot_offered(state, slot_id="S999").code == "invalid_slot_id"
+    assert check_slot_offered(state, slot_id=unscoped_ref).allowed is True
+    assert check_slot_offered(state, slot_id=scoped_ref).code == "slot_scope_mismatch"
+    assert check_slot_offered(state, slot_id=scoped_ref, for_appointment_id=APPT_1).allowed is True
+    assert (
+        check_slot_offered(state, slot_id=scoped_ref, for_appointment_id=APPT_2).code
+        == "slot_scope_mismatch"
+    )
+
+
 def test_turn_and_llm_call_abuse_caps() -> None:
     """Session turn cap (40) and per-turn LLM call cap (8) enforce upper bounds."""
     assert check_turn_limit(current_turn_count=39, max_turns=40).allowed is True

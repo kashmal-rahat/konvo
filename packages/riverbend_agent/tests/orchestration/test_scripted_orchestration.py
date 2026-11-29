@@ -356,11 +356,11 @@ async def test_blocked_unconfirmed_commit_same_turn_and_yes_but_then_explicit_ye
         )
 
     def _step2_propose(_req: LlmRequest, resps: list[dict[str, Any]]) -> LlmResponse:
-        slot_id = resps[-1]["response"]["slots"][0]["slot_id"]
-        captured["slot_id"] = slot_id
+        slot_ref = resps[-1]["response"]["slots"][0]["slot_ref"]
+        captured["slot_ref"] = slot_ref
         return _call_response(
             "propose_booking",
-            {"slot_id": slot_id, "patient_name": "Alex Chen", "patient_dob": "1988-04-12"},
+            {"slot_ref": slot_ref, "patient_name": "Alex Chen", "patient_dob": "1988-04-12"},
             "c2",
         )
 
@@ -394,7 +394,7 @@ async def test_blocked_unconfirmed_commit_same_turn_and_yes_but_then_explicit_ye
         return _call_response(
             "propose_booking",
             {
-                "slot_id": captured["slot_id"],
+                "slot_ref": captured["slot_ref"],
                 "patient_name": "Alex Chen",
                 "patient_dob": "1988-04-12",
             },
@@ -487,9 +487,9 @@ async def test_blocked_unverified_cancel_reschedule_confirm_replace_and_scoped_a
         model="scripted-test",
         steps=[
             _make_call("propose_cancellation", {"appointment_id": fake_id}, "u1"),
-            _make_call("propose_reschedule", {"appointment_id": fake_id, "slot_id": "s"}, "u2"),
+            _make_call("propose_reschedule", {"appointment_id": fake_id, "slot_ref": "S1"}, "u2"),
             _make_call("propose_confirmation", {"appointment_id": fake_id}, "u3"),
-            _make_call("propose_replacement", {"appointment_id": fake_id, "slot_id": "s"}, "u4"),
+            _make_call("propose_replacement", {"appointment_id": fake_id, "slot_ref": "S1"}, "u4"),
             _make_call(
                 "find_available_slots",
                 {
@@ -540,12 +540,12 @@ async def test_type_change_rejection_and_atomic_replace_plus_scoped_slot_enforce
     def _s3_scoped_plain_book_rejected(
         _req: LlmRequest, resps: list[dict[str, Any]]
     ) -> LlmResponse:
-        slot_id = resps[-1]["response"]["slots"][0]["slot_id"]
-        captured["scoped_slot_id"] = slot_id
+        slot_ref = resps[-1]["response"]["slots"][0]["slot_ref"]
+        captured["scoped_slot_ref"] = slot_ref
         # Attempt to misuse a scoped slot on a plain new booking -> blocked by slot gate!
         return _call_response(
             "propose_booking",
-            {"slot_id": slot_id, "patient_name": "Jane Doe", "patient_dob": "1990-05-14"},
+            {"slot_ref": slot_ref, "patient_name": "Jane Doe", "patient_dob": "1990-05-14"},
             "r3",
         )
 
@@ -553,7 +553,7 @@ async def test_type_change_rejection_and_atomic_replace_plus_scoped_slot_enforce
         captured["scoped_book_resp"] = resps[-1]["response"]
         return _call_response(
             "propose_reschedule",
-            {"appointment_id": captured["appt_id"], "slot_id": captured["scoped_slot_id"]},
+            {"appointment_id": captured["appt_id"], "slot_ref": captured["scoped_slot_ref"]},
             "r4",
         )
 
@@ -561,7 +561,7 @@ async def test_type_change_rejection_and_atomic_replace_plus_scoped_slot_enforce
         captured["reschedule_resp"] = resps[-1]["response"]
         return _call_response(
             "propose_replacement",
-            {"appointment_id": captured["appt_id"], "slot_id": captured["scoped_slot_id"]},
+            {"appointment_id": captured["appt_id"], "slot_ref": captured["scoped_slot_ref"]},
             "r5",
         )
 
@@ -703,7 +703,7 @@ async def test_screening_invoked_exactly_once_across_multi_tool_turn() -> None:
             lambda _r, tr: _call_response(
                 "propose_booking",
                 {
-                    "slot_id": tr[-1]["response"]["slots"][0]["slot_id"],
+                    "slot_ref": tr[-1]["response"]["slots"][0]["slot_ref"],
                     "patient_name": "Sam Patel",
                     "patient_dob": "1991-09-09",
                 },
@@ -881,7 +881,7 @@ async def test_injected_before_tool_callback_chains_after_guardrail_and_cannot_b
             lambda _r, tr: _call_response(
                 "propose_booking",
                 {
-                    "slot_id": tr[-1]["response"]["slots"][0]["slot_id"],
+                    "slot_ref": tr[-1]["response"]["slots"][0]["slot_ref"],
                     "patient_name": "Alex Chen",
                     "patient_dob": "1988-04-12",
                 },
@@ -992,11 +992,11 @@ async def test_propose_booking_is_blocked_for_an_identity_the_patient_never_gave
         )
 
     def propose_invented(_r: LlmRequest, resps: list[dict[str, Any]]) -> LlmResponse:
-        captured["slot_id"] = resps[-1]["response"]["slots"][0]["slot_id"]
+        captured["slot_ref"] = resps[-1]["response"]["slots"][0]["slot_ref"]
         return _call_response(
             "propose_booking",
             {
-                "slot_id": captured["slot_id"],
+                "slot_ref": captured["slot_ref"],
                 "patient_name": "Jane Doe",
                 "patient_dob": "1990-01-01",
             },
@@ -1011,7 +1011,7 @@ async def test_propose_booking_is_blocked_for_an_identity_the_patient_never_gave
         return _call_response(
             "propose_booking",
             {
-                "slot_id": captured["slot_id"],
+                "slot_ref": captured["slot_ref"],
                 "patient_name": "Avery Chen",
                 "patient_dob": "1992-11-03",
             },
@@ -1035,5 +1035,171 @@ async def test_propose_booking_is_blocked_for_an_identity_the_patient_never_gave
         await harness.send_user_turn("Avery Chen, born November 3, 1992")
         assert captured["proposed"]["status"] == "pending_confirmation"
         assert get_pending_action(await harness.get_state()) is not None
+    finally:
+        await harness.aclose()
+
+
+async def test_orchestration_slot_refs_book_reschedule_replace_and_reject_unknown() -> None:
+    """find_available_slots hides signed slot_id behind short slot_ref; book/reschedule/replace
+    work by ref, and unknown refs are refused at the slot gate."""
+    captured: dict[str, Any] = {}
+
+    def find_book(_r: LlmRequest, _t: list[dict[str, Any]]) -> LlmResponse:
+        return _call_response(
+            "find_available_slots",
+            {"type_id": "follow-up", "date_from": "2026-12-03", "date_to": "2026-12-03"},
+            "sr-1",
+        )
+
+    def try_bad_ref(_r: LlmRequest, resps: list[dict[str, Any]]) -> LlmResponse:
+        slots = resps[-1]["response"]["slots"]
+        captured["book_slots"] = slots
+        return _call_response(
+            "propose_booking",
+            {
+                "slot_ref": "S999",
+                "patient_name": "Jordan Rivera",
+                "patient_dob": "1988-04-12",
+            },
+            "sr-2",
+        )
+
+    def propose_book(_r: LlmRequest, resps: list[dict[str, Any]]) -> LlmResponse:
+        captured["bad_ref_resp"] = resps[-1]["response"]
+        return _call_response(
+            "propose_booking",
+            {
+                "slot_ref": captured["book_slots"][0]["slot_ref"],
+                "patient_name": "Jordan Rivera",
+                "patient_dob": "1988-04-12",
+            },
+            "sr-3",
+        )
+
+    def ask_book_yes(_r: LlmRequest, resps: list[dict[str, Any]]) -> LlmResponse:
+        captured["book_pa"] = resps[-1]["response"]["pending_action_id"]
+        return _text_response("Please confirm your Follow-up Visit.")
+
+    def commit_book(_r: LlmRequest, _t: list[dict[str, Any]]) -> LlmResponse:
+        return _call_response(
+            "commit_pending_action", {"pending_action_id": captured["book_pa"]}, "sr-4"
+        )
+
+    def booked_reply(_r: LlmRequest, resps: list[dict[str, Any]]) -> LlmResponse:
+        captured["booked_resp"] = resps[-1]["response"]
+        captured["appt_id"] = resps[-1]["response"]["appointment"]["appointment_id"]
+        return _text_response("Booked!")
+
+    def find_resched(_r: LlmRequest, _t: list[dict[str, Any]]) -> LlmResponse:
+        return _call_response(
+            "find_available_slots",
+            {
+                "type_id": "follow-up",
+                "date_from": "2026-12-04",
+                "date_to": "2026-12-04",
+                "for_appointment_id": captured["appt_id"],
+            },
+            "sr-5",
+        )
+
+    def propose_resched(_r: LlmRequest, resps: list[dict[str, Any]]) -> LlmResponse:
+        slots = resps[-1]["response"]["slots"]
+        captured["resched_slots"] = slots
+        return _call_response(
+            "propose_reschedule",
+            {"appointment_id": captured["appt_id"], "slot_ref": slots[0]["slot_ref"]},
+            "sr-6",
+        )
+
+    def ask_resched_yes(_r: LlmRequest, resps: list[dict[str, Any]]) -> LlmResponse:
+        captured["resched_pa"] = resps[-1]["response"]["pending_action_id"]
+        return _text_response("Confirm reschedule?")
+
+    def commit_resched(_r: LlmRequest, _t: list[dict[str, Any]]) -> LlmResponse:
+        return _call_response(
+            "commit_pending_action", {"pending_action_id": captured["resched_pa"]}, "sr-7"
+        )
+
+    def resched_reply(_r: LlmRequest, resps: list[dict[str, Any]]) -> LlmResponse:
+        captured["resched_resp"] = resps[-1]["response"]
+        return _text_response("Rescheduled!")
+
+    def find_replace(_r: LlmRequest, _t: list[dict[str, Any]]) -> LlmResponse:
+        return _call_response(
+            "find_available_slots",
+            {
+                "type_id": "annual-physical",
+                "date_from": "2026-12-08",
+                "date_to": "2026-12-08",
+                "for_appointment_id": captured["appt_id"],
+            },
+            "sr-8",
+        )
+
+    def propose_replace(_r: LlmRequest, resps: list[dict[str, Any]]) -> LlmResponse:
+        slots = resps[-1]["response"]["slots"]
+        captured["replace_slots"] = slots
+        return _call_response(
+            "propose_replacement",
+            {"appointment_id": captured["appt_id"], "slot_ref": slots[0]["slot_ref"]},
+            "sr-9",
+        )
+
+    def ask_replace_yes(_r: LlmRequest, resps: list[dict[str, Any]]) -> LlmResponse:
+        captured["replace_pa"] = resps[-1]["response"]["pending_action_id"]
+        return _text_response("Confirm replacement?")
+
+    def commit_replace(_r: LlmRequest, _t: list[dict[str, Any]]) -> LlmResponse:
+        return _call_response(
+            "commit_pending_action", {"pending_action_id": captured["replace_pa"]}, "sr-10"
+        )
+
+    def replace_reply(_r: LlmRequest, resps: list[dict[str, Any]]) -> LlmResponse:
+        captured["replace_resp"] = resps[-1]["response"]
+        return _text_response("Replaced!")
+
+    llm = ScriptedLlm(
+        model="scripted-test",
+        steps=[
+            find_book,
+            try_bad_ref,
+            propose_book,
+            ask_book_yes,
+            commit_book,
+            booked_reply,
+            find_resched,
+            propose_resched,
+            ask_resched_yes,
+            commit_resched,
+            resched_reply,
+            find_replace,
+            propose_replace,
+            ask_replace_yes,
+            commit_replace,
+            replace_reply,
+        ],
+    )
+    harness = await _build_harness(llm=llm)
+    try:
+        await harness.send_user_turn(
+            "Book a follow-up on Dec 3 for Jordan Rivera, born 1988-04-12."
+        )
+        assert all("slot_ref" in s and "slot_id" not in s for s in captured["book_slots"])
+        assert captured["bad_ref_resp"]["status"] == "error"
+        assert captured["bad_ref_resp"]["code"] == "invalid_slot_id"
+
+        await harness.send_user_turn("Yes, book it.")
+        assert captured["booked_resp"]["status"] == "ok"
+
+        await harness.send_user_turn("Move it to Friday December 4.")
+        assert all("slot_ref" in s and "slot_id" not in s for s in captured["resched_slots"])
+        await harness.send_user_turn("Yes, reschedule it.")
+        assert captured["resched_resp"]["status"] == "ok"
+
+        await harness.send_user_turn("Actually change it to an Annual Physical on Dec 8.")
+        assert all("slot_ref" in s and "slot_id" not in s for s in captured["replace_slots"])
+        await harness.send_user_turn("Yes, replace it.")
+        assert captured["replace_resp"]["status"] == "ok"
+        assert captured["replace_resp"]["new_appointment"]["type_id"] == "annual-physical"
     finally:
         await harness.aclose()

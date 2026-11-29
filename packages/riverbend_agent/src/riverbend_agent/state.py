@@ -60,6 +60,8 @@ _KEY_VERIFICATION_TOKENS = "verification_tokens"
 _KEY_PENDING_ACTION = "pending_action"
 _KEY_OFFERED_SLOT_IDS = "offered_slot_ids"
 _KEY_OFFERED_SLOTS = "offered_slots"
+_KEY_SLOT_REFS = "slot_refs"
+_KEY_NEXT_SLOT_REF_SEQ = "next_slot_ref_seq"
 _KEY_FAILED_VERIFICATIONS = "failed_verifications"
 _KEY_TURN_COUNT = "turn_count"
 _KEY_HANDOFF_REQUESTED = "handoff_requested"
@@ -98,6 +100,7 @@ class OfferedSlotEntry(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     slot_id: str = Field(min_length=1)
+    slot_ref: str | None = None
     type_id: AppointmentTypeId
     starts_at: AwareDatetime
     ends_at: AwareDatetime
@@ -147,6 +150,8 @@ class AgentSessionState(BaseModel):
     pending_action: PendingAction | None = None
     offered_slot_ids: list[str] = Field(default_factory=list)
     offered_slots: dict[str, OfferedSlotEntry] = Field(default_factory=dict)
+    slot_refs: dict[str, str] = Field(default_factory=dict)
+    next_slot_ref_seq: int = Field(default=1, ge=1)
     failed_verifications: int = Field(default=0, ge=0)
     turn_count: int = Field(default=0, ge=0)
     handoff_requested: bool = False
@@ -167,6 +172,8 @@ def read_session_state(state: ReadableState) -> AgentSessionState:
         _KEY_PENDING_ACTION,
         _KEY_OFFERED_SLOT_IDS,
         _KEY_OFFERED_SLOTS,
+        _KEY_SLOT_REFS,
+        _KEY_NEXT_SLOT_REF_SEQ,
         _KEY_FAILED_VERIFICATIONS,
         _KEY_TURN_COUNT,
         _KEY_HANDOFF_REQUESTED,
@@ -270,8 +277,13 @@ def record_offered_slots(
     slots: Sequence[AppointmentSlot],
     *,
     for_appointment_id: UUID | None = None,
-) -> None:
-    """Record offered slots from find_available_slots, bounding state growth."""
+) -> dict[str, str]:
+    """Record offered slots from find_available_slots with monotonic short slot_refs (S1, S2...).
+
+    Returns a mapping ``{signed_slot_id: slot_ref}`` for the recorded slots.
+    Evicting slots past ``_MAX_TRACKED_OFFERED_SLOTS`` also removes their ``slot_ref`` entries
+    without reusing old ref numbers, so stale refs fail cleanly with ``invalid_slot_id``.
+    """
     existing_ids_raw = _get(state, _KEY_OFFERED_SLOT_IDS)
     slot_ids: list[str] = list(existing_ids_raw) if isinstance(existing_ids_raw, list) else []
 
@@ -280,9 +292,35 @@ def record_offered_slots(
         dict(existing_slots_raw) if isinstance(existing_slots_raw, Mapping) else {}
     )
 
+    existing_refs_raw = _get(state, _KEY_SLOT_REFS)
+    slot_refs: dict[str, str] = (
+        {str(k): str(v) for k, v in existing_refs_raw.items()}
+        if isinstance(existing_refs_raw, Mapping)
+        else {}
+    )
+    raw_seq = _get(state, _KEY_NEXT_SLOT_REF_SEQ, 1)
+    next_seq = (
+        raw_seq
+        if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) and raw_seq >= 1
+        else 1
+    )
+
+    # Reverse lookup for reusing an existing ref when the exact same signed slot_id is re-offered.
+    ref_by_slot_id: dict[str, str] = {sid: ref for ref, sid in slot_refs.items()}
+    assigned: dict[str, str] = {}
+
     for slot in slots:
+        ref = ref_by_slot_id.get(slot.slot_id)
+        if ref is None:
+            ref = f"S{next_seq}"
+            next_seq += 1
+            slot_refs[ref] = slot.slot_id
+            ref_by_slot_id[slot.slot_id] = ref
+        assigned[slot.slot_id] = ref
+
         entry = OfferedSlotEntry(
             slot_id=slot.slot_id,
+            slot_ref=ref,
             type_id=slot.type_id,
             starts_at=slot.starts_at,
             ends_at=slot.ends_at,
@@ -298,9 +336,15 @@ def record_offered_slots(
     while len(slot_ids) > _MAX_TRACKED_OFFERED_SLOTS:
         evicted = slot_ids.pop(0)
         slot_map.pop(evicted, None)
+        evicted_ref = ref_by_slot_id.pop(evicted, None)
+        if evicted_ref is not None:
+            slot_refs.pop(evicted_ref, None)
 
     state[_KEY_OFFERED_SLOT_IDS] = slot_ids
     state[_KEY_OFFERED_SLOTS] = slot_map
+    state[_KEY_SLOT_REFS] = slot_refs
+    state[_KEY_NEXT_SLOT_REF_SEQ] = next_seq
+    return assigned
 
 
 def get_offered_slot(state: ReadableState, slot_id: str) -> OfferedSlotEntry | None:
@@ -312,6 +356,24 @@ def get_offered_slot(state: ReadableState, slot_id: str) -> OfferedSlotEntry | N
     if raw is None:
         return None
     return OfferedSlotEntry.model_validate(raw)
+
+
+def resolve_slot_ref(state: ReadableState, slot_ref_or_id: str) -> OfferedSlotEntry | None:
+    """Resolve a short per-session slot_ref (e.g. ``S1``) or offered raw slot_id to its entry.
+
+    Checks the per-session ``slot_refs`` table first (case-insensitive, trimmed), then falls
+    back to direct lookup in ``offered_slots`` so in-flight sessions or legacy callers passing
+    an offered signed ``slot_id`` still pass through the exact same offered/scope gate.
+    """
+    cleaned = slot_ref_or_id.strip()
+    if not cleaned:
+        return None
+    raw_refs = _get(state, _KEY_SLOT_REFS)
+    if isinstance(raw_refs, Mapping):
+        mapped = raw_refs.get(cleaned.upper())
+        if isinstance(mapped, str):
+            return get_offered_slot(state, mapped)
+    return get_offered_slot(state, cleaned)
 
 
 def get_offered_slot_ids(state: ReadableState) -> list[str]:
@@ -452,21 +514,21 @@ def set_temp_last_slots(
     state: WritableState,
     slots: Sequence[Mapping[str, Any]],
 ) -> None:
-    """Append current-turn slots under temp: state, de-duplicating by slot_id."""
+    """Append current-turn slots under temp: state, de-duplicating by slot_id or slot_ref."""
     merged: list[dict[str, Any]] = get_temp_last_slots(state)
-    index_by_id: dict[str, int] = {
-        str(item["slot_id"]): idx
-        for idx, item in enumerate(merged)
-        if "slot_id" in item and item["slot_id"] is not None
-    }
+    index_by_key: dict[str, int] = {}
+    for idx, item in enumerate(merged):
+        key = item.get("slot_id") or item.get("slot_ref")
+        if key is not None:
+            index_by_key[str(key)] = idx
     for raw_slot in slots:
         slot_dict = dict(raw_slot)
-        slot_id = slot_dict.get("slot_id")
-        if slot_id is not None and str(slot_id) in index_by_id:
-            merged[index_by_id[str(slot_id)]] = slot_dict
+        key = slot_dict.get("slot_id") or slot_dict.get("slot_ref")
+        if key is not None and str(key) in index_by_key:
+            merged[index_by_key[str(key)]] = slot_dict
         else:
-            if slot_id is not None:
-                index_by_id[str(slot_id)] = len(merged)
+            if key is not None:
+                index_by_key[str(key)] = len(merged)
             merged.append(slot_dict)
     state[_TEMP_LAST_SLOTS] = merged
 

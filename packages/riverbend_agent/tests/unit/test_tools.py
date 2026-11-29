@@ -449,7 +449,7 @@ async def test_propose_and_commit_booking_happy_path_and_scoped_slot_rejection(
 
         # Unoffered slot rejected
         unoffered = await tools["propose_booking"](
-            slot_id="invented-slot",
+            slot_ref="invented-slot",
             patient_name="Maria Lopez",
             patient_dob="1988-07-19",
             tool_context=fake_ctx,
@@ -457,27 +457,31 @@ async def test_propose_and_commit_booking_happy_path_and_scoped_slot_rejection(
         assert unoffered["status"] == "error"
         assert unoffered["code"] == "invalid_slot_id"
 
-        # Fetch unscoped + scoped slots
-        await tools["find_available_slots"](
+        # Fetch unscoped + scoped slots (tool output exposes short slot_ref, not raw slot_id)
+        unscoped_res = await tools["find_available_slots"](
             type_id="new-patient",
             date_from="2026-12-03",
             date_to="2026-12-03",
             tool_context=fake_ctx,
         )
+        unscoped_ref = unscoped_res["slots"][0]["slot_ref"]
+        assert "slot_id" not in unscoped_res["slots"][0]
+
         store_verification_token(
             fake_ctx.state, APPT_ID_2, "tok-2", FROZEN_NOW + timedelta(minutes=15)
         )
-        await tools["find_available_slots"](
+        scoped_res = await tools["find_available_slots"](
             type_id="new-patient",
             date_from="2026-12-03",
             date_to="2026-12-03",
             for_appointment_id=str(APPT_ID_2),
             tool_context=fake_ctx,
         )
+        scoped_ref = scoped_res["slots"][0]["slot_ref"]
 
         # Scoped slot rejected for plain booking
         scoped_err = await tools["propose_booking"](
-            slot_id="slot-scoped-1",
+            slot_ref=scoped_ref,
             patient_name="Maria Lopez",
             patient_dob="1988-07-19",
             tool_context=fake_ctx,
@@ -487,7 +491,7 @@ async def test_propose_and_commit_booking_happy_path_and_scoped_slot_rejection(
 
         # Valid propose_booking returns patient_readback ONLY in tool result, zero PII in state
         proposed = await tools["propose_booking"](
-            slot_id="slot-new-1",
+            slot_ref=unscoped_ref,
             patient_name="Maria Lopez",
             patient_dob="1988-07-19",
             tool_context=fake_ctx,
@@ -515,6 +519,7 @@ async def test_propose_and_commit_booking_happy_path_and_scoped_slot_rejection(
         assert read_session_state(fake_ctx.state).last_action_outcome is not None
 
         sent_body = json.loads(book_route.calls[0].request.content)
+        assert sent_body["slot_id"] == "slot-new-1"
         assert sent_body["patient"] == {"name": "Maria Lopez", "dob": "1988-07-19"}
 
 
@@ -584,18 +589,19 @@ async def test_propose_reschedule_rejects_type_mismatch_and_replacement_works(
     ) as client:
         tools = _tool_map(client=client, clock=frozen_clock, sealer=sealer, settings=local_settings)
 
-        await tools["find_available_slots"](
+        avail = await tools["find_available_slots"](
             type_id="annual-physical",
             date_from="2026-12-02",
             date_to="2026-12-02",
             for_appointment_id=str(APPT_ID_1),
             tool_context=fake_ctx,
         )
+        phys_ref = avail["slots"][0]["slot_ref"]
 
         # Reschedule rejects type mismatch before server mutation
         mismatch = await tools["propose_reschedule"](
             appointment_id=str(APPT_ID_1),
-            slot_id="slot-phys-1",
+            slot_ref=phys_ref,
             tool_context=fake_ctx,
         )
         assert mismatch["status"] == "error"
@@ -604,7 +610,7 @@ async def test_propose_reschedule_rejects_type_mismatch_and_replacement_works(
         # Replacement succeeds with explicit cancel+rebook readback and 24h advisory note
         proposed = await tools["propose_replacement"](
             appointment_id=str(APPT_ID_1),
-            slot_id="slot-phys-1",
+            slot_ref=phys_ref,
             tool_context=fake_ctx,
         )
         assert proposed["status"] == "pending_confirmation"
@@ -839,12 +845,12 @@ async def test_all_clinic_info_topics_and_input_validation_errors(
         # propose_booking bad DOB / bad name
         assert (
             await tools["propose_booking"](
-                slot_id="s", patient_name="Jane", patient_dob="1990/01/01", tool_context=fake_ctx
+                slot_ref="S1", patient_name="Jane", patient_dob="1990/01/01", tool_context=fake_ctx
             )
         )["code"] == "validation_error"
         assert (
             await tools["propose_booking"](
-                slot_id="s", patient_name="   ", patient_dob="1990-01-01", tool_context=fake_ctx
+                slot_ref="S1", patient_name="   ", patient_dob="1990-01-01", tool_context=fake_ctx
             )
         )["code"] == "validation_error"
 
@@ -927,7 +933,7 @@ async def test_reschedule_cancel_commits_and_error_recovery_branches(
 
         # Same-type reschedule happy path: 409 idempotency_in_progress reconciles automatically
         # within the shielded commit grace window using the identical Idempotency-Key!
-        await tools["find_available_slots"](
+        avail = await tools["find_available_slots"](
             type_id="follow-up",
             date_from="2026-12-03",
             date_to="2026-12-03",
@@ -935,7 +941,9 @@ async def test_reschedule_cancel_commits_and_error_recovery_branches(
             tool_context=fake_ctx,
         )
         prop_resched = await tools["propose_reschedule"](
-            appointment_id=str(APPT_ID_1), slot_id="slot-fu-2", tool_context=fake_ctx
+            appointment_id=str(APPT_ID_1),
+            slot_ref=avail["slots"][0]["slot_ref"],
+            tool_context=fake_ctx,
         )
         assert prop_resched["status"] == "pending_confirmation"
         assert "reset" in (prop_resched["advisory_note"] or "").lower()
@@ -1126,7 +1134,7 @@ async def test_hardening_inverted_ranges_future_dob_tampered_pending_and_verific
 
         # Future DOB rejected without leaking input
         future_dob = await tools["propose_booking"](
-            slot_id="slot-1",
+            slot_ref="S1",
             patient_name="Future Patient",
             patient_dob="2099-01-01",
             tool_context=fake_ctx,
@@ -1233,20 +1241,20 @@ async def test_commit_malformed_2xx_response_returns_unknown_and_keeps_pending_a
     ) as client:
         tools = _tool_map(client=client, clock=frozen_clock, sealer=sealer, settings=local_settings)
         if action == "book":
-            await tools["find_available_slots"](
+            avail = await tools["find_available_slots"](
                 type_id="follow-up",
                 date_from="2026-12-03",
                 date_to="2026-12-03",
                 tool_context=fake_ctx,
             )
             prop = await tools["propose_booking"](
-                slot_id="slot-1",
+                slot_ref=avail["slots"][0]["slot_ref"],
                 patient_name="Jane Doe",
                 patient_dob="1990-05-14",
                 tool_context=fake_ctx,
             )
         elif action == "reschedule":
-            await tools["find_available_slots"](
+            avail = await tools["find_available_slots"](
                 type_id="follow-up",
                 date_from="2026-12-03",
                 date_to="2026-12-03",
@@ -1254,7 +1262,9 @@ async def test_commit_malformed_2xx_response_returns_unknown_and_keeps_pending_a
                 tool_context=fake_ctx,
             )
             prop = await tools["propose_reschedule"](
-                appointment_id=str(APPT_ID_1), slot_id="slot-1", tool_context=fake_ctx
+                appointment_id=str(APPT_ID_1),
+                slot_ref=avail["slots"][0]["slot_ref"],
+                tool_context=fake_ctx,
             )
         elif action == "cancel":
             prop = await tools["propose_cancellation"](
@@ -1265,7 +1275,7 @@ async def test_commit_malformed_2xx_response_returns_unknown_and_keeps_pending_a
                 appointment_id=str(APPT_ID_1), tool_context=fake_ctx
             )
         else:
-            await tools["find_available_slots"](
+            avail = await tools["find_available_slots"](
                 type_id="follow-up",
                 date_from="2026-12-03",
                 date_to="2026-12-03",
@@ -1273,7 +1283,9 @@ async def test_commit_malformed_2xx_response_returns_unknown_and_keeps_pending_a
                 tool_context=fake_ctx,
             )
             prop = await tools["propose_replacement"](
-                appointment_id=str(APPT_ID_1), slot_id="slot-1", tool_context=fake_ctx
+                appointment_id=str(APPT_ID_1),
+                slot_ref=avail["slots"][0]["slot_ref"],
+                tool_context=fake_ctx,
             )
 
         assert prop["status"] == "pending_confirmation"
@@ -1344,11 +1356,11 @@ async def test_all_12_tools_always_include_status_on_error_paths(
             ("list_appointment_types", {}),
             ("find_available_slots", {"type_id": "bad", "date_from": "x", "date_to": "y"}),
             ("verify_patient", {}),
-            ("propose_booking", {"slot_id": "s", "patient_name": "", "patient_dob": "bad"}),
-            ("propose_reschedule", {"appointment_id": str(APPT_ID_1), "slot_id": "s"}),
+            ("propose_booking", {"slot_ref": "S1", "patient_name": "", "patient_dob": "bad"}),
+            ("propose_reschedule", {"appointment_id": str(APPT_ID_1), "slot_ref": "S1"}),
             ("propose_cancellation", {"appointment_id": str(APPT_ID_1)}),
             ("propose_confirmation", {"appointment_id": str(APPT_ID_1)}),
-            ("propose_replacement", {"appointment_id": str(APPT_ID_1), "slot_id": "s"}),
+            ("propose_replacement", {"appointment_id": str(APPT_ID_1), "slot_ref": "S1"}),
             ("commit_pending_action", {"pending_action_id": "missing"}),
             ("check_insurance", {"plan_name": "Aetna"}),
             ("get_clinic_info", {"topic": "hours"}),

@@ -581,7 +581,7 @@ class _ProposeThenFailLlm(BaseLlm):
                                 id="fc-prop-1",
                                 name="propose_booking",
                                 args={
-                                    "slot_id": self.slot_id,
+                                    "slot_ref": self.slot_id,
                                     "patient_name": "Pat Current",
                                     "patient_dob": "1990-05-14",
                                 },

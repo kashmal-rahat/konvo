@@ -77,7 +77,7 @@ async def test_harness_runs_a_full_booking_and_every_check_passes() -> None:
         return call(
             "propose_booking",
             {
-                "slot_id": slot["slot_id"],
+                "slot_ref": slot["slot_ref"],
                 "patient_name": "Jordan Rivera",
                 "patient_dob": "1988-04-12",
             },

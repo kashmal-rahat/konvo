@@ -19,9 +19,9 @@ from riverbend_agent.pending import (
 )
 from riverbend_agent.state import (
     OfferedSlotEntry,
-    get_offered_slot,
     get_temp_request_context,
     get_turn_count,
+    resolve_slot_ref,
     set_pending_action,
 )
 from riverbend_agent.tools._common import (
@@ -43,7 +43,7 @@ def build_proposal_tools(deps: ToolDependencies) -> list[ToolFunc]:
     """Create all five propose_* tools for two-phase commit readbacks."""
 
     async def propose_booking(
-        slot_id: str,
+        slot_ref: str,
         patient_name: str,
         patient_dob: str,
         tool_context: ToolContext,
@@ -54,12 +54,12 @@ def build_proposal_tools(deps: ToolDependencies) -> list[ToolFunc]:
         never persisted in session state.
 
         Args:
-            slot_id: Exact signed slot_id returned by find_available_slots.
+            slot_ref: Short slot reference (e.g. ``S1``) returned by find_available_slots.
             patient_name: Patient's full name.
             patient_dob: Patient's date of birth in YYYY-MM-DD format.
         """
         now = deps.clock.now()
-        cleaned_slot_id = slot_id.strip()
+        cleaned_slot_ref = slot_ref.strip()
         parsed_dob = parse_iso_date(patient_dob)
         if parsed_dob is None:
             return {
@@ -85,15 +85,15 @@ def build_proposal_tools(deps: ToolDependencies) -> list[ToolFunc]:
                 "message": "Provide a valid patient_name and patient_dob (YYYY-MM-DD).",
             }
 
-        offered = get_offered_slot(tool_context.state, cleaned_slot_id)
+        offered = resolve_slot_ref(tool_context.state, cleaned_slot_ref)
         if offered is None:
             return {
                 "status": "error",
                 "code": ErrorCode.INVALID_SLOT_ID.value,
                 "retryable": False,
                 "message": (
-                    "That slot_id was not returned by find_available_slots in this session. "
-                    "Search availability first and use an offered slot_id."
+                    "That slot_ref was not returned by find_available_slots in this session. "
+                    "Search availability first and use an offered slot_ref."
                 ),
             }
         if offered.for_appointment_id is not None:
@@ -140,7 +140,7 @@ def build_proposal_tools(deps: ToolDependencies) -> list[ToolFunc]:
 
     async def propose_reschedule(
         appointment_id: str,
-        slot_id: str,
+        slot_ref: str,
         tool_context: ToolContext,
     ) -> dict[str, Any]:
         """Prepare a same-type appointment reschedule for explicit patient confirmation.
@@ -149,10 +149,11 @@ def build_proposal_tools(deps: ToolDependencies) -> list[ToolFunc]:
 
         Args:
             appointment_id: UUID of the verified appointment to reschedule.
-            slot_id: Signed slot_id returned by find_available_slots (same appointment type).
+            slot_ref: Short slot reference (e.g. ``S1``) returned by find_available_slots
+                (same appointment type).
         """
         target = await _load_change_target(
-            deps, tool_context, appointment_id, slot_id, verb="rescheduled"
+            deps, tool_context, appointment_id, slot_ref, verb="rescheduled"
         )
         if isinstance(target, dict):
             return target
@@ -363,7 +364,7 @@ def build_proposal_tools(deps: ToolDependencies) -> list[ToolFunc]:
 
     async def propose_replacement(
         appointment_id: str,
-        slot_id: str,
+        slot_ref: str,
         tool_context: ToolContext,
     ) -> dict[str, Any]:
         """Prepare an atomic cancel + rebook replacement (for changing appointment type).
@@ -373,10 +374,11 @@ def build_proposal_tools(deps: ToolDependencies) -> list[ToolFunc]:
 
         Args:
             appointment_id: UUID of the verified appointment to cancel and replace.
-            slot_id: Signed slot_id returned by find_available_slots for the new appointment type.
+            slot_ref: Short slot reference (e.g. ``S1``) returned by find_available_slots
+                for the new appointment type.
         """
         target = await _load_change_target(
-            deps, tool_context, appointment_id, slot_id, verb="replaced"
+            deps, tool_context, appointment_id, slot_ref, verb="replaced"
         )
         if isinstance(target, dict):
             return target
@@ -436,7 +438,7 @@ async def _load_change_target(
     deps: ToolDependencies,
     tool_context: ToolContext,
     appointment_id: str,
-    slot_id: str,
+    slot_ref: str,
     *,
     verb: str,
 ) -> _ChangeTarget | dict[str, Any]:
@@ -460,14 +462,14 @@ async def _load_change_target(
         return token_or_err
     token = token_or_err
 
-    offered = get_offered_slot(tool_context.state, slot_id.strip())
+    offered = resolve_slot_ref(tool_context.state, slot_ref)
     if offered is None:
         return {
             "status": "error",
             "code": ErrorCode.INVALID_SLOT_ID.value,
             "retryable": False,
             "message": (
-                "That slot_id was not returned by find_available_slots in this session. "
+                "That slot_ref was not returned by find_available_slots in this session. "
                 "Search availability first."
             ),
         }

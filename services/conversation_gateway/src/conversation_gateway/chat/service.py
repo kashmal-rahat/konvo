@@ -886,11 +886,20 @@ class ChatService:
 
         if fname == "find_available_slots" and resp.get("status") == "ok" and resp.get("slots"):
             # Held until turn end; dropped if the same turn creates a pending action.
+            # Expose the short per-session slot_ref as the widget's unique slot_id key
+            # (never leaking HMAC-signed slot tokens to the browser).
+            sse_slots: list[dict[str, Any]] = []
+            for raw_slot in resp.get("slots", []):
+                if not isinstance(raw_slot, dict):
+                    continue
+                slot_copy = {k: v for k, v in raw_slot.items() if k != "slot_ref"}
+                slot_copy["slot_id"] = str(raw_slot.get("slot_id") or raw_slot.get("slot_ref", ""))
+                sse_slots.append(slot_copy)
             state.held_slots_payload = {
                 "type_id": resp.get("type_id"),
                 "time_zone": resp.get("time_zone"),
                 "days": resp.get("days", []),
-                "slots": resp.get("slots", []),
+                "slots": sse_slots,
                 "next_cursor": resp.get("next_cursor"),
             }
         elif fname in _PROPOSE_TOOL_NAMES and resp.get("status") == "pending_confirmation":

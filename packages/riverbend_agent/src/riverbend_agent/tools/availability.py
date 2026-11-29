@@ -47,7 +47,9 @@ def build_availability_tools(deps: ToolDependencies) -> list[ToolFunc]:
 
         This is the authority on whether a date can be booked: call it before accepting or
         refusing any requested date. Dates after the clinic's booking window return
-        ``invalid_date_range``.
+        ``invalid_date_range``. Each returned slot carries a short per-session ``slot_ref``
+        (e.g. ``S1``) to pass to ``propose_booking``, ``propose_reschedule``, or
+        ``propose_replacement``.
 
         Args:
             type_id: Canonical appointment type id (new-patient, follow-up, annual-physical,
@@ -98,12 +100,22 @@ def build_availability_tools(deps: ToolDependencies) -> list[ToolFunc]:
         except Exception as exc:
             return map_api_error(exc, state=tool_context.state, appointment_id=appt_uuid)
 
-        record_offered_slots(
+        refs_by_id = record_offered_slots(
             tool_context.state,
             response.slots,
             for_appointment_id=appt_uuid,
         )
-        serialized_slots = [slot.model_dump(mode="json") for slot in response.slots]
+        serialized_slots = [
+            {
+                "slot_ref": refs_by_id[slot.slot_id],
+                "type_id": slot.type_id.value,
+                "starts_at": slot.starts_at.isoformat(),
+                "ends_at": slot.ends_at.isoformat(),
+                "duration_minutes": slot.duration_minutes,
+                "display_label": slot.display_label,
+            }
+            for slot in response.slots
+        ]
         set_temp_last_slots(tool_context.state, serialized_slots)
 
         return {
