@@ -120,10 +120,6 @@ class SeedFileClinicCatalog:
         """Return the pure ClinicSchedule domain configuration."""
         return self._schedule
 
-    def get_seed_data(self) -> SeedData:
-        """Return the validated SeedData model."""
-        return self._seed
-
     def get_appointment_types(self) -> tuple[AppointmentTypeSpec, ...]:
         """Return all configured appointment types."""
         return self._types

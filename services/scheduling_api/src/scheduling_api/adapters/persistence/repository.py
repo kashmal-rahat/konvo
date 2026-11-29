@@ -878,25 +878,6 @@ class SqlAlchemyVerificationLockoutStore:
                 now_utc=now.astimezone(UTC),
             )
 
-    async def record_attempt(
-        self,
-        *,
-        target_key_hash: str,
-        client_key_hash: str,
-        success: bool,
-        now: datetime,
-    ) -> None:
-        """Persist a hashed verification attempt (never called for expired tokens)."""
-        async with self._session_factory() as session, session.begin():
-            session.add(
-                VerificationAttemptRow(
-                    target_key_hash=target_key_hash,
-                    client_key_hash=client_key_hash,
-                    at=now.astimezone(UTC),
-                    success=success,
-                )
-            )
-
     async def run_with_lockout(
         self,
         *,

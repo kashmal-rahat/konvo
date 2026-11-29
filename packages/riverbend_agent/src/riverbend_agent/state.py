@@ -479,20 +479,6 @@ def get_temp_clinic_contact(state: ReadableState) -> TempClinicContact | None:
     return TempClinicContact.model_validate(raw)
 
 
-def set_temp_clinic_contact(
-    state: WritableState,
-    *,
-    clinic_phone: str,
-    office_hours_summary: str,
-) -> None:
-    """Cache grounded clinic phone and office hours under temp: state for this turn."""
-    contact = TempClinicContact(
-        clinic_phone=clinic_phone,
-        office_hours_summary=office_hours_summary,
-    )
-    state[_TEMP_CLINIC_CONTACT] = contact.model_dump(mode="json")
-
-
 def get_clinic_contact(state: ReadableState) -> TempClinicContact | None:
     """Read cached non-PII clinic phone/hours (prefers temp:, falls back to session cache)."""
     temp_contact = get_temp_clinic_contact(state)

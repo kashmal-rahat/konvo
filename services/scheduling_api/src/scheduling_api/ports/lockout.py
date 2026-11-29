@@ -24,17 +24,6 @@ class VerificationLockoutStore(Protocol):
         """Check whether either the target hash (5/hr) or client IP hash (20/hr) is locked."""
         ...
 
-    async def record_attempt(
-        self,
-        *,
-        target_key_hash: str,
-        client_key_hash: str,
-        success: bool,
-        now: datetime,
-    ) -> None:
-        """Record a verification attempt (expired X-Appointment-Tokens must never call this)."""
-        ...
-
     async def run_with_lockout(
         self,
         *,

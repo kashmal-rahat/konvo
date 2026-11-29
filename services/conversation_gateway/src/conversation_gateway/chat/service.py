@@ -387,7 +387,6 @@ class ChatService:
         self._agent = agent
         self._session_service = session_service
         self._lock_store = lock_store
-        self._api_client = api_client
         self._clock = clock
         self._sealer = sealer
         self._degraded = degraded_responder

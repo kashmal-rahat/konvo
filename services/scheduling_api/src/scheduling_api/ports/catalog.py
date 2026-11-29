@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from riverbend_contracts import AppointmentTypeId, ClinicInfoResponse, InsuranceConfig, SeedData
+from riverbend_contracts import AppointmentTypeId, ClinicInfoResponse, InsuranceConfig
 from scheduling_api.domain.models import AppointmentTypeSpec, ClinicSchedule
 
 
@@ -13,10 +13,6 @@ class ClinicCatalog(Protocol):
 
     def get_schedule(self) -> ClinicSchedule:
         """Return the pure ClinicSchedule domain configuration."""
-        ...
-
-    def get_seed_data(self) -> SeedData:
-        """Return the validated SeedData contract object."""
         ...
 
     def get_appointment_types(self) -> tuple[AppointmentTypeSpec, ...]:

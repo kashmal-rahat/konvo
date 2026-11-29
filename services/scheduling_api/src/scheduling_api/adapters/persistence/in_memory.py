@@ -551,23 +551,6 @@ class InMemoryVerificationLockoutStore:
             retry_after_seconds=retry_after,
         )
 
-    async def record_attempt(
-        self,
-        *,
-        target_key_hash: str,
-        client_key_hash: str,
-        success: bool,
-        now: datetime,
-    ) -> None:
-        """Append a hashed verification attempt."""
-        self._next_attempt_id += 1
-        self._attempts[self._next_attempt_id] = _AttemptRecord(
-            target_key_hash=target_key_hash,
-            client_key_hash=client_key_hash,
-            at=now.astimezone(UTC),
-            success=success,
-        )
-
     async def run_with_lockout(
         self,
         *,
