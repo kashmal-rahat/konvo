@@ -171,6 +171,137 @@ def _get_container(request: Request) -> GatewayContainer:
     return container
 
 
+_AccessCodeResult = Literal["ok", "required", "invalid", "locked"]
+
+
+def _access_code_required_error() -> GatewayHttpError:
+    return GatewayHttpError(
+        status_code=403,
+        code=ErrorCode.ACCESS_CODE_REQUIRED,
+        title="Access Code Required",
+        detail="An access code is required to start a chat session.",
+    )
+
+
+def _session_validation_error(detail: str) -> GatewayHttpError:
+    return GatewayHttpError(
+        status_code=422,
+        code=ErrorCode.VALIDATION_ERROR,
+        title="Validation Error",
+        detail=detail,
+    )
+
+
+def _enforce_session_rate_limit(gw: GatewayContainer, ip_hash: str) -> None:
+    rl = gw.session_rate_limiter.check(ip_hash)
+    if not rl.allowed:
+        raise GatewayHttpError(
+            status_code=429,
+            code=ErrorCode.RATE_LIMITED,
+            title="Too Many Requests",
+            detail="Too many chat sessions created from this network. Please wait and retry.",
+            headers={"Retry-After": str(rl.retry_after_seconds)},
+        )
+
+
+def _is_missing_access_code(payload: dict[str, Any]) -> bool:
+    """An empty body object, or only an absent/blank access_code, counts as "no code"."""
+    return payload == {} or (
+        set(payload.keys()) == {"access_code"}
+        and (
+            payload["access_code"] is None
+            or (isinstance(payload["access_code"], str) and not payload["access_code"].strip())
+        )
+    )
+
+
+async def _read_access_code_payload(
+    request: Request,
+    ip_hash: str,
+    record: Callable[[_AccessCodeResult, str], None],
+) -> ChatSessionCreateRequest:
+    """Parse the bounded JSON body; a missing code is `access_code_required`, never a failure."""
+    raw_bytes = await _read_bounded_body(request, _MAX_SESSION_CREATE_BODY_BYTES)
+    if not raw_bytes.strip():
+        record("required", ip_hash)
+        raise _access_code_required_error()
+
+    try:
+        raw_payload: Any = json.loads(raw_bytes)
+    except ValueError as exc:
+        raise _session_validation_error("Invalid JSON request body.") from exc
+
+    if not isinstance(raw_payload, dict):
+        raise _session_validation_error("Request body must be a JSON object.")
+
+    if _is_missing_access_code(raw_payload):
+        record("required", ip_hash)
+        raise _access_code_required_error()
+
+    try:
+        return ChatSessionCreateRequest.model_validate(raw_payload)
+    except ValidationError as exc:
+        raise _session_validation_error("Access code payload is invalid.") from exc
+
+
+async def _enforce_access_code(
+    request: Request,
+    gw: GatewayContainer,
+    ip_hash: str,
+    record: Callable[[_AccessCodeResult, str], None],
+) -> None:
+    """Shared chat access code gate (ADR-011): lockout first, then the code check."""
+    lock = gw.access_code_lockout.check(ip_hash)
+    if not lock.allowed:
+        record("locked", ip_hash)
+        raise GatewayHttpError(
+            status_code=429,
+            code=ErrorCode.RATE_LIMITED,
+            title="Too Many Requests",
+            detail="Too many incorrect access code attempts. Please wait before trying again.",
+            headers={"Retry-After": str(lock.retry_after_seconds)},
+        )
+
+    parsed_create = await _read_access_code_payload(request, ip_hash, record)
+    if not gw.access_code_verifier.verify(parsed_create.access_code):
+        gw.access_code_lockout.record_failure(ip_hash)
+        record("invalid", ip_hash)
+        raise GatewayHttpError(
+            status_code=403,
+            code=ErrorCode.ACCESS_CODE_INVALID,
+            title="Invalid Access Code",
+            detail="That access code was not recognized. Please try again.",
+        )
+    record("ok", ip_hash)
+
+
+async def _open_chat_session(gw: GatewayContainer, response: Response) -> ChatSessionResponse:
+    """Create the anonymous chat + ADK session and set the signed browser-session cookie."""
+    session_id = secrets.token_urlsafe(24)
+    session_ref_hash = gw.hasher.hash_session_ref(session_id)
+    await gw.session_store.create(
+        session_id=session_id,
+        session_ref_hash=session_ref_hash,
+        now=gw.clock.now(),
+    )
+    await gw.chat_service.ensure_adk_session(session_id)
+
+    signed_cookie = gw.cookie_signer.sign(session_id)
+    # Browser session cookie: NO max_age / NO expires so it dies with the browser.
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=signed_cookie,
+        httponly=True,
+        secure=gw.settings.cookie_secure,
+        samesite="lax",
+        path="/",
+    )
+    return ChatSessionResponse(
+        session_active=True,
+        idle_timeout_seconds=gw.settings.idle_timeout_seconds,
+    )
+
+
 def create_app(
     settings: GatewaySettings,
     *,
@@ -284,7 +415,7 @@ def create_app(
     )
 
     def _record_access_code_attempt(
-        result: Literal["ok", "required", "invalid", "locked"],
+        result: _AccessCodeResult,
         client_ip_hash: str,
     ) -> None:
         access_code_attempts_counter.add(1, {"result": result})
@@ -341,124 +472,14 @@ def create_app(
         response: Response,
         gw: GatewayContainer = Depends(_get_container),  # noqa: B008
     ) -> ChatSessionResponse:
+        # Order of checks (ADR-011): Origin/CSRF -> session-creation rate limit ->
+        # access-code lockout and check -> create session.
         _enforce_csrf(request, gw)
         ip_hash = _client_ip_hash(request, gw)
-
-        rl = gw.session_rate_limiter.check(ip_hash)
-        if not rl.allowed:
-            raise GatewayHttpError(
-                status_code=429,
-                code=ErrorCode.RATE_LIMITED,
-                title="Too Many Requests",
-                detail="Too many chat sessions created from this network. Please wait and retry.",
-                headers={"Retry-After": str(rl.retry_after_seconds)},
-            )
-
+        _enforce_session_rate_limit(gw, ip_hash)
         if gw.settings.chat_access_mode == "required":
-            lock = gw.access_code_lockout.check(ip_hash)
-            if not lock.allowed:
-                _record_access_code_attempt("locked", ip_hash)
-                raise GatewayHttpError(
-                    status_code=429,
-                    code=ErrorCode.RATE_LIMITED,
-                    title="Too Many Requests",
-                    detail=(
-                        "Too many incorrect access code attempts. Please wait before trying again."
-                    ),
-                    headers={"Retry-After": str(lock.retry_after_seconds)},
-                )
-
-            raw_bytes = await _read_bounded_body(request, _MAX_SESSION_CREATE_BODY_BYTES)
-            if not raw_bytes.strip():
-                _record_access_code_attempt("required", ip_hash)
-                raise GatewayHttpError(
-                    status_code=403,
-                    code=ErrorCode.ACCESS_CODE_REQUIRED,
-                    title="Access Code Required",
-                    detail="An access code is required to start a chat session.",
-                )
-
-            try:
-                raw_payload: Any = json.loads(raw_bytes)
-            except ValueError as exc:
-                raise GatewayHttpError(
-                    status_code=422,
-                    code=ErrorCode.VALIDATION_ERROR,
-                    title="Validation Error",
-                    detail="Invalid JSON request body.",
-                ) from exc
-
-            if not isinstance(raw_payload, dict):
-                raise GatewayHttpError(
-                    status_code=422,
-                    code=ErrorCode.VALIDATION_ERROR,
-                    title="Validation Error",
-                    detail="Request body must be a JSON object.",
-                )
-
-            is_missing_code = raw_payload == {} or (
-                set(raw_payload.keys()) == {"access_code"}
-                and (
-                    raw_payload["access_code"] is None
-                    or (
-                        isinstance(raw_payload["access_code"], str)
-                        and not raw_payload["access_code"].strip()
-                    )
-                )
-            )
-            if is_missing_code:
-                _record_access_code_attempt("required", ip_hash)
-                raise GatewayHttpError(
-                    status_code=403,
-                    code=ErrorCode.ACCESS_CODE_REQUIRED,
-                    title="Access Code Required",
-                    detail="An access code is required to start a chat session.",
-                )
-
-            try:
-                parsed_create = ChatSessionCreateRequest.model_validate(raw_payload)
-            except ValidationError as exc:
-                raise GatewayHttpError(
-                    status_code=422,
-                    code=ErrorCode.VALIDATION_ERROR,
-                    title="Validation Error",
-                    detail="Access code payload is invalid.",
-                ) from exc
-
-            if not gw.access_code_verifier.verify(parsed_create.access_code):
-                gw.access_code_lockout.record_failure(ip_hash)
-                _record_access_code_attempt("invalid", ip_hash)
-                raise GatewayHttpError(
-                    status_code=403,
-                    code=ErrorCode.ACCESS_CODE_INVALID,
-                    title="Invalid Access Code",
-                    detail="That access code was not recognized. Please try again.",
-                )
-            _record_access_code_attempt("ok", ip_hash)
-
-        session_id = secrets.token_urlsafe(24)
-        session_ref_hash = gw.hasher.hash_session_ref(session_id)
-        await gw.session_store.create(
-            session_id=session_id,
-            session_ref_hash=session_ref_hash,
-            now=gw.clock.now(),
-        )
-        await gw.chat_service.ensure_adk_session(session_id)
-
-        signed_cookie = gw.cookie_signer.sign(session_id)
-        # Browser session cookie: NO max_age / NO expires so it dies with the browser.
-        response.set_cookie(
-            key=SESSION_COOKIE_NAME,
-            value=signed_cookie,
-            httponly=True,
-            secure=gw.settings.cookie_secure,
-            samesite="lax",
-            path="/",
-        )
-        return ChatSessionResponse(
-            session_active=True,
-            idle_timeout_seconds=gw.settings.idle_timeout_seconds,
-        )
+            await _enforce_access_code(request, gw, ip_hash, _record_access_code_attempt)
+        return await _open_chat_session(gw, response)
 
     @app.post("/v1/chat/sessions/current:end", tags=["chat"])
     async def end_chat_session(
