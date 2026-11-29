@@ -26,6 +26,7 @@ Things to try: "Book a follow-up visit next Thursday", "Do you take Blue Cross?"
 | How the live evals work | [docs/EVALS.md](docs/EVALS.md) |
 | Design decisions (ADRs) | [docs/adr/](docs/adr/README.md) |
 | CI | [.github/workflows/ci.yml](.github/workflows/ci.yml), run on every push |
+| How AI tools were used to build it | [ai-threads/](ai-threads/README.md) |
 
 ## Prerequisites
 
@@ -152,6 +153,7 @@ infra/terraform/                Single-project GCP infrastructure
 config/seed/                    The brief's seed data, used as given
 docs/                           Architecture, API, assumptions, evals, ADRs, plan and progress
 transcripts/                    Sample conversations
+ai-threads/                     How AI tools were used (threads available on request)
 test-results/                   Committed test, coverage and eval results
 ```
 
