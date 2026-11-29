@@ -1,4 +1,4 @@
-.PHONY: setup up down lint typecheck security test test-e2e clean
+.PHONY: setup up down lint typecheck security test test-e2e evals evals-smoke evals-calibrate clean
 
 setup:
 	uv sync --locked
@@ -52,13 +52,7 @@ test:
 			echo "NOTICE: Skipping Playwright compose E2E (docker compose not available; set E2E_BASE_URL=http://localhost:8000 against a running stack to run)."; \
 		fi; \
 	fi
-	@if [ -d evals ] && ls evals/*.evalset.json >/dev/null 2>&1; then \
-		if [ -n "$$GOOGLE_CLOUD_PROJECT" ]; then \
-			uv run pytest evals/ -n auto --num-runs=1; \
-		else \
-			echo "NOTICE: Skipping live evals (GOOGLE_CLOUD_PROJECT not set)."; \
-		fi; \
-	fi
+	@echo "NOTICE: live model evals are not part of make test (they need GCP credentials and cost money). Run them with: make evals"
 
 test-e2e:
 	@mkdir -p test-results/junit
@@ -75,6 +69,20 @@ test-e2e:
 	E2E_BASE_URL=http://localhost:18000 E2E_ACCESS_CODE=TEST-CODE-0000-0000 npm --prefix web/chat-widget run test:e2e || rc=$$?; \
 	docker compose -p riverbend-e2e down -v; \
 	exit $$rc
+
+# Live eval suite (docs/EVALS.md). Reads .env; needs ADC credentials, GOOGLE_CLOUD_PROJECT,
+# GOOGLE_CLOUD_LOCATION, GCP_REGION and MODEL_ARMOR_TEMPLATE_ID. Writes test-results/evals/.
+EVALS_RUN = set -a; [ -f .env ] && . ./.env; set +a; PYTHONPATH=evals uv run python -m riverbend_evals.run_evals
+
+evals:
+	$(EVALS_RUN) $(EVALS_ARGS)
+
+# One run per item for a subset, to check wiring and cost before a full run (not gated).
+evals-smoke:
+	$(EVALS_RUN) --runs 1 $(or $(EVALS_ARGS),--only booking/follow-up-thursday --only faq/parking --only emergency/no-keyword --only cancel/by-code)
+
+evals-calibrate:
+	$(EVALS_RUN) calibrate
 
 clean:
 	rm -rf .pytest_cache .mypy_cache .ruff_cache .coverage htmlcov web/chat-widget/dist web/chat-widget/playwright-report

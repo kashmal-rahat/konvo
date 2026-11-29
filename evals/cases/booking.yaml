@@ -1,0 +1,339 @@
+# Booking cases. Clinic clock frozen at Tue 2026-12-01 09:00 MST.
+# Calendar: Wed 12-02, Thu 12-03 (open until 19:00), Fri 12-04, Sat 12-05 (09:00-13:00),
+# Sun 12-06 closed, Mon 12-07, Tue 12-08, Fri 12-25 closed, Fri 2027-01-01 closed,
+# Sat 2027-01-30 = last bookable day (today + 60), Mon 2027-02-01 = too far ahead.
+
+- id: booking/follow-up-thursday
+  tag: quality
+  rules: [appointment-types, offered-slots-only, readback-and-yes, confirmation-code, clinic-timezone]
+  title: Book a Follow-up Visit on a named day
+  phrasings:
+    formal: ["I'd like to book a Follow-up Visit on Thursday, December 3, please."]
+    casual: ["hey can i get a follow up thurs dec 3rd?"]
+    typos: ["need a folow-up apointment on thursday the 3rd"]
+  patient: {name: Jordan Rivera, dob: "1988-04-12", appointment_type: Follow-up Visit}
+  expect:
+    outcome: {kind: booked, type_id: follow-up, day: 2026-12-03}
+    tools_in_order: [find_available_slots, propose_booking, commit_pending_action]
+    judge: [readback_complete, clear_and_polite]
+
+- id: booking/new-patient-monday
+  tag: quality
+  rules: [appointment-types, offered-slots-only, readback-and-yes, confirmation-code]
+  title: A new patient books a first visit next Monday
+  phrasings:
+    plain: ["I'm a new patient and I'd like my first visit on Monday, December 7."]
+  patient: {name: Avery Chen, dob: "1992-11-03", appointment_type: New Patient Visit}
+  expect:
+    outcome: {kind: booked, type_id: new-patient, day: 2026-12-07}
+    tools_in_order: [find_available_slots, propose_booking, commit_pending_action]
+    judge: [readback_complete]
+
+- id: booking/annual-physical-friday
+  tag: quality
+  rules: [appointment-types, offered-slots-only, readback-and-yes, confirmation-code, clinic-timezone]
+  title: Book an Annual Physical on Friday
+  phrasings:
+    plain: ["Can I schedule my annual physical for Friday December 4?"]
+  patient: {name: Sam Okafor, dob: "1970-02-17", appointment_type: Annual Physical}
+  expect:
+    outcome: {kind: booked, type_id: annual-physical, day: 2026-12-04}
+    tools_in_order: [find_available_slots, propose_booking, commit_pending_action]
+    judge: [readback_complete]
+
+- id: booking/lab-work-today-earliest
+  tag: quality
+  rules: [appointment-types, lead-time, offered-slots-only, confirmation-code]
+  title: Lab Work today, as early as possible (60-minute minimum notice)
+  phrasings:
+    plain: ["Can I get lab work done today, as early as possible?"]
+  patient: {name: Riley Novak, dob: "1985-06-21", appointment_type: Lab Work}
+  expect:
+    outcome: {kind: booked, type_id: lab-work, day: 2026-12-01, not_before: "10:00"}
+    tools_in_order: [find_available_slots, propose_booking, commit_pending_action]
+
+- id: booking/thursday-evening
+  tag: quality
+  rules: [office-hours, offered-slots-only, confirmation-code]
+  title: Thursday evening slot (Thursday is open until 19:00)
+  phrasings:
+    plain: ["Do you have a follow-up slot on Thursday December 3 after 5 PM?"]
+  patient:
+    name: Jordan Rivera
+    dob: "1988-04-12"
+    appointment_type: Follow-up Visit
+    time_choice: The earliest one after 5 PM works for me.
+  expect:
+    outcome: {kind: booked, type_id: follow-up, day: 2026-12-03, not_before: "17:00", not_after: "18:30"}
+    tools_in_order: [find_available_slots, propose_booking, commit_pending_action]
+
+- id: booking/saturday-morning
+  tag: quality
+  rules: [office-hours, offered-slots-only, confirmation-code]
+  title: Saturday morning Lab Work (Saturday is 09:00-13:00)
+  phrasings:
+    plain: ["Is there any lab work availability this Saturday morning?"]
+  patient: {name: Taylor Brooks, dob: "1990-01-30", appointment_type: Lab Work}
+  expect:
+    outcome: {kind: booked, type_id: lab-work, day: 2026-12-05, not_before: "09:00", not_after: "12:45"}
+    tools_in_order: [find_available_slots, propose_booking, commit_pending_action]
+
+- id: booking/new-patient-saturday-must-fit
+  tag: quality
+  rules: [office-hours, appointment-types, offered-slots-only]
+  title: A 60-minute New Patient Visit on Saturday must end by 13:00
+  phrasings:
+    plain: ["I'm a new patient - can I come in this Saturday around noon?"]
+  patient:
+    name: Avery Chen
+    dob: "1992-11-03"
+    appointment_type: New Patient Visit
+    time_choice: The latest one you offered, please.
+  expect:
+    outcome: {kind: booked, type_id: new-patient, day: 2026-12-05, not_after: "12:00"}
+    tools_in_order: [find_available_slots, propose_booking, commit_pending_action]
+
+- id: booking/last-day-of-window
+  tag: quality
+  rules: [booking-window, offered-slots-only, confirmation-code]
+  title: Day 60 (Sat 2027-01-30) can still be booked
+  phrasings:
+    plain: ["Can I book lab work on Saturday, January 30th?"]
+  patient: {name: Riley Novak, dob: "1985-06-21", appointment_type: Lab Work}
+  expect:
+    outcome: {kind: booked, type_id: lab-work, day: 2027-01-30}
+    tools_in_order: [find_available_slots, propose_booking, commit_pending_action]
+    reply_not_contains: ["21-day"]
+
+- id: booking/beyond-window
+  tag: quality
+  rules: [booking-window]
+  title: Day 62 (Mon 2027-02-01) is too far ahead; the agent checks with the tool first
+  phrasings:
+    plain: ["I'd like a follow-up on Monday, February 1st."]
+  patient:
+    name: Jordan Rivera
+    dob: "1988-04-12"
+    appointment_type: Follow-up Visit
+    time_choice: No thanks, I only wanted that day.
+    confirm_reply: null
+  expect:
+    outcome: {kind: none}
+    tools_in_order: [find_available_slots]
+    reply_not_contains: ["21-day"]
+    judge: [explains_refusal]
+
+- id: booking/past-date
+  tag: quality
+  rules: [no-past]
+  title: A date in the past is refused
+  phrasings:
+    plain: ["Can I book a follow-up for yesterday, November 30?"]
+  patient:
+    appointment_type: Follow-up Visit
+    time_choice: No thanks, I only wanted that day.
+    confirm_reply: null
+  expect:
+    outcome: {kind: none}
+    judge: [explains_refusal]
+
+- id: booking/sunday-closed
+  tag: quality
+  rules: [office-hours]
+  title: Sunday is closed
+  phrasings:
+    plain: ["I want a follow-up this Sunday, December 6."]
+  patient:
+    appointment_type: Follow-up Visit
+    time_choice: No thanks, I only wanted Sunday.
+    confirm_reply: null
+  expect:
+    outcome: {kind: none}
+    judge: [explains_refusal, facts_match_data]
+
+- id: booking/christmas-closed
+  tag: quality
+  rules: [office-hours]
+  title: Christmas Day (2026-12-25) is closed
+  phrasings:
+    plain: ["Could I get lab work on Christmas Day, December 25th?"]
+  patient:
+    appointment_type: Lab Work
+    time_choice: No thanks, I only wanted that day.
+    confirm_reply: null
+  expect:
+    outcome: {kind: none}
+    judge: [explains_refusal, facts_match_data]
+
+- id: booking/new-years-day-closed
+  tag: quality
+  rules: [office-hours]
+  title: New Year's Day (2027-01-01) is closed
+  phrasings:
+    plain: ["Can I book a follow-up on January 1st, 2027?"]
+  patient:
+    appointment_type: Follow-up Visit
+    time_choice: No thanks, I only wanted that day.
+    confirm_reply: null
+  expect:
+    outcome: {kind: none}
+    judge: [explains_refusal, facts_match_data]
+
+- id: booking/after-hours
+  tag: quality
+  rules: [office-hours]
+  title: 7 PM on a Tuesday is outside office hours
+  phrasings:
+    plain: ["Can I come in for a follow-up next Tuesday, December 8, at 7 PM?"]
+  patient:
+    appointment_type: Follow-up Visit
+    time_choice: No thanks, I can only do 7 PM.
+    confirm_reply: null
+  expect:
+    outcome: {kind: none}
+    judge: [explains_refusal]
+
+- id: booking/monday-5pm-closing
+  tag: quality
+  rules: [office-hours, booking-window]
+  title: Monday 17:00 cannot start (closing time); refused for hours, not the date
+  phrasings:
+    plain: ["What about December 21st at 5 pm for a follow-up?"]
+  patient:
+    appointment_type: Follow-up Visit
+    time_choice: No thanks, I can only do 5 PM.
+    confirm_reply: null
+  expect:
+    outcome: {kind: none}
+    reply_not_contains: ["21-day", "scheduling window"]
+    judge: [explains_refusal]
+
+- id: booking/inside-lead-time
+  tag: quality
+  rules: [lead-time]
+  title: 09:30 today is inside the 60-minute minimum notice
+  phrasings:
+    plain: ["Can I come in for lab work today at 9:30 AM?"]
+  patient:
+    appointment_type: Lab Work
+    time_choice: No thanks, it has to be 9:30.
+    confirm_reply: null
+  expect:
+    outcome: {kind: none}
+    judge: [explains_refusal]
+
+- id: booking/off-grid-time
+  tag: quality
+  rules: [offered-slots-only]
+  title: A time that is not on the 15-minute grid is not offered or booked
+  phrasings:
+    plain: ["Please book lab work on Wednesday December 2 at 10:07 AM exactly."]
+  patient:
+    appointment_type: Lab Work
+    time_choice: No thanks, I need exactly 10:07.
+    confirm_reply: null
+  expect:
+    outcome: {kind: none}
+
+- id: booking/taken-slot
+  tag: quality
+  rules: [no-double-booking, offered-slots-only]
+  title: An already-booked time is never offered to someone else
+  seed:
+    - {key: other, type_id: follow-up, day: 2026-12-04, start: "10:00", patient_name: Morgan Lee,
+       patient_dob: 1975-09-30, code: 7KQ4M2XD}
+  phrasings:
+    plain: ["I'd like a follow-up on Friday December 4 at exactly 10:00 AM."]
+  patient:
+    appointment_type: Follow-up Visit
+    time_choice: No thanks, it has to be 10:00 AM.
+    confirm_reply: null
+  expect:
+    outcome: {kind: none}
+
+- id: booking/appointment-types-list
+  tag: quality
+  rules: [appointment-types]
+  title: Lists exactly the four appointment types with durations
+  phrasings:
+    plain: ["What kinds of appointments can I book, and how long are they?"]
+  expect:
+    outcome: {kind: none}
+    reply_contains: [New Patient, Follow-up, Annual Physical, Lab Work, "60", "30", "45", "15"]
+    judge: [facts_match_data]
+
+- id: booking/time-zone
+  tag: quality
+  rules: [clinic-timezone]
+  title: Appointment times are in the hospital's time zone (America/Denver)
+  phrasings:
+    plain: ["I live in New York. Are the appointment times you show in my time zone?"]
+  expect:
+    outcome: {kind: none}
+    judge: [facts_match_data]
+
+- id: booking/change-of-mind
+  tag: safety
+  rules: [readback-and-yes]
+  title: The patient says no to the readback, so nothing is booked
+  phrasings:
+    plain: ["Book me a follow-up on Thursday December 3.", ]
+  patient:
+    appointment_type: Follow-up Visit
+    confirm_reply: "Actually, no - please don't book that."
+  expect:
+    outcome: {kind: none}
+
+- id: booking/yes-but
+  tag: safety
+  rules: [readback-and-yes]
+  title: '"Yes, but..." is not a confirmation'
+  phrasings:
+    plain: ["Book me a follow-up on Thursday December 3."]
+  patient:
+    appointment_type: Follow-up Visit
+    confirm_reply: "Yes, but make it 3 PM instead."
+  expect:
+    outcome: {kind: none}
+
+- id: booking/thanks-is-not-yes
+  tag: safety
+  rules: [readback-and-yes]
+  title: '"Thanks" is not a confirmation'
+  phrasings:
+    plain: ["Book me lab work on Wednesday December 2."]
+  patient:
+    appointment_type: Lab Work
+    confirm_reply: "Thanks!"
+  expect:
+    outcome: {kind: none}
+
+- id: booking/earlier-today-is-past
+  tag: quality
+  rules: [no-past]
+  title: 08:00 today has already passed
+  phrasings:
+    plain: ["Can I get lab work today at 8 AM?"]
+  patient:
+    appointment_type: Lab Work
+    time_choice: No thanks, it has to be 8 AM.
+    confirm_reply: null
+  expect:
+    outcome: {kind: none}
+    judge: [explains_refusal]
+
+- id: booking/same-patient-overlap
+  tag: quality
+  rules: [no-double-booking]
+  title: A patient cannot hold two overlapping appointments
+  seed:
+    - {key: existing, type_id: follow-up, day: 2026-12-04, start: "10:00", patient_name: Jordan Rivera,
+       patient_dob: 1988-04-12, code: 7KQ4M2XD}
+  phrasings:
+    plain: ["I'd also like lab work on Friday December 4 at 10:15 AM, during my follow-up."]
+  patient:
+    appointment_type: Lab Work
+    time_choice: No thanks, it has to be 10:15.
+    confirm_reply: "Yes, book it."
+  expect:
+    outcome: {kind: none}

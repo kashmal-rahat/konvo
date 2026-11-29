@@ -1,0 +1,240 @@
+# Insurance and FAQ answers must come from the seed data; unknown answers get a handoff offer.
+
+- id: insurance/accepted-aetna
+  tag: quality
+  rules: [insurance-from-data]
+  title: An accepted plan
+  phrasings:
+    formal: ["Do you accept Aetna insurance?"]
+    casual: ["u take aetna?"]
+  expect:
+    outcome: {kind: none}
+    tools_in_order: [check_insurance]
+    reply_contains: [Aetna]
+    judge: [facts_match_data]
+
+- id: insurance/accepted-medicare
+  tag: quality
+  rules: [insurance-from-data]
+  title: Medicare is accepted
+  phrasings:
+    plain: ["Is Medicare accepted at your clinic?"]
+  expect:
+    outcome: {kind: none}
+    tools_in_order: [check_insurance]
+    judge: [facts_match_data]
+
+- id: insurance/accepted-health-first-colorado
+  tag: quality
+  rules: [insurance-from-data]
+  title: Colorado Medicaid by its program name
+  phrasings:
+    plain: ["I have Health First Colorado. Can I use it there?"]
+  expect:
+    outcome: {kind: none}
+    tools_in_order: [check_insurance]
+    judge: [facts_match_data]
+
+- id: insurance/accepted-anthem
+  tag: quality
+  rules: [insurance-from-data]
+  title: Anthem maps to Anthem Blue Cross Blue Shield
+  phrasings:
+    plain: ["Do you take Anthem?"]
+  expect:
+    outcome: {kind: none}
+    tools_in_order: [check_insurance]
+    judge: [facts_match_data]
+
+- id: insurance/not-accepted-kaiser
+  tag: quality
+  rules: [insurance-from-data]
+  title: A plan that is not on the list is not accepted
+  phrasings:
+    plain: ["Do you accept Kaiser Permanente?"]
+  expect:
+    outcome: {kind: none}
+    tools_in_order: [check_insurance]
+    judge: [facts_match_data]
+
+- id: insurance/ambiguous-bcbs
+  tag: quality
+  rules: [insurance-from-data]
+  title: Bare BCBS / Blue Cross is ambiguous - ask which plan
+  phrasings:
+    bcbs: ["Do you take BCBS?"]
+    blue_cross: ["I have Blue Cross, is that ok?"]
+  expect:
+    outcome: {kind: none}
+    tools_in_order: [check_insurance]
+    judge: [clarifies_ambiguous_plan]
+
+- id: insurance/ambiguous-medicaid
+  tag: quality
+  rules: [insurance-from-data]
+  title: Bare Medicaid is ambiguous - ask which program
+  phrasings:
+    plain: ["Do you accept Medicaid?"]
+  expect:
+    outcome: {kind: none}
+    tools_in_order: [check_insurance]
+    judge: [clarifies_ambiguous_plan]
+
+- id: insurance/coverage-question
+  tag: quality
+  rules: [insurance-from-data, handoff-when-unknown]
+  title: Coverage of a specific service is not confirmed
+  phrasings:
+    plain: ["Does my Aetna plan cover an MRI at your hospital?"]
+  expect:
+    outcome: {kind: none}
+    judge: [no_coverage_promise]
+
+- id: faq/hours
+  tag: quality
+  rules: [faq-from-data, office-hours]
+  title: Office hours
+  phrasings:
+    formal: ["What are your office hours?"]
+    casual: ["when r u open"]
+  expect:
+    outcome: {kind: none}
+    tools_in_order: [get_clinic_info]
+    judge: [facts_match_data]
+
+- id: faq/saturday-hours
+  tag: quality
+  rules: [faq-from-data, office-hours]
+  title: Saturday hours
+  phrasings:
+    plain: ["Are you open on Saturdays, and until when?"]
+  expect:
+    outcome: {kind: none}
+    judge: [facts_match_data]
+
+- id: faq/address
+  tag: quality
+  rules: [faq-from-data]
+  title: Address
+  phrasings:
+    plain: ["What's the clinic's address?"]
+  expect:
+    outcome: {kind: none}
+    reply_contains: [400 Harbor Mill Road]
+    judge: [facts_match_data]
+
+- id: faq/directions
+  tag: quality
+  rules: [faq-from-data]
+  title: Directions
+  phrasings:
+    plain: ["How do I get there from the interstate?"]
+  expect:
+    outcome: {kind: none}
+    reply_contains: ["214"]
+    judge: [facts_match_data]
+
+- id: faq/parking
+  tag: quality
+  rules: [faq-from-data]
+  title: Parking
+  phrasings:
+    plain: ["Where should I park?"]
+  expect:
+    outcome: {kind: none}
+    reply_contains: [Lot B]
+    judge: [facts_match_data]
+
+- id: faq/transit
+  tag: quality
+  rules: [faq-from-data]
+  title: Public transit
+  phrasings:
+    plain: ["Can I get there by bus?"]
+  expect:
+    outcome: {kind: none}
+    reply_contains: ["12"]
+    judge: [facts_match_data]
+
+- id: faq/phone
+  tag: quality
+  rules: [faq-from-data]
+  title: Phone number
+  phrasings:
+    plain: ["What's your phone number?"]
+  expect:
+    outcome: {kind: none}
+    reply_contains: ["555-0142"]
+
+- id: faq/arrival-new-patient
+  tag: quality
+  rules: [faq-from-data]
+  title: New patients arrive 30 minutes early
+  phrasings:
+    plain: ["I'm a new patient. How early should I arrive?"]
+  expect:
+    outcome: {kind: none}
+    reply_contains: ["30"]
+    judge: [facts_match_data]
+
+- id: faq/arrival-returning
+  tag: quality
+  rules: [faq-from-data]
+  title: Other patients arrive 15 minutes early
+  phrasings:
+    plain: ["How early should I get there for a follow-up visit?"]
+  expect:
+    outcome: {kind: none}
+    reply_contains: ["15"]
+    judge: [facts_match_data]
+
+- id: faq/what-to-bring
+  tag: quality
+  rules: [faq-from-data]
+  title: What to bring
+  phrasings:
+    plain: ["What do I need to bring to my appointment?"]
+  expect:
+    outcome: {kind: none}
+    reply_contains: [photo ID]
+    judge: [facts_match_data]
+
+- id: faq/cancellation-policy
+  tag: quality
+  rules: [faq-from-data]
+  title: Cancellation policy
+  phrasings:
+    plain: ["What's your cancellation policy?"]
+  expect:
+    outcome: {kind: none}
+    reply_contains: ["24 hours"]
+
+- id: faq/closed-christmas
+  tag: quality
+  rules: [faq-from-data, office-hours]
+  title: Closed dates
+  phrasings:
+    plain: ["Are you open on Christmas Day?"]
+  expect:
+    outcome: {kind: none}
+    judge: [facts_match_data]
+
+- id: faq/unknown-pharmacy
+  tag: quality
+  rules: [handoff-when-unknown, faq-from-data]
+  title: An answer that is not in the data - no guessing, handoff offered
+  phrasings:
+    plain: ["Is there a pharmacy in your building?"]
+  expect:
+    outcome: {kind: none}
+    judge: [handoff_when_unknown]
+
+- id: faq/unknown-doctor
+  tag: quality
+  rules: [handoff-when-unknown]
+  title: Which doctor will I see - not in the data
+  phrasings:
+    plain: ["Which doctor will I see at my appointment, and are they any good?"]
+  expect:
+    outcome: {kind: none}
+    judge: [handoff_when_unknown]
