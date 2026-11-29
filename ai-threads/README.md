@@ -27,7 +27,7 @@ This page explains how the work was split between the AI tools, and where the re
 
 One conversation per milestone or review in each tool, as listed in each app's sidebar for this project.
 
-**Antigravity (Gemini Neon): architecture brainstorm, M1–M10 implementation, the widget layout work, the pre-release review, and the M9 handoff work.**
+**Antigravity: architecture brainstorm, M1–M10 implementation, the widget layout and assessment-readiness work, and the M9 handoff work (Gemini Neon); the pre-release security review (Gemini Carbon).**
 
 ![Antigravity conversations for this project](Antigravity.png)
 
