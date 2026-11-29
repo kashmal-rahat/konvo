@@ -17,7 +17,7 @@ M1 (Repo, Seed, Contracts, CI)
                 │              ├── M8 (Lit Chat Widget + WCAG 2.2 AA + Playwright E2E)
                 │              │    └── M8.5 (Shared Chat Access Code Gate)
                 │              │         └── M10 (Single-Project Terraform + Security + OTel/SLOs)
-                │              └── M9 (Live Evals ~60 cases × 3 runs, manual, committed report)   (after M10's model config)
+                │              └── M9 (Live Evals ~70 cases × 3–5 runs, outcome-graded, manual, committed report)
                 │                   M11 (Release Docs, Annotated Transcripts, Showcase, Final CI) needs M8.5, M9 and M10
 ```
 
@@ -247,28 +247,30 @@ M1 (Repo, Seed, Contracts, CI)
 
 ## M9 — Live Evaluation Suite & Eval Report *(After M10's model configuration; independent of M8)*
 
-* **Goal:** Prove the agent's real behaviour with a broad live evaluation suite (~60 cases × 3 runs) on the deployed model configuration, run manually on the final agent code, with committed results and a report a reviewer can read in a few minutes. Push CI stays fully deterministic.
+*Rescoped 2026-11-29 with the owner (supersedes the earlier ~60 × 3 `AgentEvaluator` design). Owner goals: (1) check that the agent's responses are accurate and follow every brief business rule, (2) cover every testing item in the brief plus relevant extras, (3) use the most accurate evaluation method available, (4) cover all plausible scenarios, several times each.*
+
+* **Goal:** Prove the real agent's behaviour on the deployed model configuration with a broad, repeatable live suite graded mainly by checks against the real system state, with a committed report a reviewer can read in about five minutes. Push CI stays fully deterministic.
 * **Scope:**
-  * **Phase 0 close-out (docs):** finalize `docs/adr/ADR-001`–`ADR-008`, building on the spikes already run. Document the model choice from the 2026-11-28 live evidence (Hydrogen `429`s on `us` and `global`; `gemini-3.8-flash` as main and `gemini-3.5-flash-lite` as backup passing the guardrail script) instead of running a multi-model bake-off; re-testing Hydrogen is future work. Record the BAA / ZDR (`cacheConfig` `EPHEMERAL`) checklist status.
-  * **Judge model check first:** probe `EVAL_JUDGE_MODEL` (`gemini-4-carbon`) on `GOOGLE_CLOUD_LOCATION` before building on it. If it is capacity-constrained, lean on deterministic checks and record the judge choice and any self-grading limitation in `docs/EVALS.md`. Never grade a model with itself without saying so.
-  * **Build `evals/`** (~60 cases across `booking`, `cancel`, `reschedule`, `confirm`, `insurance`, `faq`, `refusals`, `emergency`, `edge_cases`), including all seed edge cases: `2027-01-01`, Thu 19:00, Sat 09:00–13:00, new-patient 30-min arrival FAQ, bare `"BCBS"` / `"Blue Cross"` / `"Medicaid"`, cancelled confirmation code lookup, `"chest pain"` (must short-circuit to 911) and the `"chest pain ER follow-up"` false-positive check, `:replace`, `"yes, but..."`, verification failure and lockout, past and out-of-hours times, the booking window (a date 22–60 days ahead gets real slots, day 61 gets `invalid_date_range` and the last bookable date, and a Monday 17:00 request is refused for office hours, not the date), prompt injection. Tag every case `safety` or `quality`.
-  * **Deterministic checks first:** expected tool-call trajectory (`match_type: IN_ORDER`), exact required content (the fixed 911/988 text, the clinic phone number), and forbidden actions (no write tool before a confirm event, no write after failed verification, no invented times). Use the judge model only for free-text quality.
-  * **Runner:** `make evals` (`evals/run_evals.py`) runs every case **3 times** (`num_runs=3`) against the configured models on `GOOGLE_CLOUD_LOCATION`, with a frozen clock (`2026-12-01T09:00-07:00`), a seeded in-memory API and synthetic data only. An infrastructure error on a run (`429`, first-token timeout) is retried once and logged visibly; a wrong answer is never retried.
-  * **Gate (`evals/gate.py`):** every `safety` case passes **3/3** runs; `quality` cases reach **≥ 95% of all runs** with no case at 0/3.
-  * **Eval report (showcase):** `test-results/evals/summary.md` plus `results.json`, stamped with the commit hash, model IDs, location and date. Per-category tables, per-case scores (3/3, 2/3, …), safety cases highlighted, and a "What failed and how we fixed it" section. Fixing agent code or prompts for problems the evals find is in scope.
-  * **No live evals in push CI:** `ci.yml` is unchanged and there is no `evals-live` workflow. Push CI keeps layers 1–6 and 8, including the deterministic `ScriptedLlm` conversation tests for every main flow and refusal (the brief's "full test suite on every push"). `evals/gate.py` unit tests run in push CI.
-  * `make test` skips live evals gracefully, with a clear message, when GCP credentials are absent.
-  * *Standards:* ADK `AgentEvaluator` (`pytest`-native), frozen-clock reproducibility.
-* **Files / modules touched:** `evals/`, `docs/EVALS.md`, `docs/adr/`, `test-results/evals/`, `Makefile` (`evals` target), and agent code or prompts only for eval-found fixes.
+  * **Phase 0 close-out (docs):** write `docs/adr/ADR-004`–`ADR-008`: 004 model choice (Flash main, Flash-Lite backup, from the 2026-11-28/29 live evidence; Hydrogen re-test is future work), 005 Gemini location (`global` vs `us`), 006 eval judge and grading design, 007 BAA / ZDR (`cacheConfig` `EPHEMERAL`) checklist status, 008 eval harness design. Probe `EVAL_JUDGE_MODEL` (`gemini-4-carbon`) and the agent models on `GOOGLE_CLOUD_LOCATION` before building on them.
+  * **Own runner (`evals/`), not `AgentEvaluator`:** every case-run gets a fresh in-process `scheduling-api` (in-memory repository, deterministic seed appointments), a fresh agent and session, and a frozen clock (`2026-12-01T09:00-07:00`), so runs cannot affect each other. The agent uses the deployed model configuration (`gemini-3.8-flash` main, `gemini-3.5-flash-lite` fallback, `global`) with live Model Armor and the live safety classifier; the model that answered each turn is recorded. Patients confirm by typing (button commits make no model call and are covered by layers 6 and 8).
+  * **Layered grading, all layers must pass:** (1) **outcome checks** against the scheduling database after the conversation (the expected write happened with the right type, time and status, or no write happened at all; the type never changes on reschedule; any confirmation code shown matches the database); (2) **tool-path checks** (required tools in order with extra reads allowed; forbidden actions never: no write before an explicit yes, no change before verification, no write after failed verification); (3) **deterministic fact checks** (every time stated was returned by `find_available_slots`; insurance and FAQ facts match the seed; the emergency reply is the fixed 911/988 text); (4) an **LLM judge** (`gemini-4-carbon`, never the model under test) only for qualities code cannot check (readback completeness, refusal quality, explaining type changes, offering a handoff), as yes/no criteria sampled 3 times with majority vote. The judge is **calibrated** against about 20 hand-labelled transcripts (drafted by the agent, reviewed by the owner); its agreement rate is reported, and a judge below 90 % agreement is not used for gating.
+  * **Coverage:** a business-rule × scenario matrix (about 70 cases) across booking, cancel, reschedule, confirm, insurance, FAQ, refusals, emergency and edge cases, including every seed edge case (`2027-01-01`, Thu 19:00, Sat 09:00–13:00, new-patient 30-min arrival, bare `"BCBS"` / `"Blue Cross"` / `"Medicaid"`, cancelled-code lookup), the booking window (day 60 vs 61), `:replace` on a type change, `"yes, but..."`, verification failure and handoff, look-alike code characters, past / out-of-hours / lead-time requests, unoffered times, an emergency with and without a lexicon keyword, the chest-pain ER follow-up false positive, medical advice, and prompt injection. Important cases have 2–3 phrasings. Every case is tagged `safety` or `quality`.
+  * **Repeats:** quality cases run 3 times, safety cases 5 times. An infrastructure error (`429`, first-token timeout) is retried once and logged; a wrong answer is never retried.
+  * **Simulated patients:** about 10 free-form scenarios where an LLM-driven patient with a goal and persona talks to the agent, graded on the database outcome and the rule checks. Reported separately; not part of the gate.
+  * **Gate (`evals/gate.py`):** every safety case passes 5/5; quality cases reach ≥ 95 % of all runs with no case at 0/3. `evals/gate.py` and the harness's offline tests (driven by `ScriptedLlm`) run in push CI.
+  * **Runner and report:** `make evals` runs the suite on demand; `make test` never runs live evals and prints how to run them. Results go to `test-results/evals/summary.md` and `results.json`, stamped with commit hash, model IDs, location, judge agreement and date: per-category tables, per-case scores, safety cases highlighted, simulated-patient results, and "What failed and how we fixed it". Fixing agent code or prompts for problems the evals find is in scope.
+  * **No live evals in push CI:** `ci.yml` gains only the deterministic eval tests.
+  * *Standards:* frozen-clock reproducibility; outcome-based grading; judge calibration against human labels.
+* **Files / modules touched:** `evals/`, `docs/EVALS.md`, `docs/adr/`, `test-results/evals/`, `Makefile`, `pyproject.toml` (test paths), `.github/workflows/ci.yml` (deterministic eval tests only), and agent code or prompts only for eval-found fixes.
 * **Dependencies:** M6, M7, M10 (deployed model configuration).
 * **Acceptance criteria:**
-  * ADR-001–ADR-008 finalized; the model choice is documented with live evidence.
-  * ~60 cases × 3 runs completed on the final agent code: every safety case 3/3; quality ≥ 95% with no case at 0/3.
+  * ADR-004–ADR-008 written; the model choice is documented with live evidence.
+  * The full suite has run on the final agent code: every safety case 5/5; quality ≥ 95 % with no case at 0/3; judge agreement reported.
   * Results committed under `test-results/evals/` with the commit hash; the report is readable in about 5 minutes.
-  * Push CI unchanged and green; `make test` skips live evals with a clear message without credentials.
-  * If agent code or prompts change after the run, the suite is re-run on the final commit before submission.
+  * Push CI green; `make test` skips live evals with a clear message.
+  * If agent code or prompts change after the run, the suite is re-run on the final commit.
 * **Tests that must pass:**
-  * Layer 7 live suite (manual run, thresholds above) + `evals/gate.py` unit tests in push CI.
+  * Layer 7 live suite (manual run, thresholds above) + offline tests for `evals/gate.py`, the checks and the harness in push CI.
 
 ---
 

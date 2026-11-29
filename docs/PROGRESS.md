@@ -15,9 +15,9 @@ Update this file at the end of every milestone session before committing.
 | M7 | Conversation gateway: sessions, lease lock, SSE & button commits | Complete | `23a5d55` | 2026-11-27 |
 | M8 | Embeddable Lit chat widget, WCAG 2.2 AA & Playwright E2E | Complete | `680ccd8` | 2026-11-27 |
 | M8.5 | Shared chat access code gate & reCAPTCHA removal | Complete | `1eae8aa` | 2026-11-27 |
-| M9 | Phase 0 live verifications, eval suite & CI WIF eval gate | Pending | — | — |
+| M9 | Live evaluation suite & eval report | In progress | — | — |
 | M10 | Single-project GCP infrastructure (Terraform), security & OTel/SLOs | Complete | `7fa5699` | 2026-11-28 |
-| M11 | Single-project deploy pipeline, k6 load tests, transcripts & release docs | Pending | — | — |
+| M11 | Release docs, annotated transcripts, showcase & final CI | Pending | — | — |
 
 ## Decisions Made During Build
 
