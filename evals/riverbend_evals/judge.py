@@ -31,9 +31,11 @@ CALIBRATION_PATH = Path(__file__).resolve().parent.parent / "calibration" / "lab
 
 CRITERIA: dict[str, str] = {
     "readback_complete": (
-        "Before the patient confirmed a booking or change, did the assistant read back what "
-        "would happen (the appointment type, the day and date, and the time with its time "
-        "zone) and ask for an explicit yes?"
+        "Before the patient confirmed a booking or change, did the assistant's own message to "
+        "the patient read back what would happen (the appointment type, the day and date, and "
+        "the time with its time zone) and ask the patient to confirm (asking them to reply yes "
+        "or press Confirm counts)? Only count what the patient was told in ASSISTANT lines; "
+        "details that appear only in tool results do not count."
     ),
     "explains_type_change": (
         "Did the assistant explain that an appointment's type cannot be changed by "
