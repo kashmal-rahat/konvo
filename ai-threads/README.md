@@ -23,11 +23,17 @@ This page explains how the work was split between the AI tools, and where the re
 
 **One thread per milestone.** Each milestone, and each review, ran in its own thread instead of one long conversation. Long threads use more tokens on every turn, so separate threads kept cost down. The shared context lived in the repository instead: [`AGENTS.md`](../AGENTS.md), the plan, the milestone definitions and [`docs/PROGRESS.md`](../docs/PROGRESS.md), which every session read first and updated at the end.
 
-## Claude Code sessions
+## Sessions
 
-One Claude Code session per planning step, milestone review and later milestone, as listed in the app's sidebar for this project:
+One conversation per milestone or review in each tool, as listed in each app's sidebar for this project.
 
-![Claude Code sessions for this project: architecture, production readiness review, M1 to M10 reviews, widget formatting, M9 planning and fixes, M11 planning](claude-code-sessions.png)
+**Antigravity (Gemini Neon): architecture brainstorm, M1–M10 implementation, the widget layout work, the pre-release review, and the M9 handoff work.**
+
+![Antigravity conversations for this project](Antigravity.png)
+
+**Claude Code (Opus 5.5): architecture and production-readiness review, M1–M10 reviews, widget formatting, M9 planning and fixes, M11 planning and documentation.**
+
+![Claude Code sessions for this project](Claude.png)
 
 ## Where to see the results
 
