@@ -70,6 +70,9 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 SEED_PATH = REPO_ROOT / "config" / "seed" / "riverbend-seed-data.json"
 DENVER = ZoneInfo("America/Denver")
 
+# Short real lease used to prove lease expiry without faking time (F-05).
+TEST_LEASE_SECONDS = 0.5
+
 
 class _SequenceCodeGenerator:
     """Deterministic CodeGenerator for proving SAVEPOINT retry on confirmation_code collisions."""
@@ -883,6 +886,35 @@ async def test_optimistic_concurrency_if_match_lost_update_and_queries(
 
 
 @pytest.mark.integration
+async def test_idempotency_lease_uses_database_time_not_the_frozen_clock(
+    session_factory: async_sessionmaker[AsyncSession],
+    clock: FixedClock,
+    hasher: DomainSeparatedHasher,
+) -> None:
+    """F-05 / AGENTS.md §9: the lease is shared across instances, so it must be measured with
+    PostgreSQL now(). A frozen injected clock must not keep an expired lease alive."""
+    frozen = clock.now().astimezone(UTC)
+    scope = IdempotencyScope(
+        caller="conversation-gateway",
+        session_ref_hash=hasher.hash_session_ref("session-frozen"),
+        route="POST /v1/appointments",
+        key="frozen-lease",
+    )
+    req_hash = hasher.hash_request_payload({"slot_id": "s-1"})
+    store = SqlAlchemyIdempotencyStore(session_factory, lease_seconds=TEST_LEASE_SECONDS)
+
+    first = await store.acquire(scope=scope, request_hash=req_hash, now=frozen)
+    assert first.acquired is True
+    with pytest.raises(IdempotencyInProgressError):
+        await store.acquire(scope=scope, request_hash=req_hash, now=frozen)
+
+    await asyncio.sleep(TEST_LEASE_SECONDS + 0.1)
+    takeover = await store.acquire(scope=scope, request_hash=req_hash, now=frozen)
+    assert takeover.acquired is True
+    assert takeover.lease_token != first.lease_token
+
+
+@pytest.mark.integration
 async def test_idempotency_keys_lease_tokens_atomic_write_and_full_lifecycle(
     session_factory: async_sessionmaker[AsyncSession],
     catalog: SeedFileClinicCatalog,
@@ -894,7 +926,7 @@ async def test_idempotency_keys_lease_tokens_atomic_write_and_full_lifecycle(
 ) -> None:
     """Verify lease_token ownership, atomic write completion, replay, 4xx, 409, takeover, 5xx."""
     repo = SqlAlchemyAppointmentRepository(session_factory)
-    idem = SqlAlchemyIdempotencyStore(session_factory)
+    idem = SqlAlchemyIdempotencyStore(session_factory, lease_seconds=TEST_LEASE_SECONDS)
     now = clock.now().astimezone(UTC)
 
     avail = await FindAvailability(
@@ -936,13 +968,15 @@ async def test_idempotency_keys_lease_tokens_atomic_write_and_full_lifecycle(
         await idem.acquire(scope=scope, request_hash=wrong_hash, now=now + timedelta(seconds=3))
     assert reused_exc.value.code is ErrorCode.IDEMPOTENCY_KEY_REUSED
 
-    # 4. Simulated Worker A crash -> after 10 s lease expiry, 4-way takeover race has 1 winner (B)
+    # 4. Simulated Worker A crash -> once the lease has really expired (database time),
+    #    a 4-way takeover race has exactly 1 winner (B)
     after_lease = now + timedelta(seconds=IDEMPOTENCY_LEASE_SECONDS + 1)
+    await asyncio.sleep(TEST_LEASE_SECONDS + 0.1)
     barrier = asyncio.Barrier(4)
     winner_tokens: list[UUID] = []
 
     async def compete_takeover() -> str:
-        local_store = SqlAlchemyIdempotencyStore(session_factory)
+        local_store = SqlAlchemyIdempotencyStore(session_factory, lease_seconds=TEST_LEASE_SECONDS)
         await barrier.wait()
         try:
             res = await local_store.acquire(scope=scope, request_hash=req_hash, now=after_lease)
@@ -1501,7 +1535,7 @@ async def test_atomic_idempotency_for_confirm_reschedule_and_cancel(
 ) -> None:
     """Confirm, Reschedule, and Cancel finalize idempotency atomically and roll back on loss."""
     repo = SqlAlchemyAppointmentRepository(session_factory)
-    idem = SqlAlchemyIdempotencyStore(session_factory)
+    idem = SqlAlchemyIdempotencyStore(session_factory, lease_seconds=TEST_LEASE_SECONDS)
     now = clock.now().astimezone(UTC)
 
     avail = await FindAvailability(
@@ -1551,6 +1585,7 @@ async def test_atomic_idempotency_for_confirm_reschedule_and_cancel(
         req_hash = hasher.hash_request_payload({"route": route, "key": key})
         acq_a = await idem.acquire(scope=scope, request_hash=req_hash, now=now)
         assert acq_a.lease_token is not None
+        await asyncio.sleep(TEST_LEASE_SECONDS + 0.1)
         acq_b = await idem.acquire(
             scope=scope,
             request_hash=req_hash,

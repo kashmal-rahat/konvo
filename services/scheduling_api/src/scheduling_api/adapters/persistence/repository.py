@@ -601,10 +601,20 @@ class SqlAlchemyAppointmentRepository:
 
 
 class SqlAlchemyIdempotencyStore:
-    """Async PostgreSQL 17 implementation of PII-free, lease-token-checked IdempotencyStore."""
+    """Async PostgreSQL 17 implementation of PII-free, lease-token-checked IdempotencyStore.
 
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+    The in_progress lease is shared across instances, so it is set and checked with
+    PostgreSQL ``now()`` (AGENTS.md §9), never the injected and possibly frozen ``Clock``.
+    """
+
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        *,
+        lease_seconds: float = IDEMPOTENCY_LEASE_SECONDS,
+    ) -> None:
         self._session_factory = session_factory
+        self._lease_seconds = lease_seconds
 
     async def acquire(
         self,
@@ -615,12 +625,13 @@ class SqlAlchemyIdempotencyStore:
     ) -> IdempotencyAcquireResult:
         """Atomically insert an in_progress lease with fresh lease_token, take over, or replay."""
         now_utc = now.astimezone(UTC)
-        lease_until = now_utc + timedelta(seconds=IDEMPOTENCY_LEASE_SECONDS)
         expires_at = now_utc + timedelta(seconds=IDEMPOTENCY_RETENTION_SECONDS)
         new_lease_token = uuid4()
 
         for _ in range(2):
             async with self._session_factory() as session, session.begin():
+                db_now = (await session.execute(select(func.now()))).scalar_one().astimezone(UTC)
+                lease_until = db_now + timedelta(seconds=self._lease_seconds)
                 insert_stmt = (
                     pg_insert(IdempotencyKeyRow)
                     .values(
@@ -677,7 +688,7 @@ class SqlAlchemyIdempotencyStore:
                 # Status is IN_PROGRESS: reject while lease is active; take over if expired
                 if (
                     existing.in_progress_expires_at is not None
-                    and existing.in_progress_expires_at.astimezone(UTC) > now_utc
+                    and existing.in_progress_expires_at.astimezone(UTC) > db_now
                 ):
                     raise IdempotencyInProgressError(
                         "A request with this Idempotency-Key is currently in progress."

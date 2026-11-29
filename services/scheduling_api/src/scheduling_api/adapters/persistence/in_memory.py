@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import math
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
@@ -331,10 +332,16 @@ class InMemoryAppointmentRepository:
 
 
 class InMemoryIdempotencyStore:
-    """In-memory IdempotencyStore mirroring SqlAlchemyIdempotencyStore lease-token semantics."""
+    """In-memory IdempotencyStore mirroring SqlAlchemyIdempotencyStore lease-token semantics.
 
-    def __init__(self) -> None:
+    Lease expiry runs on ``time.monotonic()`` (the single-process stand-in for PostgreSQL
+    ``now()``), so a frozen injected clock cannot keep an expired lease alive.
+    """
+
+    def __init__(self, *, lease_seconds: float = IDEMPOTENCY_LEASE_SECONDS) -> None:
         self._records: dict[IdempotencyScope, IdempotencyRecord] = {}
+        self._lease_seconds = lease_seconds
+        self._lease_deadlines: dict[IdempotencyScope, float] = {}
 
     async def acquire(
         self,
@@ -345,9 +352,10 @@ class InMemoryIdempotencyStore:
     ) -> IdempotencyAcquireResult:
         """Acquire or take over an expired lease with a fresh lease_token, or replay."""
         now_utc = now.astimezone(UTC)
-        lease_until = now_utc + timedelta(seconds=IDEMPOTENCY_LEASE_SECONDS)
+        lease_until = now_utc + timedelta(seconds=self._lease_seconds)
         expires_at = now_utc + timedelta(seconds=IDEMPOTENCY_RETENTION_SECONDS)
         new_lease_token = uuid4()
+        mono_now = time.monotonic()
 
         existing = self._records.get(scope)
         if existing is None:
@@ -368,6 +376,7 @@ class InMemoryIdempotencyStore:
                 expires_at=expires_at,
             )
             self._records[scope] = record
+            self._lease_deadlines[scope] = mono_now + self._lease_seconds
             return IdempotencyAcquireResult(
                 acquired=True, record=record, lease_token=new_lease_token
             )
@@ -380,10 +389,7 @@ class InMemoryIdempotencyStore:
         if existing.status in (IdempotencyStatus.COMPLETED, IdempotencyStatus.FAILED):
             return IdempotencyAcquireResult(acquired=False, record=existing, lease_token=None)
 
-        if (
-            existing.in_progress_expires_at is not None
-            and existing.in_progress_expires_at > now_utc
-        ):
+        if self._lease_deadlines.get(scope, 0.0) > mono_now:
             raise IdempotencyInProgressError(
                 "A request with this Idempotency-Key is currently in progress."
             )
@@ -396,6 +402,7 @@ class InMemoryIdempotencyStore:
             expires_at=expires_at,
         )
         self._records[scope] = updated
+        self._lease_deadlines[scope] = mono_now + self._lease_seconds
         return IdempotencyAcquireResult(acquired=True, record=updated, lease_token=new_lease_token)
 
     async def complete(

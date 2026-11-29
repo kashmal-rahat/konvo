@@ -61,6 +61,9 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 SEED_PATH = REPO_ROOT / "config" / "seed" / "riverbend-seed-data.json"
 DENVER = ZoneInfo("America/Denver")
 
+# Short real lease used to prove lease expiry without faking time (F-05).
+TEST_LEASE_SECONDS = 0.5
+
 
 @pytest.mark.unit
 def test_domain_separated_hasher_subkeys_and_isolation() -> None:
@@ -251,7 +254,7 @@ async def test_in_memory_idempotency_lease_tokens_and_lockout_enforcement() -> N
     req_hash = hasher.hash_request_payload({"slot_id": "slot-1"})
     other_hash = hasher.hash_request_payload({"slot_id": "slot-2"})
 
-    store = InMemoryIdempotencyStore()
+    store = InMemoryIdempotencyStore(lease_seconds=TEST_LEASE_SECONDS)
 
     # Worker A acquires lease and receives lease_token_a
     acq_a = await store.acquire(scope=scope, request_hash=req_hash, now=now)
@@ -268,7 +271,8 @@ async def test_in_memory_idempotency_lease_tokens_and_lockout_enforcement() -> N
     with pytest.raises(IdempotencyKeyReusedError):
         await store.acquire(scope=scope, request_hash=other_hash, now=now + timedelta(seconds=5))
 
-    # Worker B takes over expired lease (>10 s) and gets a fresh lease_token_b
+    # Worker B takes over once the lease has really expired and gets a fresh lease_token_b
+    await asyncio.sleep(TEST_LEASE_SECONDS + 0.1)
     takeover_b = await store.acquire(
         scope=scope,
         request_hash=req_hash,
@@ -530,7 +534,7 @@ async def test_in_memory_atomic_idempotency_for_confirm_reschedule_and_cancel() 
     slot_signer = SlotTokenSigner(b"idem-unit-slot-key-32-bytes!!!!!!")
     appt_signer = AppointmentTokenSigner(b"idem-unit-appt-key-32-bytes!!!!!!")
     hasher = DomainSeparatedHasher(b"idem-unit-hash-key-32-bytes!!!!!!")
-    idem = InMemoryIdempotencyStore()
+    idem = InMemoryIdempotencyStore(lease_seconds=TEST_LEASE_SECONDS)
     repo = InMemoryAppointmentRepository(idempotency_store=idem)
     now = clock.now().astimezone(UTC)
 
@@ -572,6 +576,7 @@ async def test_in_memory_atomic_idempotency_for_confirm_reschedule_and_cancel() 
         req_hash = hasher.hash_request_payload({"key": key})
         acq_a = await idem.acquire(scope=scope, request_hash=req_hash, now=now)
         assert acq_a.lease_token is not None
+        await asyncio.sleep(TEST_LEASE_SECONDS + 0.1)
         acq_b = await idem.acquire(
             scope=scope,
             request_hash=req_hash,
@@ -647,3 +652,29 @@ async def test_in_memory_atomic_idempotency_for_confirm_reschedule_and_cancel() 
         assert replay.acquired is False
         assert replay.record.status is IdempotencyStatus.COMPLETED
         assert replay.record.event_type == action
+
+
+@pytest.mark.unit
+async def test_in_memory_idempotency_lease_expires_on_real_time_even_with_a_frozen_clock() -> None:
+    """F-05: with CLINIC_CLOCK_OVERRIDE the injected `now` never moves, so the lease must run on
+    the store's own clock or a crashed request would block its key forever."""
+    hasher = DomainSeparatedHasher(b"test-master-hmac-key-32-bytes!!!!")
+    frozen = datetime(2026, 12, 1, 16, 0, tzinfo=UTC)
+    scope = IdempotencyScope(
+        caller="gateway-sa",
+        session_ref_hash=hasher.hash_session_ref("sess-frozen"),
+        route="POST /v1/appointments",
+        key="idem-frozen",
+    )
+    req_hash = hasher.hash_request_payload({"slot_id": "slot-1"})
+    store = InMemoryIdempotencyStore(lease_seconds=TEST_LEASE_SECONDS)
+
+    first = await store.acquire(scope=scope, request_hash=req_hash, now=frozen)
+    assert first.acquired is True
+    with pytest.raises(IdempotencyInProgressError):
+        await store.acquire(scope=scope, request_hash=req_hash, now=frozen)
+
+    await asyncio.sleep(TEST_LEASE_SECONDS + 0.1)
+    takeover = await store.acquire(scope=scope, request_hash=req_hash, now=frozen)
+    assert takeover.acquired is True
+    assert takeover.lease_token != first.lease_token
