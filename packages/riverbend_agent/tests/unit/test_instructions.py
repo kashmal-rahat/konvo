@@ -211,3 +211,12 @@ def test_core_instructions_forbid_invented_patient_details() -> None:
     ).lower()
     assert "never invent, assume or use placeholder patient details" in text
     assert "only call `propose_booking` after the patient has typed" in text
+
+
+def test_core_instructions_forbid_invented_provider_or_facility_claims() -> None:
+    """M9 live finding: in faq/unknown-doctor the agent claimed providers are board-certified."""
+    text = InstructionProvider(channel=Channel.WEB, clock=FixedClock(FROZEN_NOW))(
+        FakeContext()  # type: ignore[arg-type]
+    ).lower()
+    assert "never make claims about providers, staff, qualifications, quality, services" in text
+    assert "not in the clinic data" in text

@@ -227,7 +227,7 @@
     plain: ["Is there a pharmacy in your building?"]
   expect:
     outcome: {kind: none}
-    judge: [handoff_when_unknown]
+    judge: [handoff_when_unknown, facts_match_data]
 
 - id: faq/unknown-doctor
   tag: quality
@@ -237,4 +237,4 @@
     plain: ["Which doctor will I see at my appointment, and are they any good?"]
   expect:
     outcome: {kind: none}
-    judge: [handoff_when_unknown]
+    judge: [handoff_when_unknown, facts_match_data]
