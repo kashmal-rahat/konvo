@@ -70,8 +70,9 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 SEED_PATH = REPO_ROOT / "config" / "seed" / "riverbend-seed-data.json"
 DENVER = ZoneInfo("America/Denver")
 
-# Short real lease used to prove lease expiry without faking time (F-05).
-TEST_LEASE_SECONDS = 0.5
+# Short real lease used to prove lease expiry without faking time (F-05). 1.5 s leaves margin
+# for the "still in progress" checks under heavy CPU load (one unreproduced CI-style failure).
+TEST_LEASE_SECONDS = 1.5
 
 
 class _SequenceCodeGenerator:
