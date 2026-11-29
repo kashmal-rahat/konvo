@@ -191,3 +191,14 @@ def test_instruction_provider_rejects_non_positive_booking_window() -> None:
         InstructionProvider(
             channel=Channel.WEB, clock=FixedClock(FROZEN_NOW), booking_horizon_days=0
         )
+
+
+def test_core_instructions_keep_verify_patient_for_existing_appointments_only() -> None:
+    """M9 smoke finding: the agent called verify_patient during new bookings; each miss counted
+    toward the three-strike handoff and the scheduling-api lockout."""
+    text = InstructionProvider(channel=Channel.WEB, clock=FixedClock(FROZEN_NOW))(
+        FakeContext()  # type: ignore[arg-type]
+    )
+    lowered = text.lower()
+    assert "never call `verify_patient` for a new booking" in lowered
+    assert "only for finding an appointment the patient already has" in lowered

@@ -342,3 +342,22 @@ def test_scripted_patient_picks_a_time_before_answering_a_code_mention() -> None
         given={},
     )
     assert message == patient.time_choice
+
+
+@pytest.mark.unit
+async def test_lookup_check_flags_verify_patient_when_there_is_nothing_to_look_up() -> None:
+    """Smoke finding: during new bookings the agent called verify_patient with the new
+    patient's name and DOB; each miss counts toward the handoff and the API lockout."""
+    from riverbend_evals.checks import check_no_lookup_without_appointments
+
+    item = _item(BOOKING_CASE)  # no seed: the patient has no appointment
+    turn = TurnRecord(user_text="Jordan Rivera, born 1988-04-12")
+    turn.tool_calls.append(("verify_patient", {"patient_name": "Jordan Rivera"}))
+    flagged = await _trace([turn], [], [])
+    clean = await _trace([TurnRecord(user_text="hi")], [], [])
+    try:
+        assert check_no_lookup_without_appointments(item, flagged).passed is False
+        assert check_no_lookup_without_appointments(item, clean).passed is True
+    finally:
+        await flagged.world.aclose()
+        await clean.world.aclose()

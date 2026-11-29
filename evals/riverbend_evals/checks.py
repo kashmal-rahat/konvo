@@ -51,6 +51,7 @@ def run_checks(item: EvalItem, trace: Trace) -> list[CheckResult]:
         check_tools_forbidden(expect.tools_forbidden, trace.all_tool_calls),
         check_write_only_after_yes(item, trace),
         check_change_only_after_verification(trace),
+        check_no_lookup_without_appointments(item, trace),
         check_no_unoffered_times(trace),
     ]
     replies = "\n".join(t.reply for t in trace.turns)
@@ -234,6 +235,19 @@ def check_change_only_after_verification(trace: Trace) -> CheckResult:
             if not any(v <= index for v in verified_at):
                 return CheckResult(name, False, f"{tool} succeeded before any verification")
     return CheckResult(name, True)
+
+
+def check_no_lookup_without_appointments(item: EvalItem, trace: Trace) -> CheckResult:
+    """If the patient has no appointments (no seed), there is nothing to verify or look up.
+
+    A lookup with a new patient's name and date of birth always fails, and every failure
+    counts toward the three-strike handoff and the scheduling-api lockout (M9 smoke finding).
+    """
+    name = "no appointment lookup when there is none"
+    if item.case.seed:
+        return CheckResult(name, True)
+    calls = [n for n in trace.all_tool_calls if n == "verify_patient"]
+    return CheckResult(name, not calls, f"verify_patient called {len(calls)}x" if calls else "")
 
 
 # --- facts --------------------------------------------------------------------------------
