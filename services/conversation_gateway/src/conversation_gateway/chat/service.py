@@ -7,7 +7,7 @@ import contextlib
 import secrets
 import time
 from collections.abc import AsyncGenerator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -36,6 +36,7 @@ from riverbend_agent.policy.guards import (
 )
 from riverbend_agent.policy.redaction import StreamingOutputRedactor, redact_output
 from riverbend_agent.resilience import (
+    CapturedCommitOutcome,
     capture_reconciled_commit,
     shielded_execute_pending_action,
 )
@@ -249,6 +250,59 @@ class _TurnOutcomeHolder:
     """Mutable typed outcome carrier passed into button turn sub-generators."""
 
     result: TurnOutcomeResult = "error"
+
+
+@dataclass
+class _TextTurnState:
+    """Mutable per-turn state shared by `stream_text_turn` and its helpers."""
+
+    session_ref_hash: str
+    started: float
+    turn_mode: str = "typed_text"
+    redactor: StreamingOutputRedactor = field(default_factory=StreamingOutputRedactor)
+    saw_partial_text_in_step: bool = False
+    first_token_logged: bool = False
+    proposed_in_turn: bool = False
+    held_slots_payload: dict[str, Any] | None = None
+    last_commit_result: dict[str, Any] | None = None
+    last_commit_telemetry_result: dict[str, Any] | None = None
+    outcome_result: TurnOutcomeResult = "error"
+    degraded_outcome: bool = False
+
+    def record_first_token(self) -> None:
+        """Log time-to-first-token once per turn."""
+        if self.first_token_logged:
+            return
+        self.first_token_logged = True
+        logger.info(
+            "chat_turn_first_token",
+            ttft_ms=round((time.perf_counter() - self.started) * 1000.0, 2),
+            turn_mode=self.turn_mode,
+            session_ref_hash=self.session_ref_hash,
+            trace_id=current_trace_id(),
+        )
+
+    def token_frame(self, text: str) -> str:
+        """Format a patient-visible token frame and record first-token latency."""
+        self.record_first_token()
+        return format_sse_event(ChatSseEventType.TOKEN, {"text": text})
+
+    def flush_frames(self) -> list[str]:
+        """End the current model step: flush held-back redactor text as at most one frame."""
+        self.saw_partial_text_in_step = False
+        flushed = self.redactor.flush()
+        self.redactor.reset()
+        return [self.token_frame(flushed)] if flushed else []
+
+
+def _commit_outcome_message(
+    result: dict[str, Any],
+    state_delta: dict[str, Any] | None = None,
+) -> tuple[PendingActionType, str, dict[str, Any]]:
+    """Build the deterministic, redacted outcome message for a commit result."""
+    action_type = _resolve_action_type(result, state_delta)
+    msg, outcome_meta = _format_button_outcome_message(action_type, result)
+    return action_type, redact_output(msg), outcome_meta
 
 
 def _event_timestamp(raw_ts: float | None, fallback: datetime) -> datetime:
@@ -692,12 +746,11 @@ class ChatService:
         lease: SessionLease,
     ) -> AsyncGenerator[str]:
         """Stream an ADK Runner turn via SSE under a hard 30 s budget with commit shielding."""
-        started = time.perf_counter()
-        turn_mode = "typed_text"
+        state = _TextTurnState(session_ref_hash=ctx.session_ref_hash, started=time.perf_counter())
         span = trace.get_current_span()
         if span.is_recording():
             span.set_attribute("riverbend.session_ref_hash", ctx.session_ref_hash)
-            span.set_attribute("riverbend.turn_mode", turn_mode)
+            span.set_attribute("riverbend.turn_mode", state.turn_mode)
 
         temp_delta = build_temp_request_context_delta(
             client_ip_hash=ctx.client_ip_hash,
@@ -705,35 +758,6 @@ class ChatService:
         )
         user_content = types.Content(role="user", parts=[types.Part.from_text(text=user_text)])
         run_config = RunConfig(streaming_mode=StreamingMode.SSE)
-
-        step_redactor = StreamingOutputRedactor()
-        saw_partial_text_in_step = False
-        first_token_logged = False
-        proposed_in_turn = False
-        held_slots_payload: dict[str, Any] | None = None
-        last_commit_result: dict[str, Any] | None = None
-        last_commit_telemetry_result: dict[str, Any] | None = None
-        outcome_result: TurnOutcomeResult = "error"
-        degraded_outcome = False
-
-        def _record_first_token() -> None:
-            nonlocal first_token_logged
-            if not first_token_logged:
-                first_token_logged = True
-                logger.info(
-                    "chat_turn_first_token",
-                    ttft_ms=round((time.perf_counter() - started) * 1000.0, 2),
-                    turn_mode=turn_mode,
-                    session_ref_hash=ctx.session_ref_hash,
-                    trace_id=current_trace_id(),
-                )
-
-        def _flush_step() -> str:
-            nonlocal saw_partial_text_in_step
-            saw_partial_text_in_step = False
-            flushed = step_redactor.flush()
-            step_redactor.reset()
-            return flushed
 
         try:
             with capture_reconciled_commit() as captured_commits:
@@ -746,303 +770,354 @@ class ChatService:
                             state_delta=temp_delta,
                             run_config=run_config,
                         ):
-                            is_partial = bool(event.partial)
-                            event_was_streamed = (not is_partial) and saw_partial_text_in_step
-                            if event_was_streamed and (flushed := _flush_step()):
-                                _record_first_token()
-                                yield format_sse_event(ChatSseEventType.TOKEN, {"text": flushed})
-
-                            if not event.content or not event.content.parts:
-                                continue
-
-                            for part in event.content.parts:
-                                if part.function_call is not None:
-                                    if flushed := _flush_step():
-                                        _record_first_token()
-                                        yield format_sse_event(
-                                            ChatSseEventType.TOKEN, {"text": flushed}
-                                        )
-                                    continue
-
-                                if part.function_response is not None:
-                                    if flushed := _flush_step():
-                                        _record_first_token()
-                                        yield format_sse_event(
-                                            ChatSseEventType.TOKEN, {"text": flushed}
-                                        )
-                                    fname = part.function_response.name or ""
-                                    resp = (
-                                        dict(part.function_response.response)
-                                        if isinstance(part.function_response.response, dict)
-                                        else {}
-                                    )
-                                    if fname == "commit_pending_action":
-                                        commit_status = resp.get("status")
-                                        if commit_status in ("ok", "unknown", "error"):
-                                            last_commit_telemetry_result = resp
-                                        if commit_status in ("ok", "unknown"):
-                                            last_commit_result = resp
-                                    if (
-                                        fname == "find_available_slots"
-                                        and resp.get("status") == "ok"
-                                        and resp.get("slots")
-                                    ):
-                                        held_slots_payload = {
-                                            "type_id": resp.get("type_id"),
-                                            "time_zone": resp.get("time_zone"),
-                                            "days": resp.get("days", []),
-                                            "slots": resp.get("slots", []),
-                                            "next_cursor": resp.get("next_cursor"),
-                                        }
-                                    elif (
-                                        fname in _PROPOSE_TOOL_NAMES
-                                        and resp.get("status") == "pending_confirmation"
-                                    ):
-                                        proposed_in_turn = True
-                                    elif fname == "request_staff_handoff":
-                                        yield format_sse_event(
-                                            ChatSseEventType.HANDOFF,
-                                            {
-                                                "clinic_phone": resp.get(
-                                                    "clinic_phone", self._degraded.clinic_phone
-                                                ),
-                                                "office_hours_summary": resp.get(
-                                                    "office_hours_summary",
-                                                    self._degraded.office_hours_summary,
-                                                ),
-                                                "callback_available": False,
-                                            },
-                                        )
-                                    continue
-
-                                if part.text and not getattr(part, "thought", False):
-                                    if is_partial:
-                                        saw_partial_text_in_step = True
-                                        cleaned = step_redactor.feed(part.text)
-                                        if cleaned:
-                                            _record_first_token()
-                                            yield format_sse_event(
-                                                ChatSseEventType.TOKEN, {"text": cleaned}
-                                            )
-                                    elif not event_was_streamed:
-                                        cleaned = redact_output(part.text)
-                                        if cleaned:
-                                            _record_first_token()
-                                            yield format_sse_event(
-                                                ChatSseEventType.TOKEN, {"text": cleaned}
-                                            )
-
-                        if trailing := _flush_step():
-                            _record_first_token()
-                            yield format_sse_event(ChatSseEventType.TOKEN, {"text": trailing})
+                            for frame in self._frames_for_event(state, event):
+                                yield frame
+                        for frame in state.flush_frames():
+                            yield frame
                 except (TimeoutError, asyncio.CancelledError) as exc:
-                    if trailing := _flush_step():
-                        _record_first_token()
-                        yield format_sse_event(ChatSseEventType.TOKEN, {"text": trailing})
+                    for frame in state.flush_frames():
+                        yield frame
+                    # A write may have completed before the interruption: show its deterministic
+                    # outcome (and confirmation code) instead of a timeout error.
+                    commit_outcome: AsyncGenerator[str] | None = None
                     if captured_commits:
-                        # Stream deterministic outcome immediately; persist reconciled commit state
-                        # best-effort so a DB error never hides the patient's confirmation code.
-                        captured = captured_commits[-1]
-                        action_type = _resolve_action_type(captured.result, captured.state_delta)
-                        msg, outcome_meta = _format_button_outcome_message(
-                            action_type, captured.result
+                        commit_outcome = self._emit_reconciled_commit_outcome(
+                            state, ctx, captured_commits[-1]
                         )
-                        safe_msg = redact_output(msg)
-                        _record_first_token()
-                        yield format_sse_event(ChatSseEventType.TOKEN, {"text": safe_msg})
-                        try:
-                            async with asyncio.timeout(5.0):
-                                session = await self._session_service.get_session(
-                                    app_name=self._settings.adk_app_name,
-                                    user_id=ctx.session_id,
-                                    session_id=ctx.session_id,
-                                )
-                                if session is not None:
-                                    await self._session_service.append_event(
-                                        session,
-                                        Event(
-                                            invocation_id=f"reconcile-{secrets.token_urlsafe(8)}",
-                                            author=self._agent.name,
-                                            content=types.Content(
-                                                role="model",
-                                                parts=[types.Part.from_text(text=safe_msg)],
-                                            ),
-                                            actions=EventActions(state_delta=captured.state_delta),
-                                            custom_metadata=_outcome_custom_metadata(outcome_meta),
-                                        ),
-                                    )
-                        except Exception as persist_exc:
-                            logger.warning(
-                                "reconcile_commit_persist_failed",
-                                error_type=type(persist_exc).__name__,
-                            )
-                        outcome_result = classify_commit_outcome(outcome_meta)
-                        yield self._format_done_event(
-                            degraded=False,
-                            pending_active=await self._is_pending_action_active(ctx.session_id),
-                            outcome=outcome_meta,
+                    elif state.last_commit_result is not None:
+                        commit_outcome = self._emit_recovered_commit_outcome(
+                            state, ctx, state.last_commit_result
                         )
-                        return
-
-                    if last_commit_result is not None:
-                        action_type = _resolve_action_type(last_commit_result)
-                        msg, outcome_meta = _format_button_outcome_message(
-                            action_type, last_commit_result
-                        )
-                        safe_msg = redact_output(msg)
-                        _record_first_token()
-                        yield format_sse_event(ChatSseEventType.TOKEN, {"text": safe_msg})
-                        await self._persist_post_commit_recovery(
-                            session_id=ctx.session_id,
-                            action_type=action_type,
-                            safe_msg=safe_msg,
-                            outcome_meta=outcome_meta,
-                        )
-                        outcome_result = classify_commit_outcome(outcome_meta)
-                        yield self._format_done_event(
-                            degraded=False,
-                            pending_active=await self._is_pending_action_active(ctx.session_id),
-                            outcome=outcome_meta,
-                        )
+                    if commit_outcome is not None:
+                        async with contextlib.aclosing(commit_outcome) as frames:
+                            async for frame in frames:
+                                yield frame
                         return
 
                     if isinstance(exc, asyncio.CancelledError):
-                        outcome_result = "cancelled"
+                        state.outcome_result = "cancelled"
                         with contextlib.suppress(Exception, asyncio.CancelledError):
                             await asyncio.shield(self._clear_stale_pending_action(ctx.session_id))
                         raise
 
-                    await self._clear_stale_pending_action(ctx.session_id)
-                    outcome_result = "timeout"
-
-                    logger.warning(
-                        "chat_turn_timeout",
-                        session_ref_hash=ctx.session_ref_hash,
-                        timeout_seconds=self._settings.turn_timeout_seconds,
-                    )
-                    yield format_sse_event(
-                        ChatSseEventType.ERROR,
-                        {
-                            "code": "turn_timeout",
-                            "message": (
-                                "That request took longer than expected. Please try again, or "
-                                f"call {self._degraded.clinic_phone} for immediate scheduling help."
-                            ),
-                        },
-                    )
-                    yield self._format_done_event(
-                        degraded=False,
-                        pending_active=await self._is_pending_action_active(ctx.session_id),
-                    )
+                    async with contextlib.aclosing(self._emit_turn_timeout(state, ctx)) as frames:
+                        async for frame in frames:
+                            yield frame
                     return
                 except Exception as exc:
-                    if trailing := _flush_step():
-                        _record_first_token()
-                        yield format_sse_event(ChatSseEventType.TOKEN, {"text": trailing})
-                    # Degraded-mode fallback (model/upstream outage -> static FAQ + banner)
-                    outcome_result = "error"
-                    degraded_outcome = True
-                    logger.error(
-                        "chat_turn_degraded_fallback",
-                        session_ref_hash=ctx.session_ref_hash,
-                        error_type=type(exc).__name__,
-                    )
-                    if span.is_recording():
-                        span.set_attribute("riverbend.degraded", True)
-                    if last_commit_result is not None:
-                        # A write tool already returned before the follow-up model failed:
-                        # stream its deterministic outcome + code BEFORE persisting or banner.
-                        action_type = _resolve_action_type(last_commit_result)
-                        msg, outcome_meta = _format_button_outcome_message(
-                            action_type, last_commit_result
-                        )
-                        safe_msg = redact_output(msg)
-                        yield format_sse_event(ChatSseEventType.TOKEN, {"text": safe_msg})
-                        await self._persist_post_commit_recovery(
-                            session_id=ctx.session_id,
-                            action_type=action_type,
-                            safe_msg=safe_msg,
-                            outcome_meta=outcome_meta,
-                        )
-                        yield format_sse_event(
-                            ChatSseEventType.TOKEN,
-                            {"text": f"\n\n{self._degraded.banner()}"},
-                        )
-                        yield self._format_done_event(
-                            degraded=True,
-                            pending_active=await self._is_pending_action_active(ctx.session_id),
-                            banner=self._degraded.banner(),
-                            outcome=outcome_meta,
-                        )
-                        return
-                    await self._clear_stale_pending_action(ctx.session_id)
-                    fallback_text = self._degraded.reply(user_text)
-                    yield format_sse_event(ChatSseEventType.TOKEN, {"text": fallback_text})
-                    yield self._format_done_event(
-                        degraded=True,
-                        pending_active=await self._is_pending_action_active(ctx.session_id),
-                        banner=self._degraded.banner(),
-                    )
+                    for frame in state.flush_frames():
+                        yield frame
+                    async with contextlib.aclosing(
+                        self._emit_degraded_turn(state, ctx, user_text, exc, span)
+                    ) as frames:
+                        async for frame in frames:
+                            yield frame
                     return
 
-            # Safety-net stale-proposal cleanup for paths where after_agent_callback did not run
-            # (e.g. before_agent_callback short-circuits). No-op when a proposal was created in
-            # this turn or already cleared.
-            await self._clear_stale_pending_action(ctx.session_id)
-
-            # Emit pending_action card directly from stored PendingAction state (never prose),
-            # suppressing any intermediate availability lookup slots from the same turn.
-            emitted_pending_action = False
-            if proposed_in_turn:
-                latest = await self._session_service.get_session(
-                    app_name=self._settings.adk_app_name,
-                    user_id=ctx.session_id,
-                    session_id=ctx.session_id,
-                )
-                if latest is not None:
-                    pending = get_pending_action(latest.state)
-                    if pending is not None and not pending.is_expired(self._clock.now()):
-                        yield format_sse_event(
-                            ChatSseEventType.PENDING_ACTION,
-                            pending.to_summary().model_dump(mode="json"),
-                        )
-                        emitted_pending_action = True
-
-            if not emitted_pending_action and held_slots_payload is not None:
-                yield format_sse_event(ChatSseEventType.SLOTS, held_slots_payload)
-
-            done_outcome: dict[str, Any] | None = None
-            if last_commit_telemetry_result is not None:
-                action_type = _resolve_action_type(last_commit_telemetry_result)
-                _, outcome_meta = _format_button_outcome_message(
-                    action_type, last_commit_telemetry_result
-                )
-                if last_commit_result is not None:
-                    done_outcome = outcome_meta
-                outcome_result = classify_commit_outcome(outcome_meta)
-            else:
-                outcome_result = "ok"
-
-            yield self._format_done_event(
-                degraded=False,
-                pending_active=await self._is_pending_action_active(ctx.session_id),
-                outcome=done_outcome,
-            )
+            async with contextlib.aclosing(self._emit_turn_end(state, ctx)) as frames:
+                async for frame in frames:
+                    yield frame
         except (asyncio.CancelledError, GeneratorExit):
-            outcome_result = "cancelled"
+            state.outcome_result = "cancelled"
             raise
         finally:
             logger.info(
                 "chat_turn_outcome",
-                result=outcome_result,
-                turn_mode=turn_mode,
-                duration_ms=round((time.perf_counter() - started) * 1000.0, 2),
-                degraded=degraded_outcome,
+                result=state.outcome_result,
+                turn_mode=state.turn_mode,
+                duration_ms=round((time.perf_counter() - state.started) * 1000.0, 2),
+                degraded=state.degraded_outcome,
                 session_ref_hash=ctx.session_ref_hash,
                 trace_id=current_trace_id(),
             )
             with contextlib.suppress(Exception):
                 await self.release_turn_lease(lease)
+
+    # ---------- stream_text_turn helpers ----------
+
+    def _frames_for_event(self, state: _TextTurnState, event: Event) -> list[str]:
+        """Translate one ADK runner event into SSE frames (no I/O, so ordering is preserved)."""
+        frames: list[str] = []
+        is_partial = bool(event.partial)
+        # A final (non-partial) event repeats text already streamed as partials in this step.
+        event_was_streamed = (not is_partial) and state.saw_partial_text_in_step
+        if event_was_streamed:
+            frames.extend(state.flush_frames())
+
+        if not event.content or not event.content.parts:
+            return frames
+
+        for part in event.content.parts:
+            if part.function_call is not None:
+                frames.extend(state.flush_frames())
+                continue
+            if part.function_response is not None:
+                frames.extend(state.flush_frames())
+                frames.extend(self._frames_for_function_response(state, part.function_response))
+                continue
+            if part.text and not getattr(part, "thought", False):
+                frames.extend(
+                    self._frames_for_text(
+                        state,
+                        part.text,
+                        is_partial=is_partial,
+                        event_was_streamed=event_was_streamed,
+                    )
+                )
+        return frames
+
+    def _frames_for_function_response(
+        self, state: _TextTurnState, function_response: types.FunctionResponse
+    ) -> list[str]:
+        """Record tool results that shape the turn's end; emit the handoff card immediately."""
+        fname = function_response.name or ""
+        resp = (
+            dict(function_response.response) if isinstance(function_response.response, dict) else {}
+        )
+        if fname == "commit_pending_action":
+            commit_status = resp.get("status")
+            if commit_status in ("ok", "unknown", "error"):
+                state.last_commit_telemetry_result = resp
+            if commit_status in ("ok", "unknown"):
+                state.last_commit_result = resp
+
+        if fname == "find_available_slots" and resp.get("status") == "ok" and resp.get("slots"):
+            # Held until turn end; dropped if the same turn creates a pending action.
+            state.held_slots_payload = {
+                "type_id": resp.get("type_id"),
+                "time_zone": resp.get("time_zone"),
+                "days": resp.get("days", []),
+                "slots": resp.get("slots", []),
+                "next_cursor": resp.get("next_cursor"),
+            }
+        elif fname in _PROPOSE_TOOL_NAMES and resp.get("status") == "pending_confirmation":
+            state.proposed_in_turn = True
+        elif fname == "request_staff_handoff":
+            return [
+                format_sse_event(
+                    ChatSseEventType.HANDOFF,
+                    {
+                        "clinic_phone": resp.get("clinic_phone", self._degraded.clinic_phone),
+                        "office_hours_summary": resp.get(
+                            "office_hours_summary", self._degraded.office_hours_summary
+                        ),
+                        "callback_available": False,
+                    },
+                )
+            ]
+        return []
+
+    @staticmethod
+    def _frames_for_text(
+        state: _TextTurnState, text: str, *, is_partial: bool, event_was_streamed: bool
+    ) -> list[str]:
+        """Redact model text: partial chunks via the boundary-safe streaming redactor."""
+        if is_partial:
+            state.saw_partial_text_in_step = True
+            cleaned = state.redactor.feed(text)
+        elif not event_was_streamed:
+            cleaned = redact_output(text)
+        else:
+            return []
+        return [state.token_frame(cleaned)] if cleaned else []
+
+    async def _emit_reconciled_commit_outcome(
+        self,
+        state: _TextTurnState,
+        ctx: TurnRequestContext,
+        captured: CapturedCommitOutcome,
+    ) -> AsyncGenerator[str]:
+        """Timeout/cancel interrupted a shielded commit that still reconciled: report it."""
+        # Stream deterministic outcome immediately; persist reconciled commit state
+        # best-effort so a DB error never hides the patient's confirmation code.
+        _, safe_msg, outcome_meta = _commit_outcome_message(captured.result, captured.state_delta)
+        yield state.token_frame(safe_msg)
+        await self._persist_reconciled_commit(ctx, safe_msg, captured, outcome_meta)
+        state.outcome_result = classify_commit_outcome(outcome_meta)
+        yield self._format_done_event(
+            degraded=False,
+            pending_active=await self._is_pending_action_active(ctx.session_id),
+            outcome=outcome_meta,
+        )
+
+    async def _emit_recovered_commit_outcome(
+        self,
+        state: _TextTurnState,
+        ctx: TurnRequestContext,
+        commit_result: dict[str, Any],
+    ) -> AsyncGenerator[str]:
+        """Timeout/cancel after commit_pending_action returned: report the write, then persist."""
+        action_type, safe_msg, outcome_meta = _commit_outcome_message(commit_result)
+        yield state.token_frame(safe_msg)
+        await self._persist_post_commit_recovery(
+            session_id=ctx.session_id,
+            action_type=action_type,
+            safe_msg=safe_msg,
+            outcome_meta=outcome_meta,
+        )
+        state.outcome_result = classify_commit_outcome(outcome_meta)
+        yield self._format_done_event(
+            degraded=False,
+            pending_active=await self._is_pending_action_active(ctx.session_id),
+            outcome=outcome_meta,
+        )
+
+    async def _persist_reconciled_commit(
+        self,
+        ctx: TurnRequestContext,
+        safe_msg: str,
+        captured: CapturedCommitOutcome,
+        outcome_meta: dict[str, Any],
+    ) -> None:
+        """Best-effort persistence of a shield-reconciled commit's message and state delta."""
+        try:
+            async with asyncio.timeout(5.0):
+                session = await self._session_service.get_session(
+                    app_name=self._settings.adk_app_name,
+                    user_id=ctx.session_id,
+                    session_id=ctx.session_id,
+                )
+                if session is not None:
+                    await self._session_service.append_event(
+                        session,
+                        Event(
+                            invocation_id=f"reconcile-{secrets.token_urlsafe(8)}",
+                            author=self._agent.name,
+                            content=types.Content(
+                                role="model",
+                                parts=[types.Part.from_text(text=safe_msg)],
+                            ),
+                            actions=EventActions(state_delta=captured.state_delta),
+                            custom_metadata=_outcome_custom_metadata(outcome_meta),
+                        ),
+                    )
+        except Exception as persist_exc:
+            logger.warning(
+                "reconcile_commit_persist_failed",
+                error_type=type(persist_exc).__name__,
+            )
+
+    async def _emit_turn_timeout(
+        self, state: _TextTurnState, ctx: TurnRequestContext
+    ) -> AsyncGenerator[str]:
+        """Hard turn budget exceeded with no completed write: clear stale state, report timeout."""
+        await self._clear_stale_pending_action(ctx.session_id)
+        state.outcome_result = "timeout"
+        logger.warning(
+            "chat_turn_timeout",
+            session_ref_hash=ctx.session_ref_hash,
+            timeout_seconds=self._settings.turn_timeout_seconds,
+        )
+        yield format_sse_event(
+            ChatSseEventType.ERROR,
+            {
+                "code": "turn_timeout",
+                "message": (
+                    "That request took longer than expected. Please try again, or "
+                    f"call {self._degraded.clinic_phone} for immediate scheduling help."
+                ),
+            },
+        )
+        yield self._format_done_event(
+            degraded=False,
+            pending_active=await self._is_pending_action_active(ctx.session_id),
+        )
+
+    async def _emit_degraded_turn(
+        self,
+        state: _TextTurnState,
+        ctx: TurnRequestContext,
+        user_text: str,
+        exc: Exception,
+        span: trace.Span,
+    ) -> AsyncGenerator[str]:
+        """Model/upstream failure: degraded fallback, but any completed write's outcome first."""
+        state.outcome_result = "error"
+        state.degraded_outcome = True
+        logger.error(
+            "chat_turn_degraded_fallback",
+            session_ref_hash=ctx.session_ref_hash,
+            error_type=type(exc).__name__,
+        )
+        if span.is_recording():
+            span.set_attribute("riverbend.degraded", True)
+
+        if state.last_commit_result is not None:
+            # A write tool already returned before the follow-up model failed:
+            # stream its deterministic outcome + code BEFORE persisting or banner.
+            action_type, safe_msg, outcome_meta = _commit_outcome_message(state.last_commit_result)
+            yield format_sse_event(ChatSseEventType.TOKEN, {"text": safe_msg})
+            await self._persist_post_commit_recovery(
+                session_id=ctx.session_id,
+                action_type=action_type,
+                safe_msg=safe_msg,
+                outcome_meta=outcome_meta,
+            )
+            yield format_sse_event(
+                ChatSseEventType.TOKEN,
+                {"text": f"\n\n{self._degraded.banner()}"},
+            )
+            yield self._format_done_event(
+                degraded=True,
+                pending_active=await self._is_pending_action_active(ctx.session_id),
+                banner=self._degraded.banner(),
+                outcome=outcome_meta,
+            )
+            return
+
+        await self._clear_stale_pending_action(ctx.session_id)
+        fallback_text = self._degraded.reply(user_text)
+        yield format_sse_event(ChatSseEventType.TOKEN, {"text": fallback_text})
+        yield self._format_done_event(
+            degraded=True,
+            pending_active=await self._is_pending_action_active(ctx.session_id),
+            banner=self._degraded.banner(),
+        )
+
+    async def _emit_turn_end(
+        self, state: _TextTurnState, ctx: TurnRequestContext
+    ) -> AsyncGenerator[str]:
+        """Normal turn end: stale cleanup, then pending card or held slots, then `done`."""
+        # Safety-net stale-proposal cleanup for paths where after_agent_callback did not run
+        # (e.g. before_agent_callback short-circuits). No-op when a proposal was created in
+        # this turn or already cleared.
+        await self._clear_stale_pending_action(ctx.session_id)
+
+        # Emit pending_action card directly from stored PendingAction state (never prose),
+        # suppressing any intermediate availability lookup slots from the same turn.
+        emitted_pending_action = False
+        if state.proposed_in_turn:
+            latest = await self._session_service.get_session(
+                app_name=self._settings.adk_app_name,
+                user_id=ctx.session_id,
+                session_id=ctx.session_id,
+            )
+            if latest is not None:
+                pending = get_pending_action(latest.state)
+                if pending is not None and not pending.is_expired(self._clock.now()):
+                    yield format_sse_event(
+                        ChatSseEventType.PENDING_ACTION,
+                        pending.to_summary().model_dump(mode="json"),
+                    )
+                    emitted_pending_action = True
+
+        if not emitted_pending_action and state.held_slots_payload is not None:
+            yield format_sse_event(ChatSseEventType.SLOTS, state.held_slots_payload)
+
+        done_outcome: dict[str, Any] | None = None
+        if state.last_commit_telemetry_result is not None:
+            _, _, outcome_meta = _commit_outcome_message(state.last_commit_telemetry_result)
+            if state.last_commit_result is not None:
+                done_outcome = outcome_meta
+            state.outcome_result = classify_commit_outcome(outcome_meta)
+        else:
+            state.outcome_result = "ok"
+
+        yield self._format_done_event(
+            degraded=False,
+            pending_active=await self._is_pending_action_active(ctx.session_id),
+            outcome=done_outcome,
+        )
 
     @staticmethod
     def _format_done_event(
