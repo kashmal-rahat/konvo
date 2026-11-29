@@ -1,4 +1,4 @@
-# ADR-005: Gemini Location — `global` by Default, `us` When US Data Residency Is Required
+# ADR-005: Gemini Location — `global` by Default, `us` When US Processing Is Required
 
 * **Status:** Accepted (owner decision 2026-11-29)
 * **Date:** 2026-11-29
@@ -26,7 +26,11 @@ Chosen **Option B**: `GOOGLE_CLOUD_LOCATION=global` is the standing default (cod
 
 Verified 2026-11-29: project-level `cacheConfig` returns `retentionType: EPHEMERAL` and applies across all regions, including `global` (`configure_cache_config.sh --check`). The M9 probe reached `gemini-4-carbon`, `gemini-3.8-flash` and `gemini-3.5-flash-lite` on `global` (4/4 each).
 
+## Note on terms (2026-11-29, M11)
+
+Google's locations page says endpoints do not guarantee data residency. Multi-region endpoints such as `us` keep **ML processing** of customer data inside that jurisdiction, while the `global` endpoint gives no control over which region processes a request. In this ADR, "US data residency" means US ML processing on the `us` multi-region, not where data is stored at rest (Cloud SQL and logs stay in `us-central1` either way).
+
 ## Consequences
 
 * **Good:** the agent answers reliably; zero data retention is unchanged.
-* **Bad:** `global` does not guarantee US processing. Recorded for `docs/ASSUMPTIONS.md` (M11): acceptable while data is synthetic; switch to `us` before real patient data if residency is required.
+* **Bad:** `global` gives no control over where a request is processed. Recorded for `docs/ASSUMPTIONS.md` (M11): acceptable while data is synthetic; switch to `us` before real patient data if residency is required.

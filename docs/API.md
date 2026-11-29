@@ -2,6 +2,27 @@
 
 Machine-readable specification: [openapi.yaml](openapi.yaml) (OpenAPI 3.1.0, generated directly from FastAPI + `riverbend_contracts` and drift-checked in CI).
 
+## The brief's Mock API, mapped to our routes
+
+The brief lists ten capabilities with example shapes and says the exact routes are our call. Each one exists. Where the shape differs, the reason is personal data in URLs or the AIP-136 custom-method style:
+
+| Brief capability | Brief example | Our route | Why it differs |
+|---|---|---|---|
+| List appointment types | `GET /appointment-types` | `GET /v1/appointment-types` | Same (versioned) |
+| Availability for a type and date range | `GET /availability?type=&from=&to=` | `GET /v1/availability?type=&from=&to=` | Same; returns HMAC-signed `slot_id`s, the only thing a booking accepts |
+| Book (captures name and date of birth) | `POST /appointments` | `POST /v1/appointments` | Same; body is `{slot_id, patient: {name, dob}}`, returns the confirmation code |
+| Look up by id | `GET /appointments/{id}` | `GET /v1/appointments/{id}` | Same; needs the `X-Appointment-Token` that verification issues |
+| Look up by confirmation code, or by name and date of birth | `GET /appointments?code=` | `POST /v1/appointments:search` with `{code}` or `{name, dob}` | A code, name or date of birth in a query string ends up in access logs and traces, so lookup is a POST with a JSON body. It is also the verification step: brute-force lockout applies and it returns the token |
+| Reschedule (same type enforced server-side) | `PATCH /appointments/{id}` | `PATCH /v1/appointments/{id}` | Same; the schema has no `type_id`, a slot of another type returns `422 type_change_not_allowed`, and a database trigger blocks type changes |
+| Cancel | `DELETE /appointments/{id}` | `POST /v1/appointments/{id}:cancel` | A cancelled appointment is kept (status `cancelled`) for audit and for lookup by code, so it is a state change, not a deletion (AIP-136 custom method) |
+| Confirm | `POST /appointments/{id}/confirm` | `POST /v1/appointments/{id}:confirm` | Same operation in AIP-136 custom-method form |
+| Insurance check | `GET /insurance?plan=` | `GET /v1/insurance?plan=` | Same; answers `accepted`, `not_accepted` or `ambiguous` with candidates |
+| Clinic info and FAQs | `GET /clinic-info` | `GET /v1/clinic-info` | Same |
+
+One route goes beyond the brief: `POST /v1/appointments/{id}:replace` cancels an appointment and books one of another type in one transaction, so a patient changing type is never left with no appointment.
+
+---
+
 All business routes are versioned under `/v1`. All appointment timestamps are returned in the hospital's local timezone (`America/Denver`, RFC 3339 with offset `-07:00` MST or `-06:00` MDT). All error responses conform to **RFC 9457 (`application/problem+json`)**.
 
 ---

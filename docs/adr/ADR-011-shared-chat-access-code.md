@@ -47,7 +47,7 @@ Cloud Run IAM cannot do this for a browser chat, because browsers cannot attach 
 * **Positive:** The public chat is closed to people without the code, with little new code and no new infrastructure beyond one secret.
 * **Negative:** A leaked code opens the chat to anyone until it is rotated, and rotation affects everyone. The lockout counter is per instance in v1, so the real protection against guessing is the code's length (at least 12 random characters, about 60 bits).
 * **Not patient authentication:** the code limits who can reach the agent. Patient verification (name and date of birth, or a confirmation code) still gates every appointment read and change.
-* **Later options:** per-person invite codes, IAP for staff testers, or real patient sign-in. Rotation and distribution steps go in `docs/RUNBOOK.md` (M11).
+* **Later options:** per-person invite codes, IAP for staff testers, or real patient sign-in. Rotation steps are under "Rotating secrets" in `docs/ARCHITECTURE.md` (M11).
 
 ## Related decision: reCAPTCHA Enterprise dropped from v1
 

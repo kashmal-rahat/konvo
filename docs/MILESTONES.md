@@ -325,7 +325,7 @@ M1 (Repo, Seed, Contracts, CI)
      * prerequisites: Docker, `uv`, Node 22, Python 3.13; `actionlint` and `gitleaks` only for `make lint` / `make security`; Colima users need `DOCKER_HOST=unix://$HOME/.colima/default/docker.sock` and `TESTCONTAINERS_RYUK_DISABLED=true`;
      * setup: `make setup`;
      * one command to run: `make up` (offline, `LLM_MODE=stub`, no GCP needed);
-     * running live on Vertex AI: your own GCP project with ADC credentials, `LLM_MODE=live` and the GCP values from `.env.example`;
+     * running live on Vertex AI: the live demo, or your own GCP project with ADC credentials (`make evals-smoke`, or the Terraform deployment). The `make up` containers get no Google credentials, so local mode is stub-only (owner decision 2026-11-29: document, don't build);
      * one command to test: `make test` (`SKIP_E2E=1` skips Playwright);
      * a table of the environment variables in `.env.example` (no real keys);
      * where to find the evidence: the CI run, `test-results/`, `transcripts/` and `docs/EVALS.md`.
@@ -345,7 +345,7 @@ M1 (Repo, Seed, Contracts, CI)
      * why the eval report stamp says `dirty: true`.
   5. **`docs/API.md`:** a table mapping each of the brief's ten Mock API capabilities to the actual route, with a one-line reason for each difference (`GET ?code=` → `POST :search`, `DELETE` → `:cancel`, `/confirm` → `:confirm`). The brief says "exact routes are your call; document them".
   6. **`transcripts/`** (brief: at least 7):
-     * `scripts/render_transcripts.py` renders Markdown from the committed `test-results/evals/results.json`. That run was at `5f11c69`, and the agent code and prompts are unchanged since. No live calls are needed.
+     * `riverbend_evals.render_transcripts` (`make transcripts`; in the evals package so mypy, ruff and pytest cover it) renders Markdown from the committed `test-results/evals/results.json`. That run was at `5f11c69`, and the agent code and prompts are unchanged since. No live calls are needed.
      * One transcript per core flow (booking, cancel, reschedule, confirm attendance, insurance, FAQ) plus one edge case (type change via `:replace`).
      * Each transcript comes from a passing run. Its header gives the case id, the commit, the frozen clock and the model(s) that answered, followed by a one-line note on what the run shows.
      * Tool calls are kept, to show how the agent calls the API. Long tool results are truncated.
@@ -374,7 +374,7 @@ M1 (Repo, Seed, Contracts, CI)
 * **Files / modules touched:**
   * `README.md`, `docs/ARCHITECTURE.md`, `docs/ASSUMPTIONS.md`, `docs/API.md`
   * `docs/adr/ADR-005-gemini-location.md`, `docs/adr/ADR-007-baa-and-zero-data-retention.md`, `docs/PLAN.md` (§9.2, §9.3)
-  * `scripts/render_transcripts.py` and its test, `transcripts/`
+  * `evals/riverbend_evals/render_transcripts.py` and its test, `transcripts/`, `.env.example` (comment only)
   * `Makefile` (`setup`, `test`), `.gitignore`, `test-results/`, `docs/PROGRESS.md`
 * **Dependencies:** M8.5, M9 and M10 (all complete).
 * **Owner actions (outside the session):**
@@ -390,7 +390,7 @@ M1 (Repo, Seed, Contracts, CI)
   * The sweep finds no secrets, project identifiers or access codes in tracked files.
   * CI is completely green on the final commit, and the committed `test-results/` come from `make test` on that commit's code.
 * **Tests and checks that must pass:**
-  * a unit test for `render_transcripts.py` (picks passing runs, includes no access code, output is stable);
+  * unit tests for `render_transcripts.py` (picks passing runs, includes no access code, output is stable);
   * Level 3 (`AGENTS.md` §5): `make test`, `make security`, the CI unit and integration commands twice each, and `make lint` last;
   * the fresh-clone run above;
   * the pre-public sweep.
