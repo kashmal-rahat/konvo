@@ -250,3 +250,10 @@ def test_booking_horizon_defaults_to_shared_value_and_reads_env(
         monkeypatch.setenv("MAX_BOOKING_HORIZON_DAYS", bad)
         with pytest.raises(ValidationError):
             AgentSettings(**base)  # type: ignore[arg-type]
+
+
+def test_screening_budget_defaults_to_the_policy_default() -> None:
+    from riverbend_agent.policy.screening import DEFAULT_SCREENING_BUDGET_SECONDS
+
+    settings = AgentSettings(_env_file=None, app_env="local", hash_hmac_key=SecretStr("k" * 32))
+    assert settings.screening_timeout_seconds == DEFAULT_SCREENING_BUDGET_SECONDS == 3.0

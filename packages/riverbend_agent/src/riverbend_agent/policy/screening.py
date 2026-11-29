@@ -17,7 +17,10 @@ from riverbend_agent.policy.messages import (
     PROMPT_INJECTION_BLOCK_MESSAGE,
 )
 
-DEFAULT_SCREENING_BUDGET_SECONDS = 0.6
+# Per-call budget for the safety classifier and Model Armor (run in parallel, once per turn).
+# 0.6 s was below the live gemini-3.5-flash-lite latency on `global` (0.73-2.5 s measured
+# 2026-11-29), so the classifier always failed open; owner approved 3 s (M9 smoke finding).
+DEFAULT_SCREENING_BUDGET_SECONDS = 3.0
 
 ScreeningMode = Literal["emergency_and_medical", "medical_only"]
 

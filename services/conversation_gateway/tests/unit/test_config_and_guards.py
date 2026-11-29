@@ -205,3 +205,6 @@ def test_gateway_settings_project_priority_paygo_and_capacity_open_seconds(
 
     monkeypatch.delenv("MAX_BOOKING_HORIZON_DAYS")
     assert GatewaySettings().max_booking_horizon_days == DEFAULT_BOOKING_HORIZON_DAYS
+    # Screening budget default comes from the policy constant (M9 smoke finding).
+    assert GatewaySettings().screening_timeout_seconds == 3.0
+    assert GatewaySettings().to_agent_settings().screening_timeout_seconds == 3.0

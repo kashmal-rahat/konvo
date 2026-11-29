@@ -370,3 +370,20 @@ async def test_non_lexicon_emergency_flagged_by_classifier_short_circuits_to_911
     assert result.short_circuit_message == EMERGENCY_SHORT_CIRCUIT_MESSAGE
     assert result.tier == "non_lexicon"
     assert result.fail_closed is False
+
+
+async def test_default_budget_covers_a_realistic_live_classifier_latency() -> None:
+    """M9 smoke finding: the live classifier took 0.73-2.5 s, so the old 600 ms budget always
+    failed open. With the default budget a 1 s classifier is honoured, not skipped."""
+    from riverbend_agent.policy.screening import DEFAULT_SCREENING_BUDGET_SECONDS
+
+    assert DEFAULT_SCREENING_BUDGET_SECONDS == 3.0
+    classifier = StubClassifier(
+        decision=ClassifierDecision(is_active_emergency=True, is_medical_advice=False),
+        delay_seconds=1.0,
+    )
+    result = await screen_user_input(
+        "My baby is turning blue.", classifier=classifier, model_armor=StubModelArmor()
+    )
+    assert result.action == ScreeningAction.SHORT_CIRCUIT_EMERGENCY
+    assert result.classifier_failed_open is False

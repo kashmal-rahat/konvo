@@ -14,6 +14,7 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from riverbend_agent.config import AgentSettings, ThinkingLevelName
+from riverbend_agent.policy.screening import DEFAULT_SCREENING_BUDGET_SECONDS
 from riverbend_contracts import DEFAULT_BOOKING_HORIZON_DAYS
 
 
@@ -106,7 +107,9 @@ class GatewaySettings(BaseSettings):
     commit_grace_timeout_seconds: float = Field(default=5.0, gt=0.1, le=10.0)
     commit_reconcile_poll_seconds: float = Field(default=0.2, gt=0.005, le=2.0)
     tool_timeout_seconds: float = Field(default=3.0, gt=0.1, le=30.0)
-    screening_timeout_seconds: float = Field(default=0.6, gt=0.05, le=5.0)
+    screening_timeout_seconds: float = Field(
+        default=DEFAULT_SCREENING_BUDGET_SECONDS, gt=0.05, le=5.0
+    )
     first_token_timeout_seconds: float = Field(default=8.0, gt=0.1, le=30.0)
     circuit_breaker_capacity_open_seconds: float = Field(default=60.0, gt=0.0, le=600.0)
 
