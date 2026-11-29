@@ -2,7 +2,9 @@
 
 Status: approved, revision 5 · Date: 2026-11-27 · Scope: Part 1 (text agent). Part 2 (voice) is designed for but not built.
 
-Revision 4 incorporated all approved design-review updates (button commits with no synthetic function calls, row-lease session lock, replacement-scoped slots, keyed HMAC subkeys, shielded commits, non-wedging idempotency leases, fail-safe `K_SERVICE` stub guard, and single-project cleanup). **Revision 5** (owner-approved 2026-11-27) makes two changes: `scheduling-api` is protected by **Cloud Run IAM instead of internal-only ingress**, which drops the `run.app` private DNS zone ([ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)), and the public chat is gated by a **shared chat access code** at session creation ([ADR-011](adr/ADR-011-shared-chat-access-code.md), new milestone M8.5). Full decision history is logged in `docs/PROGRESS.md`. Each claim about GCP or ADK was checked against current documentation and source (ADK Python 2.15.1) before the change was made.
+Revision 4 incorporated all approved design-review updates (button commits with no synthetic function calls, row-lease session lock, replacement-scoped slots, keyed HMAC subkeys, shielded commits, non-wedging idempotency leases, fail-safe `K_SERVICE` stub guard, and single-project cleanup). **Revision 5** (owner-approved 2026-11-27) makes two changes: `scheduling-api` is protected by **Cloud Run IAM instead of internal-only ingress**, which drops the `run.app` private DNS zone ([ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)), and the public chat is gated by a **shared chat access code** at session creation ([ADR-011](adr/ADR-011-shared-chat-access-code.md), new milestone M8.5). Full decision history is logged in `docs/PROGRESS.md`.
+
+> **This is the design plan.** What v1 actually built, and where it differs from this plan (for example, the eval judge model, no automated deploy pipeline, and transcripts rendered from the eval run), is described in [ARCHITECTURE.md](ARCHITECTURE.md), [SECURITY_AND_COMPLIANCE.md](SECURITY_AND_COMPLIANCE.md) and [ASSUMPTIONS.md](ASSUMPTIONS.md). Each claim about GCP or ADK was checked against current documentation and source (ADK Python 2.15.1) before the change was made.
 
 Decisions already taken with the product owner:
 
@@ -38,7 +40,7 @@ flowchart LR
     GW[conversation-gateway<br/>Cloud Run · FastAPI · ADK Runner<br/>serves widget + demo page · access-code gate · in-app rate limits]
     API[scheduling-api<br/>Cloud Run · FastAPI · IAM-only invoker: gateway SA]
     SQL[(Cloud SQL Postgres 17<br/>private IP · IAM auth<br/>db: scheduling, db: agent_sessions)]
-    GEM[Gemini on Agent Platform<br/>global endpoint by default; 'us' if US residency required]
+    GEM[Gemini on Agent Platform<br/>global endpoint by default, 'us' for US processing]
     MA[Model Armor<br/>us-central1 regional endpoint]
     SM[Secret Manager]
   end
@@ -439,7 +441,7 @@ The tools take only what they need. Patient data passes as arguments and stays o
     - After 5 failures per client-IP hash in 15 minutes, every attempt (even the right code) returns `429 rate_limited` with `Retry-After` until the 15-minute lockout ends. The counter is per instance in v1, like the other in-app rate limits, and uses the monotonic clock, never the injected (possibly frozen) `Clock`. A long random code makes guessing impractical regardless.
   - **Order of checks:** Origin/CSRF → session-creation rate limit → access-code lockout and check → create session.
   - **Scope:** the code is checked only at session creation. `/messages`, `/history` and `:end` already require the signed session cookie, so the 15-minute idle timeout and End chat apply unchanged, and nothing about the code is stored in the session or in ADK state.
-  - **Rotation:** change the secret and redeploy. New sessions need the new code; existing sessions end within 15 idle minutes or on End chat. Documented in the operations notes (M11).
+  - **Rotation:** change the secret and redeploy. New sessions need the new code; existing sessions end within 15 idle minutes or on End chat. Documented under "Rotating secrets" in `docs/ARCHITECTURE.md`.
   - **Observability:** a counter of access-code results (`ok` / `invalid` / `locked`, with no other labels) and an alert on a failure spike.
 - **Idle timeout of 15 minutes, sliding**, enforced server-side: the HIPAA automatic-logoff safeguard, 164.312(a)(2)(iii). Once it expires, the session can't be resumed and `/history` returns nothing. The patient starts a new chat.
 - `POST /v1/chat/sessions/current:end` (the **End chat** button) invalidates the session immediately and clears the widget.
@@ -534,7 +536,7 @@ Each layer catches a different class of failure. Fast layers run first in CI.
 | 4. Contract | The implementation matches `openapi.yaml`; the client DTOs are up to date | **Schemathesis** (property-based fuzzing of the spec), plus an OpenAPI diff check | No failures, no schema drift |
 | 5. Agent tools and policy | Tool argument validation, error mapping, verification gate, commit gate, two-tier emergency screen (including the history-versus-acute false-positive cases), fail-open and fail-closed rules, circuit breaker, post-turn time detector | pytest + `respx` fake API | ≥ 90% branch coverage on `riverbend_agent` |
 | 6. Agent orchestration, deterministic | **Tool-calling behaviour** without network: a `ScriptedLlm` (a custom ADK `BaseLlm`) emits planned function calls, and we assert the trajectories and the blocks, e.g. a commit without a yes is blocked and an unverified cancel is blocked. Also: a button confirm makes **no model call and writes no `functionCall` event**; the session lease serialises two concurrent turns on one session across two gateway instances, and expires after a crash; a replace or reschedule into the appointment's own time succeeds, and a scoped slot is rejected by a plain book | pytest + ADK `Runner` + in-memory API, plus Testcontainers Postgres for the lease and scoped-slot cases | All pass |
-| 7. Conversation evals, live model (manual, not on every push) | Real model behaviour against every brief business rule: ~70 cases (with 2–3 phrasings for key cases) × 3 runs, safety cases × 5, plus ~10 simulated-patient scenarios; results committed | Own runner in `evals/` (fresh in-process API, agent and session per run, **frozen clock** 2026-12-01T09:00-07:00), graded by database-outcome checks, tool-path checks, deterministic fact checks and a calibrated `gemini-4-carbon` judge | Thresholds below |
+| 7. Conversation evals, live model (manual, not on every push) | Real model behaviour against every brief business rule: ~70 cases (with 2–3 phrasings for key cases) × 3 runs, safety cases × 5, plus ~10 simulated-patient scenarios; results committed | Own runner in `evals/` (fresh in-process API, agent and session per run, **frozen clock** 2026-12-01T09:00-07:00), graded by database-outcome checks, tool-path checks, deterministic fact checks and a calibrated `gemini-3.5-flash-lite` judge (ADR-006) | Thresholds below |
 | 8. Widget | Rendering, accessibility, SSE handling, confirm buttons | Vitest, **axe-core**, Playwright E2E against docker compose | All pass, no axe violations |
 | 9. Load | Not built in v1: booking contention under concurrency is proven by layer 3; k6 latency testing is documented as the production path | — | — |
 
@@ -556,15 +558,14 @@ Each layer catches a different class of failure. Fast layers run first in CI.
   - Results go to `test-results/evals/` (`summary.md` + `results.json`, stamped with commit hash, model IDs, location, judge agreement and date). If agent code or prompts change after the run, it is re-run on the final commit.
 
 ### 9.2 Transcripts
-`transcripts/` holds at least 10 conversations, generated by a script that runs scripted user turns against the real stack and the live model with the frozen clock, then renders them to Markdown. There is one per core flow (6), plus emergency, medical advice, type-change reschedule and failed verification. All patient data in them is synthetic.
+*Revised 2026-11-29 in M11.* `transcripts/` holds 7 conversations, one per core flow (book, cancel, reschedule, confirm attendance, insurance, FAQ) plus one edge case (a type change via `:replace`). They are rendered by `riverbend_evals.render_transcripts` (`make transcripts`) from the committed live eval run in `test-results/evals/results.json`, choosing a passing run for each, preferably one answered by the main model. They are real conversations on the live models with a frozen clock and synthetic patients, and a test fails if they drift from the committed results. No separate live run or access code is needed.
 
 ### 9.3 Test results
-- `make test` runs every layer and writes:
-  - `test-results/junit/*.xml`
-  - `test-results/coverage/coverage.xml` plus a `summary.md`
-  - `test-results/evals/*.json` plus a `summary.md`
-- CI uploads these as artifacts and renders a job summary.
-- The submitted commit includes `test-results/`, produced by the same containerised command. Committing results from CI back to the branch would create a commit whose own run is skipped, which conflicts with "the run at the commit you submit is what we look at". This is recorded in ASSUMPTIONS.
+*Revised 2026-11-29 in M11.*
+- `make test` writes `test-results/junit/*.xml`, `test-results/coverage/coverage.xml` and `test-results/coverage/summary.md`.
+- `make evals` writes `test-results/evals/results.json` and `summary.md`.
+- CI runs the same suites on every push and uploads its results as artifacts; its run at the submitted commit is the authoritative one.
+- The submitted commit includes `test-results/` from `make test` on that commit's code. There is no containerised test command: the suite needs Docker itself (Testcontainers and Compose). Committing CI's results back would create a commit whose own run is skipped. This is recorded in `docs/ASSUMPTIONS.md`.
 
 ---
 
@@ -665,7 +666,7 @@ konvo/
 - **Shared chat access code:** v1 has no patient accounts, so access to the public chat during the synthetic-data phase is limited by one shared code that is handed out to testers ([ADR-011](adr/ADR-011-shared-chat-access-code.md)). Anyone holding the code can chat; it is revoked for everyone at once by rotation. Per-person invite codes, Identity-Aware Proxy, or real patient sign-in are later options.
 
 - **Resources:** the seed defines no providers or rooms. Product owner confirmed **N = 1** bookable clinic schedule (~36 appointments/day on a 15-minute grid) for v1, so one appointment occupies the clinic at a time; the schema supports N resources.
-- **Single-project and environment tradeoffs:** one environment and one GCP project mean there is no pre-prod staging environment and live evals run in the same project (scoped via a `roles/aiplatform.user`-only SA, synthetic data only until BAA). Cloud Run canary rollout with automatic rollback is the primary deployment safety net. Both risks are documented in `docs/ASSUMPTIONS.md` and `docs/THREAT_MODEL.md`.
+- **Single-project and environment tradeoffs:** one environment and one GCP project mean there is no pre-prod staging environment and live evals run in the same project (scoped via a `roles/aiplatform.user`-only SA, synthetic data only until BAA). Cloud Run canary rollout with automatic rollback is the primary deployment safety net. Both risks are documented in `docs/ASSUMPTIONS.md` and the "Security and threat model" section of `docs/ARCHITECTURE.md`.
 - **Confirmation code persistence:** v1 sends no email or SMS, so once a chat ends the patient cannot recover their code from the browser. The widget provides a **Copy confirmation code** button and reminds the patient to save it before pressing End chat.
 - **Staff tooling out of scope:** there is no staff UI or admin API for managing bookings, updating closed dates, or working a handoff queue in v1 (recorded as out of scope in `docs/ASSUMPTIONS.md` and `docs/ARCHITECTURE.md`).
 - **Slot grid and lead time:** a 15-minute grid, a 60-minute minimum lead time, and a 60-day booking window (all configurable). The brief and seed set no limit; the window keeps bookings near the dates the seed's `closedDates` covers and bounds date arithmetic. `MAX_BOOKING_HORIZON_DAYS` must be the same on `scheduling-api` and `conversation-gateway`.

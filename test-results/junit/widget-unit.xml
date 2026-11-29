@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="31" failures="0" errors="0" time="0.405979708">
+    <testsuite name="tests/unit/markdown.test.ts" timestamp="2026-11-29T17:41:51.045Z" hostname="192.168.1.8" tests="5" failures="0" errors="0" skipped="0" time="0.018389792">
+        <testcase classname="tests/unit/markdown.test.ts" name="renderSafeMarkdown &gt; renders paragraphs, single line breaks, bold, inline code, bullet lists, and numbered lists" time="0.014364375">
+        </testcase>
+        <testcase classname="tests/unit/markdown.test.ts" name="renderSafeMarkdown &gt; renders unsupported syntax (italics, headings, links, images, tables) as literal text" time="0.000868291">
+        </testcase>
+        <testcase classname="tests/unit/markdown.test.ts" name="renderSafeMarkdown &gt; renders XSS-style HTML inputs strictly as escaped literal text" time="0.000576167">
+        </testcase>
+        <testcase classname="tests/unit/markdown.test.ts" name="renderSafeMarkdown &gt; keeps bold markers inside inline code literal" time="0.000710125">
+        </testcase>
+        <testcase classname="tests/unit/markdown.test.ts" name="renderSafeMarkdown &gt; tolerates partial streaming input with unclosed markers without throwing" time="0.001149083">
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/unit/sse-client.test.ts" timestamp="2026-11-29T17:41:51.046Z" hostname="192.168.1.8" tests="9" failures="0" errors="0" skipped="0" time="0.010099166">
+        <testcase classname="tests/unit/sse-client.test.ts" name="parseSseStream &gt; parses all 6 gateway SSE event types across fragmented chunks and CRLF" time="0.004663542">
+        </testcase>
+        <testcase classname="tests/unit/sse-client.test.ts" name="parseSseStream &gt; ignores malformed JSON frames and unknown event names without throwing" time="0.00021225">
+        </testcase>
+        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; sends credentials: include on session, history, end, and message requests" time="0.001996084">
+        </testcase>
+        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; returns null on 401 from getHistory" time="0.000176417">
+        </testcase>
+        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; returns turnInProgress: true on 409 turn_in_progress so widget can absorb it" time="0.000296917">
+        </testcase>
+        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; throws structured ChatApiError on 401 session_expired and 429 rate_limited" time="0.000749667">
+        </testcase>
+        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; rejects non-http(s) apiBase schemes" time="0.000348833">
+        </testcase>
+        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; strips multiple trailing slashes from apiBase in linear time" time="0.000327167">
+        </testcase>
+        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; sends optional access_code body on createSession and surfaces 403 access_code errors" time="0.000470542">
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/unit/widget.test.ts" timestamp="2026-11-29T17:41:51.046Z" hostname="192.168.1.8" tests="17" failures="0" errors="0" skipped="0" time="0.37749075">
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; renders inside Shadow DOM with :host all:initial CSS isolation" time="0.023233792">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; restores active masked history and pending action on reload without creating a new session" time="0.005898417">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; renders slot cards ONLY from slots SSE events, never scraped from prose, and hides raw slot_id" time="0.021789208">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; handles pending_action Change/Confirm buttons and Copy confirmation code button" time="0.021943709">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; shows save-your-code reminder dialog before End chat and clears conversation on confirm" time="0.0159845">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; displays degraded-mode banner, handoff card, absorbs 409 turn_in_progress, and recovers on 401/429" time="0.013745625">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; renders Copy confirmation code button on replacement outcome cards" time="0.008785708">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; avoids hard-coded phone numbers on network/degraded fallbacks and sets aria-busy while streaming" time="0.013658917">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; has zero axe-core accessibility violations in shadow DOM" time="0.056977541">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; gates chat with accessible access-code screen across empty, error, locked, and unlock states with zero axe violations" time="0.050217583">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; does not show access-code screen when initial session probe returns 429" time="0.003123333">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; shows generic message for non-access-code 403 errors on access-code submit" time="0.006271709">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; renders safe Markdown only in assistant bubbles (live and history), keeping user and readback cards plain text" time="0.030486667">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; syncs the Confirm card with done.pending_active and announces removal only when a card was open" time="0.016676125">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; quick-start tiles only send ordinary chat text and pass axe on the welcome screen" time="0.024977917">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; groups slot pills by day, shows time-only text with the full label for screen readers, and offers More times only with a cursor" time="0.0311275">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; disables stale slot pills while a Confirm card is open and after the change completes" time="0.031821209">
+        </testcase>
+    </testsuite>
+</testsuites>

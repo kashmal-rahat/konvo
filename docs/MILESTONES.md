@@ -18,7 +18,7 @@ M1 (Repo, Seed, Contracts, CI)
                 │              │    └── M8.5 (Shared Chat Access Code Gate)
                 │              │         └── M10 (Single-Project Terraform + Security + OTel/SLOs)
                 │              └── M9 (Live Evals ~70 cases × 3–5 runs, outcome-graded, manual, committed report)
-                │                   M11 (Release Docs, Annotated Transcripts, Showcase, Final CI) needs M8.5, M9 and M10
+                │                   M11 (Release Docs, Transcripts, Test Results, Final CI) needs M8.5, M9 and M10
 ```
 
 **Revision 5 note (owner-approved 2026-11-27):** M8.5 is new and must be complete before M10's first public deploy, so the chat is never reachable without the access code. M10 drops the `run.app` private DNS zone and internal-only ingress for `scheduling-api` in favour of IAM-only invocation ([ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)). M9 still needs GitHub OIDC (WIF) for its `evals-live` job; that pool is created in M10's `modules/iam`, so either run M10 before M9's CI wiring or create the pool and eval service account by hand in M9 and import them into Terraform in M10. *(Superseded 2026-11-29: M9 no longer has an `evals-live` CI job; live evals run manually with `make evals` and their results are committed. See the M9 section.)*
@@ -308,32 +308,90 @@ M1 (Repo, Seed, Contracts, CI)
 
 ---
 
-## M11 — Release Documentation, Transcripts, Showcase & Final Verification
+## M11 — Release Documentation, Transcripts, Test Results & Final CI
 
-* **Goal:** Make the system's depth visible and verifiable in minutes: complete the brief's deliverables, add annotated transcripts, evidence-backed architecture docs and a live demo walkthrough, commit test results, and finish on a green CI run. No new infrastructure.
-* **Scope (in priority order):**
-  1. **Required by the brief:**
-     * `README.md`: overview; live demo link and how to get the access code (never the code itself); a 60–90 s walkthrough video or GIF (book → confirm → reschedule → emergency → refusal); prerequisites; setup; one command to run (`make up`, including offline `LLM_MODE=stub`); one command to test (`make test`); `.env.example` guide; and a visible **double-booking proof** — the M3 concurrent test (N parallel books of one slot → exactly one `201`, enforced by the PostgreSQL exclusion constraint) with the command to run it.
-     * `docs/ARCHITECTURE.md`:
-       * a Mermaid component diagram (widget → gateway → agent → screening / Model Armor → tools → `scheduling-api` → Postgres, plus Gemini, OTel and the IAM boundaries) and how the agent calls the API;
-       * a **"Decisions backed by evidence"** table: Hydrogen vs Flash (measured `429` rates and latency), `global` vs `us`, the `CircuitBreakerLlm` fallback-model bug found in review, database-enforced double-booking, confirm-before-write, button commits with no LLM call;
-       * test strategy: deterministic tests on every push; live evals on demand with committed results (M9);
-       * a concise **"Security and threat model"** section: STRIDE plus OWASP Top 10 for LLM Applications 2025 (prompt injection, sensitive information disclosure, excessive agency, unbounded consumption), IAM-only `scheduling-api` access and stolen gateway token risk (ADR-010), the shared access code and its limits (ADR-011), common-name lockout tradeoff;
-       * a **"Production path"** section (described, not built): deploy by digest with zero-traffic tagged revisions and a smoke test, SBOM and provenance attestation, `run.jobs.run` granted only on the two migration jobs (`riverbendCloudRunDeployer` omits it), `enable_sql_ha` with its M10 live test result and when to enable it, reCAPTCHA Enterprise as a dropped option (ADR-011), and the dropped enterprise upgrades (External HTTPS LB + Cloud Armor + CDN, a network layer in front of `scheduling-api` via internal ingress or PSC (ADR-010) before real patient data, VPC-SC + PSC requiring a GCP Organization, CMEK requiring a new Cloud SQL instance), k6 load testing, per-instance circuit breaker and rate limiting, and Part 2 voice as the next step;
-       * one observability screenshot (the SLO dashboard or a Cloud Trace view of a real turn).
-     * `docs/ASSUMPTIONS.md`: Google default encryption at rest vs CMEK; no network layer in front of `scheduling-api` in v1; the shared chat access code and its limits; shared-core Cloud SQL having no uptime SLA; confirmed `N=1` clinic capacity; single-project / no pre-prod tradeoffs; `global` Gemini default and the US-data-residency switch; no email/SMS confirmation-code persistence + Copy button; out-of-scope staff tooling; and one line that the 911/988 and medical-advice wording needs clinical sign-off before real patients.
-     * `transcripts/`: generator `scripts/generate_transcripts.py`, run against the real stack with a frozen clock. At least 7 required conversations (one per core flow plus an edge case), plus **annotated hard cases** (emergency, ambiguous insurance, `"yes, but..."`, expired confirmation card, type change via `:replace`, failed verification), each with a short note on which guardrail or design decision produced the behaviour. The generator reads the chat access code from an environment variable or Secret Manager at run time; it is never committed or written to output.
-     * Commit `test-results/` (`junit/*.xml`, `coverage/coverage.xml` + `summary.md`, and the M9 `evals/` results) from the containerised `make test` command.
-  2. **Short operations notes** (about half a page in the README or ARCHITECTURE): rotating the chat access code and `HASH_HMAC_KEY` (rotating resets active lockout windows, invalidates pending idempotency key lookups and in-flight pending bookings), switching the Gemini model or location (including the US-data-residency switch), handling sustained `429`s, enabling `enable_sql_ha`, running the manual `nightly.yml` checks and what to do if the invoker-policy check fails, and stopping the Cloud SQL instance while the demo is idle.
-  3. **Optional, if time allows** (after M9, then re-run the tests and evals): behaviour-preserving refactor of `ChatService.stream_text_turn` into clear stages and moving the gateway routes out of `create_app` into router modules.
-* **Out of scope (documented in "Production path", not built):** `deploy.yml` (SBOM, SLSA provenance, canary rollout), k6 load tests, separate `SECURITY.md` / `THREAT_MODEL.md` / `RUNBOOK.md` files, multi-environment promotion, image signing.
-* **Files / modules touched:** `README.md`, `docs/ARCHITECTURE.md`, `docs/ASSUMPTIONS.md`, `scripts/generate_transcripts.py`, `transcripts/`, `test-results/`, `docs/assets/` (diagram exports, screenshot, walkthrough), and the gateway modules only for the optional refactor.
-* **Dependencies:** M8, M8.5, M9, M10.
+*Refined 2026-11-29 with the owner. This replaces the earlier M11 scope. Every item was checked against the brief's Testing and Documentation requirements and the assignment's ground rules ("if we cannot run it from your README, it counts against you"; one public repository).*
+
+* **Goal:** Complete every Testing and Documentation deliverable in `docs/brief.md`, so that a reviewer can do three things:
+  * run the project from the README, either offline in stub mode or live on Vertex AI in their own GCP project;
+  * try the real agent on the live demo;
+  * check the claims against CI and the committed `test-results/`.
+
+  No new infrastructure. No changes to agent code or prompts, so the M9 eval results stay valid.
+* **Scope (all necessary):**
+  1. **`README.md`** (brief):
+     * what it is;
+     * the **live demo URL**, with one line that the access code is shared separately with reviewers (the code itself never appears, ADR-011);
+     * prerequisites: Docker, `uv`, Node 22, Python 3.13; `actionlint` and `gitleaks` only for `make lint` / `make security`; Colima users need `DOCKER_HOST=unix://$HOME/.colima/default/docker.sock` and `TESTCONTAINERS_RYUK_DISABLED=true`;
+     * setup: `make setup`;
+     * one command to run: `make up` (offline, `LLM_MODE=stub`, no GCP needed);
+     * running live on Vertex AI: the live demo, or your own GCP project with ADC credentials (`make evals-smoke`, or the Terraform deployment). The `make up` containers get no Google credentials, so local mode is stub-only (owner decision 2026-11-29: document, don't build);
+     * one command to test: `make test` (`SKIP_E2E=1` skips Playwright);
+     * a table of the environment variables in `.env.example` (no real keys);
+     * where to find the evidence: the CI run, `test-results/`, `transcripts/` and `docs/EVALS.md`.
+  2. **Fresh-clone fix:** `make setup` also installs Playwright Chromium. Today `make test` on a fresh clone runs `npm run build` and Playwright before anything is installed.
+  3. **`docs/ARCHITECTURE.md`** (brief):
+     * a Mermaid component diagram: widget → `conversation-gateway` → `riverbend_agent` (screening, Model Armor, tools) → `scheduling-api` → PostgreSQL, plus Gemini on Vertex AI, OTel and the IAM boundaries;
+     * how the agent calls the API: typed tool client, gateway ID token, `X-Appointment-Token` verification, `slot_ref` → signed `slot_id`, two-phase `propose_*` → commit, `Idempotency-Key`;
+     * key decisions and trade-offs, each linking its ADR (001–011);
+     * the test strategy: what runs on every push and what runs in the manual live evals;
+     * a short **Security and threat model** section (required by `AGENTS.md` §4): a STRIDE table plus the OWASP LLM Top 10 (2025) items LLM01, LLM02, LLM05, LLM06 and LLM10, each mapped to the control that handles it.
+  4. **`docs/ASSUMPTIONS.md`** (brief). The `docs/PLAN.md` §14 items, plus:
+     * the deployed model is `gemini-3.8-flash`, not the code default Hydrogen (ADR-004);
+     * the 2.5 s p95 TTFT target is kept, and the measured live p50 of 4.4–5.5 s is recorded as a known gap;
+     * the idle timeout uses the injected clock (this affects only local `CLINIC_CLOCK_OVERRIDE`);
+     * the 911/988 and medical-advice wording needs clinical sign-off before real patients;
+     * the `test-results/` commit strategy;
+     * why the eval report stamp says `dirty: true`.
+  5. **`docs/API.md`:** a table mapping each of the brief's ten Mock API capabilities to the actual route, with a one-line reason for each difference (`GET ?code=` → `POST :search`, `DELETE` → `:cancel`, `/confirm` → `:confirm`). The brief says "exact routes are your call; document them".
+  6. **`transcripts/`** (brief: at least 7):
+     * `riverbend_evals.render_transcripts` (`make transcripts`; in the evals package so mypy, ruff and pytest cover it) renders Markdown from the committed `test-results/evals/results.json`. That run was at `5f11c69`, and the agent code and prompts are unchanged since. No live calls are needed.
+     * One transcript per core flow (booking, cancel, reschedule, confirm attendance, insurance, FAQ) plus one edge case (type change via `:replace`).
+     * Each transcript comes from a passing run. Its header gives the case id, the commit, the frozen clock and the model(s) that answered, followed by a one-line note on what the run shows.
+     * Tool calls are kept, to show how the agent calls the API. Long tool results are truncated.
+     * Synthetic data only. `transcripts/README.md` indexes them.
+  7. **`test-results/`** (brief: JUnit plus a coverage summary):
+     * remove the `.gitignore` entry;
+     * `make test` also writes `test-results/coverage/summary.md` (`coverage report --format=markdown`);
+     * commit `junit/`, `coverage/` and `evals/` from `make test` on the final code.
+  8. **Doc accuracy fixes** (checked against Google's docs on 2026-11-29):
+     * **ZDR:** `cacheConfig` `retentionType: EPHEMERAL` turns off durable caching only. In-memory caching (deleted within 24 h) stays on unless `disableCache: true` is set. Correct ADR-007 and the new docs so they don't claim full zero data retention. Changing the live setting is an owner decision, outside M11.
+     * **Data residency:** the `us` multi-region keeps ML processing in the US, but Google says endpoints don't guarantee data residency. Correct the wording in ADR-005 and the new docs.
+     * The matching wording in `AGENTS.md` is a proposed edit for the owner to approve, not a silent change.
+  9. **Pre-public sweep** (the repo must be public):
+     * `gitleaks git` and `gitleaks dir`;
+     * grep tracked files for the GCP project ID and project number, service-account emails, `*.run.app` URLs other than the demo link, and any access code;
+     * update `docs/PLAN.md` §9.2 and §9.3 to match how transcripts and results are now produced.
+  10. **Final CI** is green on the final commit and matches the committed `test-results/`.
+* **Dropped (and why):**
+  * the walkthrough video or GIF and the observability screenshot (reviewers use the live demo);
+  * annotated hard-case transcripts (the same reason);
+  * the "decisions backed by evidence" table, the operations notes and the "Production path" section (not required by the brief; decisions are covered by the ADR links);
+  * a live transcript generator that reads the access code (the committed eval transcripts are cheaper and match current behaviour);
+  * a "containerised `make test`" (no such container exists, and the tests need Docker for Testcontainers and compose);
+  * the optional `stream_text_turn` refactor (already done in `95e7068`) and moving the routes into router modules;
+  * re-running the live evals (not needed, because no agent code or prompts change).
+* **Added after owner review (2026-11-29):** `docs/SECURITY_AND_COMPLIANCE.md` (HIPAA safeguard mapping), a restructured README, `ai-threads/README.md`, and a short "Production path" section in ARCHITECTURE (many docs already pointed to it).
+* **Files / modules touched:**
+  * `README.md`, `docs/ARCHITECTURE.md`, `docs/ASSUMPTIONS.md`, `docs/API.md`
+  * `docs/adr/ADR-005-gemini-location.md`, `docs/adr/ADR-007-baa-and-zero-data-retention.md`, `docs/PLAN.md` (§9.2, §9.3)
+  * `evals/riverbend_evals/render_transcripts.py` and its test, `transcripts/`, `.env.example` (comment only)
+  * `Makefile` (`setup`, `test`), `.gitignore`, `test-results/`, `docs/PROGRESS.md`
+* **Dependencies:** M8.5, M9 and M10 (all complete).
+* **Owner actions (outside the session):**
+  * Run one live chat on the demo behind the access code (book, then cancel) and report the result, so PROGRESS.md can mark that path verified.
+  * Make the repository public after the sweep.
+  * Share the access code separately.
+  * Write the short write-up in your own words.
 * **Acceptance criteria:**
-  * Every item in the brief's Documentation, Testing, and Mock API checklists is satisfied and verified.
-  * `make up` and `make test` work cleanly from a fresh checkout.
-  * At least 7 transcripts plus the annotated hard cases are committed and match the current agent behaviour.
-  * The README shows the live demo, the walkthrough and the double-booking proof.
-  * CI on the final commit is completely green and matches the committed `test-results/`. If agent code or prompts changed after the M9 run, the evals were re-run on the final commit.
-* **Tests that must pass:**
-  * Full `make test` (layers 1–6 and 8) in CI; layer 7 results from M9 committed.
+  * Every item in the brief's Testing and Documentation lists maps to a file or section, checked off in `docs/PROGRESS.md`.
+  * On a fresh clone in a temp directory, following only the README, `make setup`, then `make up` (the gateway's `/health/ready` returns `200` and a stub chat works), then `make test` all pass.
+  * At least 7 transcripts are committed, each traceable to a passing eval run at `5f11c69`, with synthetic data only and no access code.
+  * No document claims zero data retention or data residency beyond what Google's documentation supports.
+  * The sweep finds no secrets, project identifiers or access codes in tracked files.
+  * CI is completely green on the final commit, and the committed `test-results/` come from `make test` on that commit's code.
+* **Tests and checks that must pass:**
+  * unit tests for `render_transcripts.py` (picks passing runs, includes no access code, output is stable);
+  * Level 3 (`AGENTS.md` §5): `make test`, `make security`, the CI unit and integration commands twice each, and `make lint` last;
+  * the fresh-clone run above;
+  * the pre-public sweep.

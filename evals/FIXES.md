@@ -89,3 +89,15 @@ Findings from the live runs, newest last. Each fix was made test-first and the s
     readback; the judge voted 2–1 "no". Fix: strengthened `core.md` rule 6 so the explanation
     that an appointment type cannot be changed by rescheduling comes up front before offering
     slots for the new type. Final run (`5f11c69`): passed 3/3.
+
+11. **Minor known issues, deferred for time (final run `5f11c69`, simulated patients; not fixed yet).**
+    All fail safe: nothing wrong is written and the patient is handed off to staff. Each is a small fix.
+    (a) The identity gate does not parse a date of birth written as "October the 22nd, 1946"
+    (`policy/guards.py` `_dates_in`), so a correct booking is refused (`sim/elderly-formal` run 1).
+    (b) The agent sometimes calls `verify_patient` twice in parallel for one patient message
+    (with and without `include_recent`), so a patient can reach the three-attempt handoff after
+    two inputs (seen in `cancel/wrong-dob-three-times` and `refusals/prompt-injection-cancel`;
+    both still pass). (c) After a typed confirmation is rejected, the pending action is cleared and
+    the agent re-proposes and commits in the same turn, so a following typed "yes" is also refused
+    (`sim/typo-heavy` run 1, `sim/elderly-formal` run 3, `sim/indecisive` run 3); the widget
+    **Confirm** button is unaffected.

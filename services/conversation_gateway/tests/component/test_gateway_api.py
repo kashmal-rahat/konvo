@@ -524,7 +524,8 @@ async def test_runner_turn_cancel_mid_commit_shields_and_persists_reconciled_sta
     )
     slot = avail.slots[0]
 
-    # Delay book_appointment past the turn timeout (0.15s) but well inside 5s commit grace window
+    # Delay book_appointment past the whole 1 s turn budget so the timeout always fires
+    # mid-commit, well inside the 3 s commit grace. The 1 s budget suits slow CI runners.
     from riverbend_contracts import AppointmentWithToken, BookAppointmentRequest
 
     original_book = real_client.book_appointment
@@ -536,7 +537,7 @@ async def test_runner_turn_cancel_mid_commit_shields_and_persists_reconciled_sta
         client_ip_hash: str | None = None,
         session_ref_hash: str | None = None,
     ) -> AppointmentWithToken:
-        await asyncio.sleep(0.25)
+        await asyncio.sleep(1.25)
         return await original_book(
             request,
             idempotency_key=idempotency_key,
@@ -563,7 +564,7 @@ async def test_runner_turn_cancel_mid_commit_shields_and_persists_reconciled_sta
 
     scripted = _CommitToolScriptedLlm(model="scripted", pending_action_id=pending.pending_action_id)
     app = create_app(
-        _make_gateway_settings(turn_timeout_seconds=0.15, commit_grace_timeout_seconds=2.0),
+        _make_gateway_settings(turn_timeout_seconds=1.0, commit_grace_timeout_seconds=3.0),
         api_client=real_client,
         clock=clock,
         model=scripted,

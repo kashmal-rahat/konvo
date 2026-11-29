@@ -229,7 +229,9 @@ async def test_all_letter_code_masked_in_history_for_cancel_mid_commit_and_post_
         client_ip_hash: str | None = None,
         session_ref_hash: str | None = None,
     ) -> AppointmentWithToken:
-        await asyncio.sleep(0.25)
+        # The booking takes longer than the whole turn budget, so the turn timeout always
+        # fires mid-commit; the 1 s budget leaves slow CI runners ample time to reach the commit.
+        await asyncio.sleep(1.25)
         return await original_book1(
             request,
             idempotency_key=idempotency_key,
@@ -253,7 +255,7 @@ async def test_all_letter_code_masked_in_history_for_cancel_mid_commit_and_post_
         proposed_at_turn=1,
     )
     app1 = create_app(
-        _local_settings(turn_timeout_seconds=0.12, commit_grace_timeout_seconds=2.0),
+        _local_settings(turn_timeout_seconds=1.0, commit_grace_timeout_seconds=3.0),
         api_client=api_client1,
         clock=clock1,
         model=_CommitToolLlm(model="m1", pending_action_id=pending1.pending_action_id),

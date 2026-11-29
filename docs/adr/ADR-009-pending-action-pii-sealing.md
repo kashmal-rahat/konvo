@@ -3,7 +3,7 @@
 * **Status:** Accepted (approved by project owner, 2026-11-27)
 * **Date:** 2026-11-27
 * **Deciders:** Project Owner, Engineering
-* **Related Docs:** `docs/PLAN.md` §5.3 & §5.5, `docs/MILESTONES.md` M5 & M7, `docs/RUNBOOK.md` (M11)
+* **Related Docs:** `docs/PLAN.md` §5.3 & §5.5, `docs/MILESTONES.md` M5 & M7, `docs/ARCHITECTURE.md` ("Rotating secrets")
 
 ## Context and Problem Statement
 
@@ -45,5 +45,5 @@ Two requirements in the approved design pull in opposite directions for new appo
 
 ## Operational Consequences
 
-* **Impact of rotating `HASH_HMAC_KEY`:** Rotating `HASH_HMAC_KEY` invalidates any **in-flight pending bookings** (at most a 10-minute window); affected patients receive `pending_action_invalid` on confirm and simply re-propose their booking cleanly. This joins the existing `HASH_HMAC_KEY` rotation impacts (resetting active verification lockout windows and pending idempotency lookups) and must be documented in M11's `docs/RUNBOOK.md`.
+* **Impact of rotating `HASH_HMAC_KEY`:** Rotating `HASH_HMAC_KEY` invalidates any **in-flight pending bookings** (at most a 10-minute window); affected patients receive `pending_action_invalid` on confirm and simply re-propose their booking cleanly. This joins the existing `HASH_HMAC_KEY` rotation impacts (resetting active verification lockout windows and pending idempotency lookups) and is documented under "Rotating secrets" in `docs/ARCHITECTURE.md` (M11).
 
