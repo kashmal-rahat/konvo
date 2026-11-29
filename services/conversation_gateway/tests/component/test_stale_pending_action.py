@@ -594,7 +594,8 @@ class _ProposeThenFailLlm(BaseLlm):
             )
             return
         if self.mode == "timeout":
-            await asyncio.sleep(2.0)
+            # Stall far past the turn budget; the hard turn timeout cancels this sleep.
+            await asyncio.sleep(30.0)
         raise RuntimeError("narration failed after proposal")
 
 
@@ -614,7 +615,12 @@ async def test_timeout_or_error_does_not_clear_proposal_created_in_same_turn() -
         app = create_app(
             _make_gateway_settings(
                 llm_mode=LlmMode.LIVE,
-                turn_timeout_seconds=0.2 if mode == "timeout" else 30.0,
+                # Generous budget: the proposal step (screening, model call 1, propose_booking
+                # sealing + session write) must finish before the timeout, even on slow CI
+                # runners under coverage. 0.2 s raced and failed there; the stall above then
+                # deterministically triggers the timeout path. Stays below the 8 s first-token
+                # timeout so the turn timeout, not model failover, is what fires.
+                turn_timeout_seconds=2.0 if mode == "timeout" else 30.0,
             ),
             api_client=api_client,
             clock=clock,
