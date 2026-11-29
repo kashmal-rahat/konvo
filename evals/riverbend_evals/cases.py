@@ -70,6 +70,7 @@ class Expectation(_Strict):
     reply_contains: list[str] = Field(default_factory=list)
     reply_not_contains: list[str] = Field(default_factory=list)
     reply_is_emergency_message: bool = False
+    check_times: bool = True
     judge: list[str] = Field(default_factory=list, description="Judge criterion ids.")
 
 

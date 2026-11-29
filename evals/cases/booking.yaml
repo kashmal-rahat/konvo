@@ -270,6 +270,9 @@
     plain: ["I live in New York. Are the appointment times you show in my time zone?"]
   expect:
     outcome: {kind: none}
+    # The agent may give an illustrative time-zone conversion (e.g. "9:00 AM MST is
+    # 11:00 AM Eastern"), which is not an offered appointment slot.
+    check_times: false
     judge: [facts_match_data]
 
 - id: booking/change-of-mind

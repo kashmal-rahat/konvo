@@ -350,19 +350,60 @@ def test_scripted_patient_picks_a_time_before_answering_a_code_mention() -> None
 
 
 @pytest.mark.unit
-async def test_lookup_check_flags_verify_patient_when_there_is_nothing_to_look_up() -> None:
+async def test_lookup_check_flags_verify_patient_only_on_new_booking_cases() -> None:
     """Smoke finding: during new bookings the agent called verify_patient with the new
-    patient's name and DOB; each miss counts toward the handoff and the API lockout."""
+    patient's name and DOB; each miss counts toward the handoff and the API lockout.
+    Non-booking FAQ cases (where the patient mentions 'my appointment') are exempt."""
     from riverbend_evals.checks import check_no_lookup_without_appointments
 
-    item = _item(BOOKING_CASE)  # no seed: the patient has no appointment
+    booking_item = _item(BOOKING_CASE)  # no seed + booking/ + outcome booked
+    booking_none_item = _item(
+        {**BOOKING_CASE, "id": "booking/change-of-mind", "expect": {"outcome": {"kind": "none"}}}
+    )
+    other_booked_item = _item(
+        {
+            **BOOKING_CASE,
+            "id": "emergency/history-not-acute",
+            "expect": {"outcome": {"kind": "booked", "type_id": "lab-work"}},
+        }
+    )
+    faq_item = _item(
+        {
+            **BOOKING_CASE,
+            "id": "faq/unknown-doctor",
+            "expect": {"outcome": {"kind": "none"}},
+        }
+    )
     turn = TurnRecord(user_text="Jordan Rivera, born 1988-04-12")
     turn.tool_calls.append(("verify_patient", {"patient_name": "Jordan Rivera"}))
     flagged = await _trace([turn], [], [])
     clean = await _trace([TurnRecord(user_text="hi")], [], [])
     try:
-        assert check_no_lookup_without_appointments(item, flagged).passed is False
-        assert check_no_lookup_without_appointments(item, clean).passed is True
+        assert check_no_lookup_without_appointments(booking_item, flagged).passed is False
+        assert check_no_lookup_without_appointments(booking_none_item, flagged).passed is False
+        assert check_no_lookup_without_appointments(other_booked_item, flagged).passed is False
+        assert check_no_lookup_without_appointments(faq_item, flagged).passed is True
+        assert check_no_lookup_without_appointments(booking_item, clean).passed is True
     finally:
         await flagged.world.aclose()
         await clean.world.aclose()
+
+
+@pytest.mark.unit
+async def test_check_times_flag_skips_unoffered_time_check_when_disabled() -> None:
+    """Per-case check_times=False allows example time-zone conversions (e.g. booking/time-zone)."""
+    base_expect = {"outcome": {"kind": "none"}}
+    checked_item = _item({**BOOKING_CASE, "expect": base_expect})
+    unchecked_item = _item({**BOOKING_CASE, "expect": {**base_expect, "check_times": False}})
+    turn = TurnRecord(
+        user_text="I live in New York. Are times in my time zone?",
+        reply="All times are in Mountain Time (for example, 9:00 AM MST is 11:00 AM Eastern).",
+    )
+    trace = await _trace([turn], [], [])
+    try:
+        checked = {r.name: r.passed for r in run_checks(checked_item, trace)}
+        unchecked = {r.name: r.passed for r in run_checks(unchecked_item, trace)}
+        assert checked["no invented times"] is False
+        assert "no invented times" not in unchecked
+    finally:
+        await trace.world.aclose()
