@@ -68,7 +68,7 @@ sequenceDiagram
   A-->>M: pending action + readback text
   M-->>P: "Book Follow-up, Thu Dec 3, 8:00 AM MST for ...?"
   P->>G: "Yes" (or the Confirm button)
-  Note over G,A: typed yes goes through the commit gate; a button commits in the gateway with no model call
+  Note over G,A: a typed yes goes through the commit gate, and a button commits in the gateway with no model call
   A->>S: POST /v1/appointments (Idempotency-Key)
   S-->>A: 201 + confirmation code
   A-->>P: "Booked. Your code is DZAR0W4D."

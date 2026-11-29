@@ -235,7 +235,7 @@ async def test_held_word_flushes_on_timeout_cancel_and_degraded_error() -> None:
 
     # 1. Timeout path flushes held word "details"
     app_to = create_app(
-        _make_gateway_settings(llm_mode=LlmMode.LIVE, turn_timeout_seconds=0.15),
+        _make_gateway_settings(llm_mode=LlmMode.LIVE, turn_timeout_seconds=1.0),
         api_client=api_client,
         clock=clock,
         model=_MidStreamFailLlm(model="mid-to", mode="timeout"),

@@ -40,7 +40,7 @@ flowchart LR
     GW[conversation-gateway<br/>Cloud Run · FastAPI · ADK Runner<br/>serves widget + demo page · access-code gate · in-app rate limits]
     API[scheduling-api<br/>Cloud Run · FastAPI · IAM-only invoker: gateway SA]
     SQL[(Cloud SQL Postgres 17<br/>private IP · IAM auth<br/>db: scheduling, db: agent_sessions)]
-    GEM[Gemini on Agent Platform<br/>global endpoint by default; 'us' if US residency required]
+    GEM[Gemini on Agent Platform<br/>global endpoint by default, 'us' for US processing]
     MA[Model Armor<br/>us-central1 regional endpoint]
     SM[Secret Manager]
   end
