@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from datetime import timedelta
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
 from google.adk.tools.tool_context import ToolContext
@@ -17,6 +18,7 @@ from riverbend_agent.pending import (
     create_reschedule_pending_action,
 )
 from riverbend_agent.state import (
+    OfferedSlotEntry,
     get_offered_slot,
     get_temp_request_context,
     get_turn_count,
@@ -32,7 +34,7 @@ from riverbend_agent.tools._common import (
     parse_uuid,
     resolve_verification_token,
 )
-from riverbend_contracts import AppointmentStatus, ErrorCode, PatientInput
+from riverbend_contracts import AppointmentStatus, AppointmentSummary, ErrorCode, PatientInput
 
 ToolFunc = Callable[..., Awaitable[dict[str, Any]]]
 
@@ -149,66 +151,12 @@ def build_proposal_tools(deps: ToolDependencies) -> list[ToolFunc]:
             appointment_id: UUID of the verified appointment to reschedule.
             slot_id: Signed slot_id returned by find_available_slots (same appointment type).
         """
-        appt_uuid = parse_uuid(appointment_id)
-        if appt_uuid is None:
-            return {
-                "status": "error",
-                "code": ErrorCode.VALIDATION_ERROR.value,
-                "retryable": False,
-                "message": "appointment_id must be a valid UUID.",
-            }
-
-        now = deps.clock.now()
-        token_or_err = resolve_verification_token(tool_context.state, appt_uuid, now=now)
-        if isinstance(token_or_err, dict):
-            return token_or_err
-        token = token_or_err
-
-        offered = get_offered_slot(tool_context.state, slot_id.strip())
-        if offered is None:
-            return {
-                "status": "error",
-                "code": ErrorCode.INVALID_SLOT_ID.value,
-                "retryable": False,
-                "message": (
-                    "That slot_id was not returned by find_available_slots in this session. "
-                    "Search availability first."
-                ),
-            }
-        if offered.for_appointment_id is not None and offered.for_appointment_id != appt_uuid:
-            return {
-                "status": "error",
-                "code": ErrorCode.SLOT_SCOPE_MISMATCH.value,
-                "retryable": False,
-                "message": "That slot is scoped to a different appointment.",
-            }
-
-        req_ctx = get_temp_request_context(tool_context.state)
-        try:
-            current_resp = await deps.client.get_appointment(
-                appt_uuid,
-                verification_token=token,
-                client_ip_hash=req_ctx.client_ip_hash,
-                session_ref_hash=req_ctx.session_ref_hash,
-            )
-        except Exception as exc:
-            return map_api_error(exc, state=tool_context.state, appointment_id=appt_uuid)
-
-        current = current_resp.appointment
-        if current.status == AppointmentStatus.CANCELLED:
-            return {
-                "status": "error",
-                "code": ErrorCode.INVALID_STATE.value,
-                "retryable": False,
-                "message": "That appointment is already cancelled and cannot be rescheduled.",
-            }
-        if current.is_past or current.starts_at <= now:
-            return {
-                "status": "error",
-                "code": ErrorCode.INVALID_STATE.value,
-                "retryable": False,
-                "message": "Past appointments cannot be rescheduled.",
-            }
+        target = await _load_change_target(
+            deps, tool_context, appointment_id, slot_id, verb="rescheduled"
+        )
+        if isinstance(target, dict):
+            return target
+        now, offered, current = target.now, target.offered, target.current
         if offered.type_id != current.type_id:
             return {
                 "status": "error",
@@ -427,66 +375,12 @@ def build_proposal_tools(deps: ToolDependencies) -> list[ToolFunc]:
             appointment_id: UUID of the verified appointment to cancel and replace.
             slot_id: Signed slot_id returned by find_available_slots for the new appointment type.
         """
-        appt_uuid = parse_uuid(appointment_id)
-        if appt_uuid is None:
-            return {
-                "status": "error",
-                "code": ErrorCode.VALIDATION_ERROR.value,
-                "retryable": False,
-                "message": "appointment_id must be a valid UUID.",
-            }
-
-        now = deps.clock.now()
-        token_or_err = resolve_verification_token(tool_context.state, appt_uuid, now=now)
-        if isinstance(token_or_err, dict):
-            return token_or_err
-        token = token_or_err
-
-        offered = get_offered_slot(tool_context.state, slot_id.strip())
-        if offered is None:
-            return {
-                "status": "error",
-                "code": ErrorCode.INVALID_SLOT_ID.value,
-                "retryable": False,
-                "message": (
-                    "That slot_id was not returned by find_available_slots in this session. "
-                    "Search availability first."
-                ),
-            }
-        if offered.for_appointment_id is not None and offered.for_appointment_id != appt_uuid:
-            return {
-                "status": "error",
-                "code": ErrorCode.SLOT_SCOPE_MISMATCH.value,
-                "retryable": False,
-                "message": "That slot is scoped to a different appointment.",
-            }
-
-        req_ctx = get_temp_request_context(tool_context.state)
-        try:
-            current_resp = await deps.client.get_appointment(
-                appt_uuid,
-                verification_token=token,
-                client_ip_hash=req_ctx.client_ip_hash,
-                session_ref_hash=req_ctx.session_ref_hash,
-            )
-        except Exception as exc:
-            return map_api_error(exc, state=tool_context.state, appointment_id=appt_uuid)
-
-        current = current_resp.appointment
-        if current.status == AppointmentStatus.CANCELLED:
-            return {
-                "status": "error",
-                "code": ErrorCode.INVALID_STATE.value,
-                "retryable": False,
-                "message": "That appointment is already cancelled and cannot be replaced.",
-            }
-        if current.is_past or current.starts_at <= now:
-            return {
-                "status": "error",
-                "code": ErrorCode.INVALID_STATE.value,
-                "retryable": False,
-                "message": "Past appointments cannot be replaced.",
-            }
+        target = await _load_change_target(
+            deps, tool_context, appointment_id, slot_id, verb="replaced"
+        )
+        if isinstance(target, dict):
+            return target
+        now, offered, current = target.now, target.offered, target.current
 
         advisory = (
             TWENTY_FOUR_HOUR_ADVISORY if (current.starts_at - now) < timedelta(hours=24) else None
@@ -527,3 +421,88 @@ def build_proposal_tools(deps: ToolDependencies) -> list[ToolFunc]:
         propose_confirmation,
         propose_replacement,
     ]
+
+
+@dataclass(frozen=True, slots=True)
+class _ChangeTarget:
+    """A verified, still-active appointment and the offered slot it should move to."""
+
+    now: datetime
+    offered: OfferedSlotEntry
+    current: AppointmentSummary
+
+
+async def _load_change_target(
+    deps: ToolDependencies,
+    tool_context: ToolContext,
+    appointment_id: str,
+    slot_id: str,
+    *,
+    verb: str,
+) -> _ChangeTarget | dict[str, Any]:
+    """Shared reschedule/replacement checks, in order; returns the first error found.
+
+    Valid appointment UUID, verification token, slot offered in this session and scoped to
+    this appointment, current appointment fetched, and neither cancelled nor in the past.
+    """
+    appt_uuid = parse_uuid(appointment_id)
+    if appt_uuid is None:
+        return {
+            "status": "error",
+            "code": ErrorCode.VALIDATION_ERROR.value,
+            "retryable": False,
+            "message": "appointment_id must be a valid UUID.",
+        }
+
+    now = deps.clock.now()
+    token_or_err = resolve_verification_token(tool_context.state, appt_uuid, now=now)
+    if isinstance(token_or_err, dict):
+        return token_or_err
+    token = token_or_err
+
+    offered = get_offered_slot(tool_context.state, slot_id.strip())
+    if offered is None:
+        return {
+            "status": "error",
+            "code": ErrorCode.INVALID_SLOT_ID.value,
+            "retryable": False,
+            "message": (
+                "That slot_id was not returned by find_available_slots in this session. "
+                "Search availability first."
+            ),
+        }
+    if offered.for_appointment_id is not None and offered.for_appointment_id != appt_uuid:
+        return {
+            "status": "error",
+            "code": ErrorCode.SLOT_SCOPE_MISMATCH.value,
+            "retryable": False,
+            "message": "That slot is scoped to a different appointment.",
+        }
+
+    req_ctx = get_temp_request_context(tool_context.state)
+    try:
+        current_resp = await deps.client.get_appointment(
+            appt_uuid,
+            verification_token=token,
+            client_ip_hash=req_ctx.client_ip_hash,
+            session_ref_hash=req_ctx.session_ref_hash,
+        )
+    except Exception as exc:
+        return map_api_error(exc, state=tool_context.state, appointment_id=appt_uuid)
+
+    current = current_resp.appointment
+    if current.status == AppointmentStatus.CANCELLED:
+        return {
+            "status": "error",
+            "code": ErrorCode.INVALID_STATE.value,
+            "retryable": False,
+            "message": f"That appointment is already cancelled and cannot be {verb}.",
+        }
+    if current.is_past or current.starts_at <= now:
+        return {
+            "status": "error",
+            "code": ErrorCode.INVALID_STATE.value,
+            "retryable": False,
+            "message": f"Past appointments cannot be {verb}.",
+        }
+    return _ChangeTarget(now=now, offered=offered, current=current)
