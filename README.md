@@ -1,32 +1,72 @@
 # Riverbend Scheduling Assistant
 
-A patient-facing text chat assistant for **Riverbend General Hospital** (fictional). Patients use it to **book, cancel, reschedule and confirm** outpatient appointments and to ask about **insurance** and the clinic (hours, address, directions, parking, phone). It runs on Google Cloud with an agent built on Google ADK and Gemini, a scheduling API that enforces every rule in the brief, and an embeddable chat widget.
+[![CI](https://github.com/kashmal-rahat/konvo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kashmal-rahat/konvo/actions/workflows/ci.yml)
 
-Every business rule is enforced in code, not only in the prompt: the database makes double-booking impossible, writes accept only server-signed slots, changes need verification, and nothing is written without an explicit yes. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+A patient-facing chat assistant for **Riverbend General Hospital** (fictional). Patients can **book, cancel, reschedule and confirm** outpatient appointments, and ask about **insurance**, office hours, directions and parking. Built on Google Cloud with **Google ADK and Gemini**, a scheduling API that enforces every rule in the brief, and an accessible, embeddable chat widget. It was built to HIPAA's technical safeguards from day one.
+
+**[▶ Try the live demo](https://conversation-gateway-gx7dejqxbq-uc.a.run.app)** (access code shared separately) · [Architecture](docs/ARCHITECTURE.md) · [Security & compliance](docs/SECURITY_AND_COMPLIANCE.md) · [Live eval report](test-results/evals/summary.md) · [Sample conversations](transcripts/README.md)
 
 All patient data in this repository, the tests, the evals and the demo is synthetic.
+
+## Highlights
+
+| | |
+|---|---|
+| **Rules enforced in code, not only in the prompt** | Double-booking is impossible at the database level (a PostgreSQL exclusion constraint, proven by a 12-way parallel booking race). Writes accept only server-signed slots, so the agent cannot invent a time. Changes need verification. Nothing is written without an explicit yes to the exact action read back. |
+| **Tested deeply on every push** | 616 Python tests, 31 widget tests and 6 Playwright end-to-end tests. **100%** branch coverage on the scheduling rules, 94–96% on each service. Property-based tests (Hypothesis) and contract fuzzing (Schemathesis). |
+| **Measured against the live model** | 93 eval items, 289 graded live conversations: **quality 100%** (189/189 runs) and **safety 20/20 items on every run** (100/100). Graded on the real database outcome, the tool path, the facts stated, and a judge calibrated at 100% on 29 hand-labelled transcripts. |
+| **Security and compliance first** | Mapped to the HIPAA Security Rule (§164.312), OWASP ASVS L2 and the OWASP Top 10 for LLM Applications, with a STRIDE threat model. Patient data never reaches URLs, logs or traces. See below. |
+| **Accessible** | WCAG 2.2 AA chat widget with keyboard-only flows and 0 axe-core violations, tested in a real browser. |
+| **Production infrastructure** | Two Cloud Run services, Cloud SQL (PostgreSQL 17), Secret Manager, Model Armor, OpenTelemetry with SLO burn-rate alerts. All in Terraform, no service-account keys. |
+| **Ready for voice** | The agent is channel-agnostic: Part 2 (voice) reuses its tools, policy and state unchanged. |
+
+## Security and compliance
+
+The strongest part of the project. The full mapping is in **[docs/SECURITY_AND_COMPLIANCE.md](docs/SECURITY_AND_COMPLIANCE.md)**.
+
+- **HIPAA Security Rule, §164.312:** access control, a 15-minute automatic logoff, audit controls, integrity, authentication and transmission security, each mapped to the control that implements it.
+- **Identity-gated by design:** only the gateway's service account can call the scheduling API (Cloud Run IAM plus an in-service ID-token check). No service-account keys exist anywhere. Patients reach an appointment only through a signed, 15-minute, single-appointment token issued after verification, with brute-force lockout.
+- **Patient data stays out of URLs, logs and traces:** lookups are POST bodies, a log scrubber masks personal data, trace content capture is off, pending bookings are sealed with AES-256-GCM, and chats are deleted after 30 days.
+- **AI safety in code:** a once-per-turn emergency screen that fails closed to 911, Model Armor against prompt injection, one write tool behind a strict consent gate, and limits on turns, calls and cost (OWASP LLM01, 02, 05, 06, 10).
+- **Supply chain (NIST SSDF):** hash-locked dependencies, Actions pinned by commit SHA, distroless non-root images deployed by digest, and gitleaks, CodeQL, Trivy, pip-audit and npm audit on every push.
+- **Honest about what's left:** a signed BAA, clinical sign-off on the emergency wording and a network layer in front of the API are listed as gates before real patient data.
+
+## How it works
+
+```mermaid
+flowchart LR
+  W["Chat widget<br/>(Lit, WCAG 2.2 AA)"] -- "SSE" --> GW["conversation-gateway<br/>access code, sessions,<br/>ADK agent, safety screen"]
+  GW -- "ID token" --> API["scheduling-api<br/>every business rule"]
+  GW --> GEM["Gemini + Model Armor<br/>(Vertex AI)"]
+  API --> DB[("PostgreSQL 17<br/>exclusion constraint")]
+  GW --> DB
+```
+
+The model talks only to typed tools. The tools call the scheduling API, which rejects anything invalid even from a misbehaving agent. A booking is proposed and read back, and it is written only after the patient's explicit yes (or a Confirm button, which commits with no model call). The full walkthrough is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#how-the-agent-calls-the-api).
+
+## Documentation
+
+| Read this | For |
+|---|---|
+| [Architecture](docs/ARCHITECTURE.md) | Components, how the agent calls the API, where each rule in the brief is enforced, decisions and trade-offs, test strategy, threat model |
+| [Security & compliance](docs/SECURITY_AND_COMPLIANCE.md) | HIPAA safeguard mapping, data protection, AI safety controls, supply chain, open items before real patients |
+| [API reference](docs/API.md) · [OpenAPI 3.1 spec](docs/openapi.yaml) | Every route, error code and header, and how they map to the brief's routes |
+| [Assumptions](docs/ASSUMPTIONS.md) | Every gap in the brief and how it was resolved |
+| [Live evals](docs/EVALS.md) · [latest report](test-results/evals/summary.md) · [bugs they found](evals/FIXES.md) | How the real agent is measured, the results, and what was fixed |
+| [Sample conversations](transcripts/README.md) | Seven real conversations: one per flow, plus a type-change edge case |
+| [Test results](test-results/) · [coverage summary](test-results/coverage/summary.md) | Committed JUnit results and coverage from `make test` |
+| [Design decisions (ADRs)](docs/adr/README.md) | Eleven architecture decision records, including model choice, IAM-only ingress and the access code |
+| [Infrastructure](infra/terraform/README.md) | Single-project Terraform for Cloud Run, Cloud SQL, IAM, secrets and monitoring |
+| [How AI tools were used](ai-threads/README.md) | The build workflow across Antigravity and Claude Code |
+| [Plan](docs/PLAN.md) · [Milestones](docs/MILESTONES.md) · [Build log](docs/PROGRESS.md) | The original design, the 11 milestones, and a dated record of every decision and verification |
 
 ## Try the live agent
 
 **Live demo:** <https://conversation-gateway-gx7dejqxbq-uc.a.run.app>
 
-The chat asks for an access code, which is shared separately with reviewers. It is never stored in this repository. The demo runs `gemini-3.8-flash` with `gemini-3.5-flash-lite` as a fallback on Vertex AI. The first reply in a turn usually takes a few seconds (see [docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md)).
+The chat asks for an access code, which is shared separately with reviewers and never stored in this repository. The demo runs `gemini-3.8-flash` with `gemini-3.5-flash-lite` as a fallback on Vertex AI. The first reply in a turn usually takes a few seconds (see [docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md)).
 
 Things to try: "Book a follow-up visit next Thursday", "Do you take Blue Cross?", "Where do I park?", "Cancel my appointment", or "I have chest pain right now".
-
-## Where to look
-
-| What | Where |
-|---|---|
-| Components, how the agent calls the API, decisions, threat model | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
-| API reference (and how it maps to the brief's routes) | [docs/API.md](docs/API.md), [docs/openapi.yaml](docs/openapi.yaml) |
-| Gaps in the brief and how we resolved them | [docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md) |
-| Sample conversations (one per flow plus an edge case) | [transcripts/](transcripts/README.md) |
-| Test results (JUnit, coverage summary, live evals) | [test-results/](test-results/) — coverage in [summary.md](test-results/coverage/summary.md), evals in [summary.md](test-results/evals/summary.md) |
-| How the live evals work | [docs/EVALS.md](docs/EVALS.md) |
-| Design decisions (ADRs) | [docs/adr/](docs/adr/README.md) |
-| CI | [.github/workflows/ci.yml](.github/workflows/ci.yml), run on every push |
-| How AI tools were used to build it | [ai-threads/](ai-threads/README.md) |
 
 ## Prerequisites
 
@@ -122,7 +162,11 @@ The real agent uses Gemini on Vertex AI with Application Default Credentials. Th
 
 ## Environment variables
 
-Copy `.env.example` to `.env`; it holds placeholders only, no real keys. The ones that matter most:
+Copy `.env.example` to `.env`; it holds placeholders only, no real keys. The full list, with comments, is in [.env.example](.env.example).
+
+<details>
+<summary>The ones that matter most</summary>
+
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -138,7 +182,7 @@ Copy `.env.example` to `.env`; it holds placeholders only, no real keys. The one
 | `CLINIC_CLOCK_OVERRIDE` | empty | A fixed "now" for tests and evals only. |
 | `ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS`, `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | `false`, `NO_CONTENT` | Keep message content out of traces. Do not change. |
 
-The full list, with comments, is in [.env.example](.env.example).
+</details>
 
 ## Repository layout
 

@@ -130,7 +130,7 @@ Live evals are not run on every push because they cost money, vary between runs 
 
 ## Security and threat model
 
-Patient data is synthetic until the hospital signs a BAA with Google. The system is built to the HIPAA Security Rule's technical safeguards, OWASP ASVS 5.0 Level 2 for both APIs, and the OWASP Top 10 for LLM Applications (2025).
+The full HIPAA safeguard mapping, data-protection and supply-chain controls are in [SECURITY_AND_COMPLIANCE.md](SECURITY_AND_COMPLIANCE.md); this section covers the threat model. Patient data is synthetic until the hospital signs a BAA with Google. The system is built to the HIPAA Security Rule's technical safeguards, OWASP ASVS 5.0 Level 2 for both APIs, and the OWASP Top 10 for LLM Applications (2025).
 
 ### STRIDE
 
