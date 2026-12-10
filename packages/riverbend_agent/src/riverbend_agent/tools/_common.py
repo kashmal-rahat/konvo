@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, time
+from datetime import datetime, time
 from enum import StrEnum
 from typing import Any
 from uuid import UUID
@@ -21,6 +21,7 @@ from riverbend_agent.client import (
 from riverbend_agent.clock import Clock
 from riverbend_agent.config import AgentSettings
 from riverbend_agent.pending import PendingActionSealer
+from riverbend_agent.policy.dates import parse_iso_date as parse_iso_date
 from riverbend_agent.state import WritableState, clear_verification_token, get_verification_token
 from riverbend_contracts import AppointmentSummary, AppointmentTypeId, ErrorCode, OfficeHours
 
@@ -81,17 +82,6 @@ def parse_uuid(raw: str) -> UUID | None:
         return None
     try:
         return UUID(cleaned)
-    except ValueError:
-        return None
-
-
-def parse_iso_date(raw: str) -> date | None:
-    """Parse a strict YYYY-MM-DD ISO date string safely, returning None on invalid input."""
-    cleaned = raw.strip()
-    if len(cleaned) != 10:
-        return None
-    try:
-        return date.fromisoformat(cleaned)
     except ValueError:
         return None
 
