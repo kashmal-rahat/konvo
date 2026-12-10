@@ -280,3 +280,46 @@ def test_web_instruction_matches_byte_for_byte_snapshot() -> None:
 
     full_out = provider(ctx)  # type: ignore[arg-type]
     assert full_out.encode("utf-8") == (snapshots_dir / "web_instruction_full.txt").read_bytes()
+
+
+def test_instruction_provider_base_instruction_and_render_context() -> None:
+    """base_instruction + render_context split composes identically and supports refusal arg."""
+    provider = InstructionProvider(channel=Channel.WEB, clock=FixedClock(FROZEN_NOW))
+    ctx = FakeContext()
+
+    base = provider.base_instruction
+    context = provider.render_context(ctx.state)
+    assert f"{base}\n\n{context}" == provider(ctx)  # type: ignore[arg-type]
+    assert "Dynamic Turn Context" not in base
+    assert context.startswith("## Dynamic Turn Context")
+
+    # Explicit refusal_directive injects MANDATORY_TURN_DIRECTIVE without touching state
+    with_refusal = provider.render_context(ctx.state, refusal_directive="Decline medical advice.")
+    assert "- MANDATORY_TURN_DIRECTIVE: Decline medical advice." in with_refusal
+
+    # None state is handled cleanly for voice calls before session_state is captured
+    none_context = provider.render_context(None)
+    assert "patient_verified: false" in none_context
+    assert "active_pending_action: none" in none_context
+
+
+def test_voice_channel_profile_contains_v2_1_spoken_rules() -> None:
+    """Rewritten voice.md covers every V2.1 §8 rule and keeps Part 1 NATO repeat guidance."""
+    provider = InstructionProvider(channel=Channel.VOICE, clock=FixedClock(FROZEN_NOW))
+    base = provider.base_instruction
+    lowered = base.lower()
+    assert "one or two short sentences" in lowered
+    assert "no markdown or lists" in lowered
+    assert "end every sentence with punctuation" in lowered
+    assert "10 AM Mountain Time" in base
+    assert "Thursday, December 3rd" in base
+    assert "at most three times" in lowered
+    assert "takes priority over" in lowered
+    assert "the system reads back proposals, lookups and results" in lowered
+    assert "after a `propose_*` call, don't repeat the details" in lowered
+    assert "call `verify_patient` as soon as you have the details" in lowered
+    assert "call `commit_pending_action` straight away" in lowered
+    assert "spell the last name" in lowered
+    assert "call one tool at a time" in lowered
+    assert "greeting has already been played" in lowered
+    assert "NATO" in base
