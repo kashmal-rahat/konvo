@@ -28,6 +28,7 @@ This project has **one environment and one GCP project**.
 * **Do NOT** create `dev`/`staging`/`prod` directories, environment-specific resource name suffixes, multi-stage environment promotion pipelines, or a separate eval GCP project.
 * **Never hard-code** project IDs, regions, domains, or service account emails. Pass them via config (`.env`, Cloud Run env vars, Secret Manager, `infra/terraform/variables.tf` + gitignored `terraform.tfvars`).
 * Keep least-privilege IAM separation **within** the single project (distinct service accounts for `scheduling-api`, `conversation-gateway`, CI deploy, and CI evals scoped to `roles/aiplatform.user`).
+* **Vertex AI only.** Every Gemini call, live voice included, goes through Vertex AI in that project. Never use a Gemini API key or the Gemini Developer API.
 
 ---
 
@@ -149,7 +150,8 @@ Batch related small changes and run one Level 3 check before deploying them toge
 5. **Never silently change the plan.** If something in `docs/PLAN.md` or `docs/MILESTONES.md` looks wrong, infeasible, or contradictory against current GCP/ADK docs, **stop and ask the user** before proceeding.
 6. Run the checks for the current test level (§5 "Test levels") until green: Level 1 while working, Level 2 before each commit, a green full CI run on the pull request before it is merged, and Level 3 only before a deploy and for the V7 release.
 7. Update `docs/PROGRESS.md` (completed milestone, decisions made, known issues, exact next step). Say which test level, or which CI run, each claim was verified at. A pull request may mark its own milestone complete, because it must not be merged until CI is green.
-8. Commit with a clean Conventional Commit message when that level's checks are green.
+8. Commit with a clean Conventional Commit message when that level's checks are green. Put no AI or tool attribution in commits, pull requests, code or docs (no `Co-Authored-By` or "Generated with" lines).
+9. **Owner approval first:** never push, deploy, or create, change or call anything in GCP without the owner's explicit approval. Commit locally until the owner approves.
 
 Small fixes and UI work outside a milestone follow the same levels: Level 2 per commit, Level 3 before deploy.
 
