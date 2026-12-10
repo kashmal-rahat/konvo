@@ -1183,3 +1183,227 @@ def test_before_tool_calls_turn_source_on_commit_allowed_unconditionally() -> No
     assert turn.readback_status(ReadbackKind.ACTION, "pa-1") is ReadbackStatus.CONFIRMED
     VoiceTurnSource(turn, RecordingVoiceHooks()).on_commit_allowed()
     assert turn.readback_status(ReadbackKind.ACTION, "pa-1") is ReadbackStatus.NOT_HEARD
+
+
+async def test_closing_generator_across_all_remaining_await_points() -> None:
+    """Fix 5 (AC 13): Close via cancelled anext & post-yield aclose at all 5 remaining paths."""
+    baseline = set(asyncio.all_tasks())
+
+    # 1. Screening wait during a running tool (pending anext cancel + post-yield aclose).
+    screen_gate_1 = asyncio.Event()
+    cls_1 = ConfigurableClassifier(
+        by_substring={
+            "tight chest": ClassifierDecision(is_active_emergency=True, is_medical_advice=False)
+        },
+        gate=screen_gate_1,
+    )
+    gate_1, _t1, _h1, scr_1 = _make_gate(
+        ScriptedLlm(model="fake-voice", steps=[]), classifier=cls_1
+    )
+    fc_run = types.Content(
+        role="model",
+        parts=[
+            types.Part(function_call=types.FunctionCall(id="r1", name="get_clinic_info", args={}))
+        ],
+    )
+    gen_run = gate_1.generate_content_async(
+        _req([_user("hours"), fc_run, _user("my tight chest")]), stream=True
+    )
+    t_anext = asyncio.create_task(anext(gen_run))
+    await asyncio.wait_for(cls_1.started.wait(), timeout=2.0)
+    await asyncio.sleep(0.02)
+    t_anext.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await t_anext
+    await gen_run.aclose()
+
+    screen_gate_1.set()
+    gen_run_y = gate_1.generate_content_async(
+        _req([_user("hours"), fc_run, _user("my tight chest")]), stream=True
+    )
+    first_em = await anext(gen_run_y)
+    assert first_em.partial is True
+    await gen_run_y.aclose()
+    await scr_1.aclose()
+    await asyncio.sleep(0.01)
+    assert set(asyncio.all_tasks()) - baseline == set()
+
+    # 2. Over-limit screening wait (pending anext cancel + post-yield aclose).
+    screen_gate_2 = asyncio.Event()
+    cls_2 = ConfigurableClassifier(gate=screen_gate_2)
+    t2 = VoiceTurnState(turn=1)
+    t2.session_state = {}
+    gate_2, _t2, _h2, scr_2 = _make_gate(
+        ScriptedLlm(model="fake-voice", steps=[]),
+        settings=_settings(voice_max_turns=1),
+        turn=t2,
+        classifier=cls_2,
+    )
+    gen_lim = gate_2.generate_content_async(_req([_user("over limit")]), stream=True)
+    t_lim = asyncio.create_task(anext(gen_lim))
+    await asyncio.wait_for(cls_2.started.wait(), timeout=2.0)
+    await asyncio.sleep(0.02)
+    t_lim.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await t_lim
+    await gen_lim.aclose()
+
+    screen_gate_2.set()
+    gen_lim_y = gate_2.generate_content_async(
+        _req([_user("over limit"), _model("x"), _user("over limit two")]), stream=True
+    )
+    first_lim = await anext(gen_lim_y)
+    assert first_lim.partial is True
+    await gen_lim_y.aclose()
+    await scr_2.aclose()
+    await asyncio.sleep(0.01)
+    assert set(asyncio.all_tasks()) - baseline == set()
+
+    # Helper for model-streaming paths (3: medical-advice retry, 4: tool result, 5: resume).
+    async def _exercise_model_stream_close(
+        *,
+        gate: VoiceTurnGate,
+        req_pending: LlmRequest,
+        req_yield: LlmRequest,
+        model_gate: asyncio.Event,
+        model_started: asyncio.Event,
+        model_cancelled: asyncio.Event,
+    ) -> None:
+        # Cancel while waiting for first chunk.
+        model_gate.clear()
+        model_started.clear()
+        model_cancelled.clear()
+        gen_p = gate.generate_content_async(req_pending, stream=True)
+        task_p = asyncio.create_task(anext(gen_p))
+        await asyncio.wait_for(model_started.wait(), timeout=2.0)
+        await asyncio.sleep(0.02)
+        task_p.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task_p
+        await gen_p.aclose()
+        assert model_cancelled.is_set()
+
+        # Close via aclose() after yielding first chunk.
+        model_started.clear()
+        model_cancelled.clear()
+        model_gate.set()
+        gen_y = gate.generate_content_async(req_yield, stream=True)
+        first_chunk = await anext(gen_y)
+        assert first_chunk.partial is True
+        await gen_y.aclose()
+        assert model_cancelled.is_set()
+
+    # 3. Medical-advice retry (pending anext cancel + post-yield aclose on retry model).
+    retry_gate = asyncio.Event()
+    retry_started = asyncio.Event()
+    retry_cancelled = asyncio.Event()
+
+    async def _med_retry_gen(
+        _req: LlmRequest, _tools: list[dict[str, Any]]
+    ) -> AsyncGenerator[LlmResponse]:
+        retry_started.set()
+        try:
+            await retry_gate.wait()
+            yield text_response("Cannot advise ", partial=True)
+            await asyncio.sleep(5.0)
+            yield text_response("further.", partial=False)
+        finally:
+            retry_cancelled.set()
+
+    cls_med = ConfigurableClassifier(
+        default=ClassifierDecision(is_active_emergency=False, is_medical_advice=True)
+    )
+    inner_med = ScriptedLlm(
+        model="fake-voice",
+        steps=[
+            lambda _r, _t: text_response("discarded 1", partial=False),
+            _med_retry_gen,
+            lambda _r, _t: text_response("discarded 2", partial=False),
+            _med_retry_gen,
+        ],
+    )
+    gate_3, _t3, _h3, scr_3 = _make_gate(inner_med, classifier=cls_med)
+    await _exercise_model_stream_close(
+        gate=gate_3,
+        req_pending=_req([_user("should I take ibuprofen?")]),
+        req_yield=_req([_user("should I take ibuprofen?"), _model("x"), _user("what dose?")]),
+        model_gate=retry_gate,
+        model_started=retry_started,
+        model_cancelled=retry_cancelled,
+    )
+    await scr_3.aclose()
+    await asyncio.sleep(0.01)
+    assert set(asyncio.all_tasks()) - baseline == set()
+
+    # 4. Model stream for a tool result (pending anext cancel + post-yield aclose).
+    tool_gate = asyncio.Event()
+    tool_started = asyncio.Event()
+    tool_cancelled = asyncio.Event()
+
+    async def _tool_model_gen(
+        _req: LlmRequest, _tools: list[dict[str, Any]]
+    ) -> AsyncGenerator[LlmResponse]:
+        tool_started.set()
+        try:
+            await tool_gate.wait()
+            yield text_response("Parking is ", partial=True)
+            await asyncio.sleep(5.0)
+            yield text_response("in Lot B.", partial=False)
+        finally:
+            tool_cancelled.set()
+
+    inner_tool = ScriptedLlm(model="fake-voice", steps=[_tool_model_gen, _tool_model_gen])
+    gate_4, _t4, _h4, scr_4 = _make_gate(inner_tool)
+    fr_info = types.Content(
+        role="user",
+        parts=[
+            types.Part(
+                function_response=types.FunctionResponse(
+                    id="r1", name="get_clinic_info", response={"status": "ok"}
+                )
+            )
+        ],
+    )
+    await _exercise_model_stream_close(
+        gate=gate_4,
+        req_pending=_req([_user("parking"), fc_run, fr_info]),
+        req_yield=_req([_user("parking"), fc_run, fr_info]),
+        model_gate=tool_gate,
+        model_started=tool_started,
+        model_cancelled=tool_cancelled,
+    )
+    await scr_4.aclose()
+    await asyncio.sleep(0.01)
+    assert set(asyncio.all_tasks()) - baseline == set()
+
+    # 5. Model stream for a resume (pending anext cancel + post-yield aclose).
+    res_gate = asyncio.Event()
+    res_started = asyncio.Event()
+    res_cancelled = asyncio.Event()
+
+    async def _resume_model_gen(
+        _req: LlmRequest, _tools: list[dict[str, Any]]
+    ) -> AsyncGenerator[LlmResponse]:
+        res_started.set()
+        try:
+            await res_gate.wait()
+            yield text_response("As I said ", partial=True)
+            await asyncio.sleep(5.0)
+            yield text_response("we open at eight.", partial=False)
+        finally:
+            res_cancelled.set()
+
+    inner_res = ScriptedLlm(model="fake-voice", steps=[_resume_model_gen, _resume_model_gen])
+    gate_5, t5, _h5, scr_5 = _make_gate(inner_res)
+    req_res = _req([_user("hours"), _model("We open"), _user(t5.resume_marker)])
+    await _exercise_model_stream_close(
+        gate=gate_5,
+        req_pending=req_res,
+        req_yield=req_res,
+        model_gate=res_gate,
+        model_started=res_started,
+        model_cancelled=res_cancelled,
+    )
+    await scr_5.aclose()
+    await asyncio.sleep(0.01)
+    assert set(asyncio.all_tasks()) - baseline == set()
