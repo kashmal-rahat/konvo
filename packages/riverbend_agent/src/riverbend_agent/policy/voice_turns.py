@@ -362,14 +362,24 @@ class VoiceTurnState:
         self._consumed_this_turn = True
 
     def fail_turn(self, *, spoke: bool) -> None:
-        """Handle a turn ending in an apology, restoring a saved readback only for D10."""
+        """Handle a turn ending in an apology, restoring the readback only under D10.
+
+        ``spoke`` must be True if the gate released any model words or any function call
+        during this turn (tool fillers only play after a function call is released, so
+        ``spoke=False`` means only "One moment, please." and the apology were spoken).
+        When the caller answered YES, nothing was consumed, and ``spoke`` is False, the
+        saved readback is restored with ``reask_used=True`` so only a plain repeated yes
+        is accepted on the next turn. Otherwise the readback is removed.
+        """
         if (
             self._last_reply is SpokenReply.YES
             and not self._consumed_this_turn
             and not spoke
             and self._saved_readback is not None
         ):
-            self._readback = copy.copy(self._saved_readback)
+            restored = copy.copy(self._saved_readback)
+            restored.reask_used = True
+            self._readback = restored
         else:
             self._readback = None
         self._saved_readback = None

@@ -465,6 +465,75 @@ def test_voice_turn_state_fail_turn_after_yes_other_consumed_and_spoke() -> None
     assert t4.readback_status(ReadbackKind.ACTION, "pa1") is ReadbackStatus.NOT_HEARD
 
 
+def test_fail_turn_with_released_tool_call_blocks_repeated_yes_for_action_and_lookup() -> None:
+    # Action readback: played -> "yes" -> fail_turn(spoke=True) -> "yes" -> NOT_HEARD
+    action_turn = VoiceTurnState()
+    action_turn.offer_readback(
+        ReadbackKind.ACTION,
+        "pa1",
+        "Book Visit. Is that right, yes or no?",
+        reply_id=1,
+        action_type=PendingActionType.BOOK,
+    )
+    action_turn.mark_played(1)
+    assert action_turn.begin_turn("yes", is_new=True) is TurnVerdict.CONTINUE
+    assert action_turn.readback_status(ReadbackKind.ACTION, "pa1") is ReadbackStatus.CONFIRMED
+    action_turn.fail_turn(spoke=True)
+    assert action_turn.begin_turn("yes", is_new=True) is TurnVerdict.CONTINUE
+    assert action_turn.readback_status(ReadbackKind.ACTION, "pa1") is ReadbackStatus.NOT_HEARD
+
+    # Lookup readback: played -> "yes" -> fail_turn(spoke=True) -> "yes" -> NOT_HEARD and blocked
+    lookup_turn = VoiceTurnState()
+    key = lookup_key(name="Alex Chen", dob="1988-04-12")
+    lookup_turn.offer_readback(
+        ReadbackKind.LOOKUP,
+        key,
+        "I have Alex Chen, born April 12th, 1988. Is that right, yes or no?",
+        reply_id=1,
+    )
+    lookup_turn.mark_played(1)
+    assert lookup_turn.begin_turn("yes", is_new=True) is TurnVerdict.CONTINUE
+    assert lookup_turn.readback_status(ReadbackKind.LOOKUP, key) is ReadbackStatus.CONFIRMED
+    lookup_turn.fail_turn(spoke=True)
+    assert lookup_turn.begin_turn("yes", is_new=True) is TurnVerdict.CONTINUE
+    assert lookup_turn.readback_status(ReadbackKind.LOOKUP, key) is ReadbackStatus.NOT_HEARD
+    decision = check_lookup_allowed(lookup_turn, code=None, name="Alex Chen", dob="1988-04-12")
+    assert decision.allowed is False
+    assert decision.reason == "lookup_readback_required"
+
+
+def test_fail_turn_restore_accepts_only_plain_yes_and_rejects_unclear_without_reask() -> None:
+    # Played readback -> "yes" -> fail_turn(spoke=False) -> "right" rejects without re-asking
+    unclear_turn = VoiceTurnState()
+    unclear_turn.offer_readback(
+        ReadbackKind.ACTION,
+        "pa1",
+        "Book Visit. Is that right, yes or no?",
+        reply_id=1,
+        action_type=PendingActionType.BOOK,
+    )
+    unclear_turn.mark_played(1)
+    assert unclear_turn.begin_turn("yes", is_new=True) is TurnVerdict.CONTINUE
+    unclear_turn.fail_turn(spoke=False)
+    assert unclear_turn.begin_turn("right", is_new=True) is TurnVerdict.CONTINUE
+    assert unclear_turn.readback_status(ReadbackKind.ACTION, "pa1") is ReadbackStatus.REJECTED
+
+    # Same opening -> "yes" again still confirms (D10)
+    yes_turn = VoiceTurnState()
+    yes_turn.offer_readback(
+        ReadbackKind.ACTION,
+        "pa1",
+        "Book Visit. Is that right, yes or no?",
+        reply_id=1,
+        action_type=PendingActionType.BOOK,
+    )
+    yes_turn.mark_played(1)
+    assert yes_turn.begin_turn("yes", is_new=True) is TurnVerdict.CONTINUE
+    yes_turn.fail_turn(spoke=False)
+    assert yes_turn.begin_turn("yes", is_new=True) is TurnVerdict.CONTINUE
+    assert yes_turn.readback_status(ReadbackKind.ACTION, "pa1") is ReadbackStatus.CONFIRMED
+
+
 def test_voice_turn_state_yes_one_turn_after_accepted_uncommitted_readback_is_not_heard() -> None:
     turn = VoiceTurnState()
     turn.offer_readback(
