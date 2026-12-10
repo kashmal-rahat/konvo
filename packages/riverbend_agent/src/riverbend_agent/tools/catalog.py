@@ -25,7 +25,7 @@ from riverbend_contracts import ClinicInfoTopic, CreateHandoffRequest, ErrorCode
 ToolFunc = Callable[..., Awaitable[dict[str, Any]]]
 
 
-def build_catalog_tools(deps: ToolDependencies) -> list[ToolFunc]:
+def build_catalog_tools(deps: ToolDependencies) -> list[ToolFunc]:  # noqa: C901, PLR0915
     """Create list_appointment_types, check_insurance, get_clinic_info, request_staff_handoff."""
 
     async def list_appointment_types(tool_context: ToolContext) -> dict[str, Any]:

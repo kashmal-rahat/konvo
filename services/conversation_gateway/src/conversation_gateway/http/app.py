@@ -302,7 +302,7 @@ async def _open_chat_session(gw: GatewayContainer, response: Response) -> ChatSe
     )
 
 
-def create_app(
+def create_app(  # noqa: C901, PLR0915
     settings: GatewaySettings,
     *,
     container: GatewayContainer | None = None,

@@ -34,6 +34,9 @@ export default tseslint.config(
       "no-eval": "error",
       "no-implied-eval": "error",
       "no-new-func": "error",
+      // Same limits as Ruff's C901 and PLR0915 in pyproject.toml.
+      complexity: ["error", 12],
+      "max-statements": ["error", 50],
     },
   },
   {
@@ -43,6 +46,8 @@ export default tseslint.config(
   {
     files: ["tests/**/*.ts", "playwright/**/*.ts"],
     rules: {
+      complexity: "off",
+      "max-statements": "off",
       "@typescript-eslint/no-non-null-assertion": "off",
       "@typescript-eslint/no-unsafe-assignment": "off",
       "@typescript-eslint/no-unsafe-member-access": "off",

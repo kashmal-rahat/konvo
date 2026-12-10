@@ -115,6 +115,7 @@ Batch related small changes and run one Level 3 check before deploying them toge
 * **Typed state only:** Access ADK session state exclusively via `riverbend_agent/state.py` accessors. Use `temp:` prefix for per-turn ephemeral data.
 * **Structured tool outputs:** Tools return typed `{status, ...}` dicts, never prose or stack traces.
 * **Zero PII leakage:** Never put patient name, DOB, or confirmation codes in URLs, query strings, logs, OTel span attributes, or metric labels.
+* **Finished as written:** Bring code to a maintainable standard within its own milestone; never plan a refactor for later. Functions do one job, names are clear, logic isn't duplicated, and existing helpers are reused. Put new voice code in focused modules instead of growing large files such as `http/app.py`, `chat/service.py` and `riverbend-chat-widget.ts`. Split code where it makes it easier to read, not just to meet a number. Ruff and ESLint cap each function at complexity 12 and 50 statements (tests, evals and spikes are exempt); the existing exemptions are for Part 1 functions, so don't add new ones.
 * **Git hygiene:** Small, atomic Conventional Commits (`feat:`, `fix:`, `test:`, `infra:`, `docs:`). Never commit secrets or `.env`.
 
 ---

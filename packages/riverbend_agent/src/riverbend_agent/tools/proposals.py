@@ -39,7 +39,7 @@ from riverbend_contracts import AppointmentStatus, AppointmentSummary, ErrorCode
 ToolFunc = Callable[..., Awaitable[dict[str, Any]]]
 
 
-def build_proposal_tools(deps: ToolDependencies) -> list[ToolFunc]:
+def build_proposal_tools(deps: ToolDependencies) -> list[ToolFunc]:  # noqa: C901, PLR0915
     """Create all five propose_* tools for two-phase commit readbacks."""
 
     async def propose_booking(

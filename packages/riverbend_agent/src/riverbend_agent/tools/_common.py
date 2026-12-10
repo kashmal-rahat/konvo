@@ -189,7 +189,7 @@ def resolve_verification_token(
     return entry.token
 
 
-def map_api_error(
+def map_api_error(  # noqa: C901
     exc: Exception,
     *,
     state: WritableState | None = None,

@@ -737,7 +737,7 @@ class ChatService:
             outcome=outcome_meta,
         )
 
-    async def stream_text_turn(
+    async def stream_text_turn(  # noqa: C901
         self,
         *,
         ctx: TurnRequestContext,
