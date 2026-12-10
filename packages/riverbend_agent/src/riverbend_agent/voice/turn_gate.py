@@ -252,7 +252,7 @@ class VoiceTurnGate(BaseLlm):
     _last_turn_prior_count: int | None = PrivateAttr(default=None)
     _last_code_reply: _LastCodeReply | None = PrivateAttr(default=None)
     _turn_started_at: float | None = PrivateAttr(default=None)
-    _released_fn_call_this_turn: bool = PrivateAttr(default=False)
+    _released_output_this_turn: bool = PrivateAttr(default=False)
 
     def __init__(
         self,
@@ -372,7 +372,7 @@ class VoiceTurnGate(BaseLlm):
         )
 
     def _fail_before_output(self) -> LlmResponse:
-        self._turn.fail_turn(spoke=self._released_fn_call_this_turn)
+        self._turn.fail_turn(spoke=self._released_output_this_turn)
         self._last_turn_prior_count = None
         return self._emit_fixed(_LastCodeReply(text=VOICE_TROUBLE_MESSAGE))
 
@@ -559,6 +559,7 @@ class VoiceTurnGate(BaseLlm):
     def _start_emergency_during_tool(self, text: str, request_started: float) -> LlmResponse:
         self._turn.begin_turn(text, is_new=True)
         self._turn_started_at = request_started
+        self._released_output_this_turn = False
         self._last_turn_prior_count = None
         if self._turn.turn > self._settings.voice_max_turns:
             self._hooks.on_turn_limit()
@@ -581,7 +582,7 @@ class VoiceTurnGate(BaseLlm):
         verdict = self._turn.begin_turn(text, is_new=is_new)
         if is_new:
             self._turn_started_at = ctx.request_started
-            self._released_fn_call_this_turn = False
+            self._released_output_this_turn = False
             self._last_turn_prior_count = ctx.classified.prior_caller_text_count
 
         over_limit = self._turn.turn > self._settings.voice_max_turns
@@ -766,10 +767,12 @@ class VoiceTurnGate(BaseLlm):
         self._last_code_reply = None
         prefix = state.pop_unheard_response()
         if prefix is not None:
+            self._released_output_this_turn = True
             out.append(prefix)
         safe = state.redactor.feed(text)
         if safe:
             state.released_any = True
+            self._released_output_this_turn = True
             state.spoken_parts.append(safe)
             out.append(_partial_text_response(safe))
         return out
@@ -779,13 +782,15 @@ class VoiceTurnGate(BaseLlm):
         self._last_code_reply = None
         prefix = state.pop_unheard_response()
         if prefix is not None:
+            self._released_output_this_turn = True
             out.append(prefix)
         flushed = state.redactor.flush()
         if flushed:
             state.released_any = True
+            self._released_output_this_turn = True
             state.spoken_parts.append(flushed)
             out.append(_partial_text_response(flushed))
-        self._released_fn_call_this_turn = True
+        self._released_output_this_turn = True
         self._hooks.on_tool_requested()
         out.append(call_resp)
         self._record_spoken_times("".join(state.spoken_parts))
@@ -795,10 +800,12 @@ class VoiceTurnGate(BaseLlm):
         out: list[LlmResponse] = []
         prefix = state.pop_unheard_response()
         if prefix is not None:
+            self._released_output_this_turn = True
             out.append(prefix)
         flushed = state.redactor.flush()
         if flushed:
             self._last_code_reply = None
+            self._released_output_this_turn = True
             state.spoken_parts.append(flushed)
             out.append(_partial_text_response(flushed))
         self._record_spoken_times("".join(state.spoken_parts))
@@ -812,6 +819,7 @@ class VoiceTurnGate(BaseLlm):
         out: list[LlmResponse] = []
         prefix = state.pop_unheard_response()
         if prefix is not None:
+            self._released_output_this_turn = True
             out.append(prefix)
         out.append(self._fail_before_output())
         return out

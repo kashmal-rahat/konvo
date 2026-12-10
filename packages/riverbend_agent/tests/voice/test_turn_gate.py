@@ -965,3 +965,45 @@ async def test_resume_re_registers_readback_and_outcome_and_noop_hooks_and_verte
     assert _joined_text(em_over) == VOICE_EMERGENCY_MESSAGE
     assert hooks.turn_limit_count >= 1
     await screener.aclose()
+
+
+async def test_d10_model_text_before_resume_timeout_disallows_repeated_yes() -> None:
+    """Fix 1: Model text released earlier in turn sets spoke=True on resume timeout."""
+
+    async def _hang(_r: LlmRequest, _t: list[dict[str, Any]]) -> LlmResponse:
+        await asyncio.sleep(2.0)
+        return text_response("never", partial=False)
+
+    inner = ScriptedLlm(
+        model="fake-voice",
+        steps=[
+            # Turn answers "yes" with text only (single token flushed at _DONE too).
+            lambda _r, _t: text_response("Checking.", partial=False),
+            # Resume call then times out before output.
+            _hang,
+        ],
+    )
+    cfg = _settings(
+        voice_first_token_timeout_seconds=0.05,
+        voice_fallback_first_token_timeout_seconds=0.1,
+        voice_reply_deadline_seconds=0.12,
+    )
+    turn = VoiceTurnState()
+    turn.session_state = {}
+    turn.offer_readback(ReadbackKind.ACTION, "pa-1", "Booking readback.", 1, PendingActionType.BOOK)
+    turn.mark_played(1)
+    gate, turn, _hooks, screener = _make_gate(inner, settings=cfg, turn=turn)
+
+    r1 = await _collect(gate, _req([_user("yes")]))
+    assert _joined_text(r1) == "Checking."
+
+    apology = await _collect(
+        gate,
+        _req([_user("yes"), _model("Checking."), _user(turn.resume_marker)]),
+    )
+    assert _joined_text(apology) == VOICE_TROUBLE_MESSAGE
+
+    # Because model words were released earlier in the turn, D10 must NOT restore readback.
+    turn.begin_turn("yes", is_new=True)
+    assert turn.readback_status(ReadbackKind.ACTION, "pa-1").value != "confirmed"
+    await screener.aclose()

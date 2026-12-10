@@ -718,6 +718,90 @@ async def test_d10_apology_preserves_yes_without_tool_but_not_after_released_too
         await h3.stop()
 
 
+async def test_d10_model_text_then_resume_apology_forces_reread_before_commit() -> None:
+    """Fix 1 (live): Model text + resume timeout forces re-readback before next yes commits."""
+
+    async def _hang(_r: LlmRequest, _t: list[dict[str, Any]]) -> LlmResponse:
+        await asyncio.sleep(2.0)
+        return text_response("never")
+
+    llm = ScriptedLlm(
+        model="fake-voice",
+        steps=[
+            lambda _r, _t: call_response(
+                "find_available_slots",
+                {"type_id": "follow-up", "date_from": "2026-12-03", "date_to": "2026-12-03"},
+                "c-avail",
+            ),
+            lambda _r, _t: text_response("Thursday at 8 AM is open."),
+            lambda _r, t: call_response(
+                "propose_booking",
+                {
+                    "slot_ref": _last_response(t, "find_available_slots")["slots"][0]["slot_ref"],
+                    "patient_name": "Jordan Ellis",
+                    "patient_dob": "1987-03-04",
+                },
+                "c-prop",
+            ),
+            # Caller says "yes" -> model replies with text only (no tool call).
+            lambda _r, _t: text_response("Let me check that for you."),
+            # Resume marker -> model times out -> apology.
+            _hang,
+            # Next "yes" -> model calls commit -> blocked (readback_required) -> code re-reads!
+            lambda _r, t: call_response(
+                "commit_pending_action",
+                {"pending_action_id": _last_response(t, "propose_booking")["pending_action_id"]},
+                "c-commit-blocked",
+            ),
+            # Final "yes" after fresh readback commits once!
+            lambda _r, t: call_response(
+                "commit_pending_action",
+                {"pending_action_id": _last_response(t, "propose_booking")["pending_action_id"]},
+                "c-commit-ok",
+            ),
+        ],
+    )
+    h = await build_voice_harness(
+        text_model=llm,
+        settings_overrides={
+            "voice_first_token_timeout_seconds": 0.05,
+            "voice_fallback_first_token_timeout_seconds": 0.1,
+            "voice_reply_deadline_seconds": 0.12,
+        },
+    )
+    await h.start()
+    try:
+        await h.say_and_wait("Follow-up on December 3rd.")
+        await h.say_and_wait("Jordan Ellis, March 4th, 1987.")
+
+        model_reply = await h.say_and_wait("Yes.")
+        assert model_reply == "Let me check that for you."
+        assert len(h.appointments) == 0
+
+        # Resume marker arrives -> model times out -> apology.
+        tc_apology = asyncio.create_task(
+            h.wait_for_event(lambda ev: bool(ev.turn_complete), timeout=5.0)
+        )
+        await asyncio.sleep(0)
+        h.send_resume_marker()
+        await tc_apology
+        assert h.spoken_outputs[-1] == VOICE_TROUBLE_MESSAGE
+        assert len(h.appointments) == 0
+
+        # Next "yes" must be blocked with readback_required and re-read the details.
+        reread = await h.say_and_wait("Yes.")
+        assert len(h.appointments) == 0
+        assert "Jordan Ellis" in reread
+        assert "Is that right, yes or no?" in reread
+
+        # Final "yes" after fresh played readback commits once.
+        committed = await h.say_and_wait("Yes.")
+        assert len(h.appointments) == 1
+        assert "You're booked:" in committed
+    finally:
+        await h.stop()
+
+
 async def test_spike4_regressions_a_c_d_and_e() -> None:
     """AC 14: Spike 4 scenarios A, C, D (D1/D2/D3), and E pass as regression tests."""
 
