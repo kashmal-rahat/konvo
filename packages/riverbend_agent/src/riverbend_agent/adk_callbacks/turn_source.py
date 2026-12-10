@@ -48,6 +48,10 @@ class TurnSource(Protocol):
         """Check whether the caller is currently speaking at commit time."""
         ...
 
+    def on_commit_allowed(self) -> None:
+        """Run channel-specific cleanup once the commit gate allows execution."""
+        ...
+
 
 class WebTurnSource:
     """Default TurnSource reading Part 1 web-chat session events and temp state unchanged."""
@@ -81,6 +85,9 @@ class WebTurnSource:
     def check_still_speaking(self) -> GuardDecision:
         """Web chat has no live speech onset."""
         return GuardDecision(allowed=True)
+
+    def on_commit_allowed(self) -> None:
+        """No-op for web chat."""
 
 
 class VoiceTurnSource:
@@ -132,7 +139,7 @@ class VoiceTurnSource:
             )
         return GuardDecision(allowed=True)
 
-    def consume_readback(self) -> None:
+    def on_commit_allowed(self) -> None:
         """Consume the confirmed action readback once the commit gate allows execution."""
         self._turn.consume_readback()
 

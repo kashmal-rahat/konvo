@@ -14,7 +14,6 @@ from opentelemetry import metrics
 from riverbend_agent.adk_callbacks.turn_source import (
     DEFAULT_WEB_TURN_SOURCE,
     TurnSource,
-    VoiceTurnSource,
 )
 from riverbend_agent.clock import Clock
 from riverbend_agent.pending import PendingActionSealer
@@ -311,8 +310,7 @@ def _commit_gate(
         sealer=sealer,
     )
     if commit_decision.allowed:
-        if isinstance(turn_source, VoiceTurnSource):
-            turn_source.consume_readback()
+        turn_source.on_commit_allowed()
         return None
     if commit_decision.clear_pending:
         set_pending_action(tool_context.state, None)

@@ -1105,3 +1105,81 @@ async def test_deadline_while_screening_pending_returns_apology_and_calls_fail_t
     assert verdict.value == "continue"
     assert turn.readback_status(ReadbackKind.ACTION, "pa-1").value == "rejected"
     await screener.aclose()
+
+
+def test_before_tool_calls_turn_source_on_commit_allowed_unconditionally() -> None:
+    """Fix 4: before_tool calls turn_source.on_commit_allowed() on any TurnSource implementation."""
+    from datetime import date
+    from types import SimpleNamespace
+
+    from google.adk.tools.tool_context import ToolContext
+
+    from riverbend_agent.adk_callbacks.before_tool import make_before_tool_callback
+    from riverbend_agent.adk_callbacks.turn_source import VoiceTurnSource, WebTurnSource
+    from riverbend_agent.pending import PendingActionSealer, create_book_pending_action
+    from riverbend_agent.policy.guards import ConfirmationSignal, GuardDecision
+    from riverbend_agent.policy.voice_turns import ReadbackStatus
+    from riverbend_agent.state import ReadableState, WritableState, set_pending_action
+    from riverbend_contracts import AppointmentTypeId
+
+    class _CustomTurnSource:
+        def __init__(self) -> None:
+            self.commit_allowed_calls = 0
+
+        def prepare(self, state: WritableState) -> None:
+            _ = state
+
+        def patient_texts(self, tool_context: ToolContext) -> list[str]:
+            _ = tool_context
+            return []
+
+        def confirmation(self, state: ReadableState, pending_action_id: str) -> ConfirmationSignal:
+            _ = state, pending_action_id
+            return ConfirmationSignal.from_spoken(ReadbackStatus.CONFIRMED, "yes")
+
+        def check_lookup(self, args: dict[str, Any]) -> GuardDecision:
+            _ = args
+            return GuardDecision(allowed=True)
+
+        def check_still_speaking(self) -> GuardDecision:
+            return GuardDecision(allowed=True)
+
+        def on_commit_allowed(self) -> None:
+            self.commit_allowed_calls += 1
+
+    clock = FixedClock(FROZEN_NOW)
+    sealer = PendingActionSealer(TEST_KEY)
+    state: dict[str, Any] = {}
+    pending = create_book_pending_action(
+        slot_id="slot-1",
+        type_id=AppointmentTypeId.FOLLOW_UP,
+        type_name="Follow-up Visit",
+        starts_at=FROZEN_NOW,
+        ends_at=FROZEN_NOW,
+        display_time="Tue Dec 1, 2026, 9:00 AM MST",
+        patient_name="Jordan Ellis",
+        patient_dob=date(1987, 3, 4),
+        sealer=sealer,
+        now=FROZEN_NOW,
+        proposed_at_turn=1,
+    )
+    set_pending_action(state, pending)
+
+    custom = _CustomTurnSource()
+    cb = make_before_tool_callback(clock=clock, sealer=sealer, turn_source=custom)
+    tool = SimpleNamespace(name="commit_pending_action")
+    tool_ctx = SimpleNamespace(state=state, session=SimpleNamespace(events=[]))
+    assert callable(cb)
+    res = cb(tool, {"pending_action_id": pending.pending_action_id}, tool_ctx)  # type: ignore[arg-type]
+    assert res is None
+    assert custom.commit_allowed_calls == 1
+
+    # WebTurnSource.on_commit_allowed is a no-op; VoiceTurnSource consumes the readback.
+    WebTurnSource().on_commit_allowed()
+    turn = VoiceTurnState()
+    turn.offer_readback(ReadbackKind.ACTION, "pa-1", "Readback.", 1, PendingActionType.BOOK)
+    turn.mark_played(1)
+    turn.begin_turn("yes", is_new=True)
+    assert turn.readback_status(ReadbackKind.ACTION, "pa-1") is ReadbackStatus.CONFIRMED
+    VoiceTurnSource(turn, RecordingVoiceHooks()).on_commit_allowed()
+    assert turn.readback_status(ReadbackKind.ACTION, "pa-1") is ReadbackStatus.NOT_HEARD
