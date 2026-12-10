@@ -19,7 +19,8 @@ Update this file at the end of every milestone session before committing.
 | M10 | Single-project GCP infrastructure (Terraform), security & OTel/SLOs | Complete | `7fa5699` | 2026-11-28 |
 | M11 | Release docs, transcripts, test results & final CI | Complete (CI pending push) | `25cdfe7` | 2026-11-29 |
 | V1 | Part 2: voice spikes, ADR-012 & plan docs | Complete | `9ef1ff4` | 2026-12-10 |
-| V2.1 | Part 2: spoken-turn rules, readbacks & spoken wording | Complete (Level 2 local; CI pending PR) | `6c6d891` | 2026-12-11 |
+| V2.1 | Part 2: spoken-turn rules, readbacks & spoken wording | Complete | `ae69a78` | 2026-12-11 |
+| V2.2 | Part 2: voice agent, `TurnSource` & `VoiceTurnGate` | Complete (Level 2 local; CI pending PR) | `69d7780` | 2026-12-11 |
 
 ## Decisions Made During Build
 
@@ -436,6 +437,20 @@ Update this file at the end of every milestone session before committing.
       * `uv run pytest -m "not integration and not eval"`: `988 passed, 20 deselected, 1 warning in 28.61s`
       * `make typecheck`: `Success: no issues found in 195 source files`
       * `make lint`: `Resolved 140 packages in 1ms`, `All checks passed!`, `256 files already formatted`, `Contracts: 7 kept, 0 broken.`, `actionlint`, `eslint .` (all passed).
+* **2026-12-11 (V2.2 complete at Level 2 local — branch `feat/voice-v2-2-turn-gate`, not pushed):**
+  * **Settings, `TurnSource`, resilience & shared metrics:**
+    * Added all 13 V2.2 voice settings from `docs/plans/voice/README.md` §5.6 to `AgentSettings` (`config.py`), `set_turn_count` to `state.py`, and `fallback_first_token_timeout_seconds: float | None = None` to `CircuitBreakerLlm` (`resilience.py`, applied on both primary failover and while the breaker is open, leaving text chat unchanged when `None`).
+    * Moved the Part 1 screening, abuse-cap, and unoffered-time OTel counters into shared `adk_callbacks/metrics.py` so `before_agent.py`, `before_model.py`, `audit.py`, and `voice/turn_gate.py` report to the same single OTel instruments.
+    * Added `adk_callbacks/turn_source.py` (`TurnSource` protocol, `WebTurnSource`, `VoiceTurnSource`) and wired `turn_source` into `make_before_tool_callback` (`before_tool.py`): `prepare`, pre-lookup readback gate for `verify_patient`, `caller_still_speaking` check before commit, `consume_readback` on allowed voice commits, and extended the `status="blocked"` branch for `readback_required`, `caller_still_speaking`, `lookup_readback_required`, and `code_not_understood`.
+    * Owner-approved addition outside `V2.2.md`: added `riverbend_agent/voice/turn_gate.py` and `adk_callbacks/turn_source.py` to the safety-critical paths list in `AGENTS.md` §5.
+  * **Voice package (`riverbend_agent/voice/`):**
+    * Added `hooks.py` (`VoiceTurnHooks` + `NoopVoiceTurnHooks`), `vertex.py` (`vertex_client_kwargs` returning `enterprise=True`, `project`, `location` with zero Google env vars required, F35), `screening.py` (`VoiceTurnScreener` caching one shielded task per exact text across gate and future held-turn wrapper, with `aclose()` at call end), `history.py` (`repair_tool_order`, `clean_markers_for_model`, `classify_request`, function-response indexing), `callbacks.py` (`build_voice_callbacks`: voice `before_agent`, shared `before_tool` + `on_tool_started`, shared `after_tool`/`on_tool_error`, no `before_model` or `after_agent`), `turn_gate.py` (`VoiceTurnGate` with `aclosing` on every nested async generator, parallel screening + buffered model stream, code-spoken readbacks/outcomes, D8 emergency-during-tool handling, D10 `fail_turn(spoke=...)`, single-call trimming preserving `thought_signature`, `StreamingOutputRedactor`, and `detect_unoffered_times`), and `agent.py` (`VoiceAgentServices`, `build_voice_text_model`, `build_voice_agent` sharing `_build_shared_agent_parts` with `build_agent`).
+    * Added reusable importable test fakes in `packages/riverbend_agent/tests/voice/` (`fakes.py`, `harness.py`) and 35 tests across `test_history.py` (5), `test_turn_gate.py` (13), and `test_voice_agent_live.py` (17) proving all 18 acceptance criteria and failure edge cases with fakes only (zero GCP calls).
+  * **Verification (Level 2 local, actual outputs; Python-only, Vitest and Playwright skipped per `AGENTS.md` §5):**
+    * `uv run pytest -m "not integration and not eval"`: **1023 passed, 20 deselected** (`1022` passed in sandbox + `1` passed outside sandbox for `test_client_hard_timeout_on_slow_drip_server`, which binds a local TCP socket); `riverbend_agent` branch coverage **95%** (`94.86%`; `100%` on `voice/agent.py`, `voice/hooks.py`, `voice/screening.py`, `voice/vertex.py`; `98%` on `voice/callbacks.py`; `92%` on `voice/history.py` and `voice/turn_gate.py`; `99%` on `adk_callbacks/before_tool.py`).
+    * `make typecheck`: `Success: no issues found in 210 source files`.
+    * `make lint`: `uv lock --check` (`Resolved 140 packages`), `ruff check .` (`All checks passed!`), `ruff format --check .` (`271 files already formatted`), `lint-imports` (`Contracts: 7 kept, 0 broken.`), `actionlint`, `eslint .` (all passed).
+    * Full CI integration/coverage/security run pending PR push.
 
 ## Known Issues & Open Blockers
 
@@ -456,4 +471,4 @@ Update this file at the end of every milestone session before committing.
 
 ## Next Step
 
-* **Part 2 (voice):** V1 and V2.1 are complete (V2.1 verified locally at Level 2 on `feat/voice-v2-1-turn-rules`, pending PR and CI). Next: **V2.2** ([docs/plans/voice/V2.2.md](plans/voice/V2.2.md)), `VoiceTurnGate`, `TurnSource`, and the voice agent under `run_live`.
+* **Part 2 (voice):** V1, V2.1 (merged on `main` at `ae69a78`), and V2.2 (verified locally at Level 2 on `feat/voice-v2-2-turn-gate`, pending PR and CI) are complete. Next: **V2.5** ([docs/plans/voice/V2.5.md](plans/voice/V2.5.md)), Spike 6 on real Vertex AI (get owner approval before running paid calls).

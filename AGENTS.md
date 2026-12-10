@@ -105,7 +105,7 @@ Match the depth of checking to the stage of the work. CI (`.github/workflows/ci.
 
 **A Part 2 milestone is done** when Level 2 passes locally and the full CI run on its pull request is green. It doesn't need a local Level 3 run unless it deploys or is the V7 release.
 
-**Safety-critical paths** follow the same rule: they may be pushed to a feature branch after Level 2, but are never merged without green CI. These paths are the commit gate and pending actions (`policy/guards.py`, `pending.py`, the button-commit path), redaction (`policy/redaction.py` and its callers), emergency and medical-advice screening, verification and lockout, idempotency, session locking, the access-code gate, and anything that changes an invariant in §7.
+**Safety-critical paths** follow the same rule: they may be pushed to a feature branch after Level 2, but are never merged without green CI. These paths are the commit gate and pending actions (`policy/guards.py`, `pending.py`, the button-commit path), the voice turn gate and turn source (`riverbend_agent/voice/turn_gate.py`, `adk_callbacks/turn_source.py`), redaction (`policy/redaction.py` and its callers), emergency and medical-advice screening, verification and lockout, idempotency, session locking, the access-code gate, and anything that changes an invariant in §7.
 
 Batch related small changes and run one Level 3 check before deploying them together, rather than a full check per commit.
 
