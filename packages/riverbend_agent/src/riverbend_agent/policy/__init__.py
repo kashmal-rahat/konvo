@@ -43,6 +43,17 @@ from riverbend_agent.policy.screening import (
     matches_tier2_ambiguous_symptom,
     screen_user_input,
 )
+from riverbend_agent.policy.spoken import (
+    action_readback,
+    identity_texts,
+    lookup_readback,
+    outcome_text,
+    speak_code,
+    speak_date,
+    speak_times,
+    spell,
+    spelled_words,
+)
 from riverbend_agent.policy.time_detector import TimeDetectionResult, detect_unoffered_times
 from riverbend_agent.policy.voice_messages import (
     VOICE_EMERGENCY_MESSAGE,
@@ -94,6 +105,7 @@ __all__ = [
     "TimeDetectionResult",
     "TurnVerdict",
     "VoiceTurnState",
+    "action_readback",
     "check_commit_allowed",
     "check_identity_from_patient",
     "check_llm_call_limit",
@@ -104,13 +116,21 @@ __all__ = [
     "classify_spoken_reply",
     "detect_unoffered_times",
     "format_session_limit_message",
+    "identity_texts",
     "is_strict_affirmation",
     "lookup_key",
+    "lookup_readback",
     "matches_tier1_acute_crisis",
     "matches_tier2_ambiguous_symptom",
+    "outcome_text",
     "parse_iso_date",
     "redact_output",
     "redact_pii_for_logs",
     "screen_user_input",
     "should_clear_stale_pending_action",
+    "speak_code",
+    "speak_date",
+    "speak_times",
+    "spell",
+    "spelled_words",
 ]
