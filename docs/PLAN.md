@@ -392,6 +392,8 @@ The tools take only what they need. Patient data passes as arguments and stays o
   - `Idempotency-Key`s on API mutations remain a second line of defence.
 
 ### 5.6 Part 2 readiness: what voice will reuse unchanged
+
+> **Part 2 decisions (2026-12-10):** the voice design is fixed in [ADR-012](adr/ADR-012-voice-cascade-spikes.md), based on spikes 4 and 5. Where this section differs (the `voice-worker` service, telephony, the `before_model_callback` reliance), ADR-012 wins: v1 is a browser microphone on a `conversation-gateway` WebSocket route, cascade only.
 - `riverbend_agent` in full: tools, `policy/` functions, state, API client, core instructions. ADK docs say Python model callbacks also run in `run_live`, seeing transcriptions in speech-to-speech mode. We still don't **depend** on that for safety:
   - Every guardrail is a pure `policy/` function.
   - The voice pipeline calls those functions from its own hooks: the final user transcript, and a `LiveEgress` wrapper that screens and redacts text before TTS. `LiveEgress` is the hook ADK documents for cascade mode.
