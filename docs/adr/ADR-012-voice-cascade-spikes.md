@@ -1,6 +1,6 @@
-# ADR-012: Part 2 Voice Cascade Spikes — Live Behaviour and Real Latency
+# ADR-012: Part 2 Voice Design — Cascade Spikes and Decisions
 
-* **Status:** Proposed (spike evidence recorded; the design choices below await owner approval)
+* **Status:** Accepted (owner decisions 2026-12-10, based on spikes 4 and 5)
 * **Date:** 2026-12-10
 * **Deciders:** Project Owner, Engineering
 * **Related Docs:** [ADR-003](ADR-003-cascade-live-callbacks.md), [ADR-004](ADR-004-agent-model-choice.md), [ADR-005](ADR-005-gemini-location.md), `docs/PLAN.md` §5.6, [ADK Cascade](https://adk.dev/live/architectures/cascade/index.md)
@@ -377,17 +377,46 @@ Other observations from the same run:
 
 </details>
 
-## Implications for the Voice Design (proposed; owner approval pending)
+## Decision Outcome (owner decisions 2026-12-10)
 
-1. **Keep the cascade.** With Flash-Lite, direct replies reach the top of the target range. Speech-to-speech is not needed to meet it (it was not measured).
-2. **Voice runs on `gemini-3.5-flash-lite`.** Flash was too slow and too variable for voice in this window, consistent with Part 1's 4.4–5.5 s p50. The fallback becomes `gemini-3.8-flash` (slow but answering). Text chat is unchanged (ADR-004). A voice eval run on Flash-Lite is needed, because the M9 record covers Flash.
-3. **A filler phrase at tool start.** The model's tool call arrives about 2 s after end of speech; a pre-synthesised filler played then brings first audio on tool turns to about 2.0–2.5 s instead of about 4 s.
-4. **TTS on `global` by default.** `us` was not faster and returned `429` on most calls, suggesting a low regional quota. Each cascade model gets its own location setting so `us` can be chosen when US ML processing is required (ADR-005); AGENTS invariant 8's "Part 2 Live models run in `GCP_REGION`" wording applies to speech-to-speech only and needs updating.
-5. **STT:** `language_codes=["en-US"]`; keep the 500 ms silence (shorter would split more turns, especially dates and spelled names).
-6. **Per-turn hook:** `VoiceTurnGate` around the circuit-breaker model, plus a per-call `VoiceTurnState` read by the commit gate through the `ConfirmationSignal` port (PLAN §5.6). The instant crisis-phrase match runs *before* the model so the emergency path makes no model call; only the classifier and Model Armor run alongside the model.
-7. **Hold the caller's turn during tool calls** using the F2 rule, in a thin wrapper around STT.
-8. **Do not use `before_model_callback` for the LLM-call cap in voice**; enforce it in `VoiceTurnGate`.
-9. **A spoken yes after a readback needs the readback finished without interruption and a widget playback acknowledgement**, because the heard estimate is server-side only.
+### Architecture and models
+
+1. **Channel:** a microphone button in the existing widget, streaming 16 kHz PCM up and 24 kHz PCM down over a WebSocket route in `conversation-gateway`, behind `VOICE_ENABLED` (off by default). Same origin, so the session cookie, access code, Origin check and rate limits apply unchanged.
+2. **Cascade** (`CascadeLive`: STT → the same `LlmAgent` built with `Channel.VOICE` → TTS), isolated behind a small `VoicePipeline` interface.
+3. **Voice text model:** `gemini-3.5-flash-lite` as main, with the circuit breaker falling back to `gemini-3.8-flash` on `429` or first-token timeout. Text chat is unchanged (ADR-004). Voice gets its own eval run on Flash-Lite.
+4. **STT:** `gemini-3.5-transcribe-live` with `language_codes=["en-US"]` and the default 500 ms end-of-speech silence. **TTS:** `gemini-3.8-flash-lite-tts`.
+5. **Locations:** all three voice models on `global` by default, each with its own location setting so `us` can be chosen when US ML processing is required (ADR-005). AGENTS invariant 8 is reworded: `GCP_REGION` applies to speech-to-speech Live models, not the cascade.
+6. **ADK stays on 2.15.1** for voice v1; an upgrade is a separate PR that re-runs spikes 4 and 5.
+7. **Latency target:** end of caller speech → first agent audio (a filler counts on tool turns) **≤ 2.5 s p50 and ≤ 4 s p95**, measured server-side per turn from the STT final transcript and client-side in the widget, reported from the voice eval run and the deployed service.
+
+### Per-turn safety hook
+
+8. **`VoiceTurnGate`** wraps the circuit-breaker model inside `CascadeLive` and is the per-turn hook. A per-call **`VoiceTurnState`** holds the caller's last words, the turn count and the per-turn LLM-call count; the commit gate reads it through the `ConfirmationSignal` port (PLAN §5.6). The LLM-call cap moves out of `before_model_callback` for voice (spike 4, C).
+9. **Screening order:** the instant crisis-phrase match runs **before** the model, so the 911/988 path never makes a model call. The Flash-Lite classifier and Model Armor run alongside the model, and all model output (text and tool calls) is held until they pass. Invariant 7 is reworded to cover the voice path.
+10. **Caller turns during a tool call are held** by a thin wrapper around STT until the reply to the tool result has finished playing or was interrupted (spike 4, F2).
+11. **The commit gate stays in `before_tool_callback`** (spike 4, A).
+
+### Confirmation and mishearing
+
+12. **Spoken yes:** a yes word (yes, yeah, yep, sure, correct, okay) optionally followed by a short polite tail (thank you, please, go ahead, that's right). Anything containing no, wait, but, actually, change or a date is rejected. "Uh-huh" / "mm-hmm" get one re-ask ("Please say yes or no."). A bare "thanks" is never a yes.
+13. **Readback:** a yes counts only as the next turn after a readback that finished without interruption **and** whose audio the widget reports as fully played. An interrupted readback keeps the pending action but must be read back again before a yes can commit.
+14. **Identity:** before `verify_patient`, the agent reads back the name (spelled if the caller spelled it) and the date of birth in full and gets a yes, so a mishearing is caught before it can count toward lockout. After one failed verification it asks the caller to spell the last name.
+
+### Turn-taking, limits and data
+
+15. **Tool filler:** a small pool of phrases per kind of tool (lookups, insurance, writes), synthesised once at startup and cached; our code picks one at random when a tool call starts, never repeating the last one. The model is not involved.
+16. **Silence:** 8 s after the agent's turn: "Are you still there?". After a further 8 s: a closing line, then the call ends. Silence while a tool runs does not count. The 15-minute idle logoff is unchanged.
+17. **Sessions:** a call reuses the browser's access-code-gated chat session for auth, rate limits and lockout identity, but runs in its **own ADK session**; history and verification do not carry over from text chat.
+18. **Limits:** 10 minutes per call with a spoken warning at 9; at most 4 concurrent calls per Cloud Run instance (over that, the widget suggests typing); per browser session, 3 calls and 20 audio minutes a day. The call holds the session lock and renews its lease while open; each spoken turn keeps the 30 s cap.
+19. **Audio storage:** none. Caller and agent audio are never stored (`save_live_model_audio_to_session` off); transcripts are text in the ADK session with the same log redaction as text chat.
+
+### Testing, delivery and scope
+
+20. **Tests:** push CI runs deterministic tests through the real `CascadeLive` and `run_live` with fake STT/TTS and the scripted LLM, plus a WebSocket contract test. A live voice eval with synthetic audio on Vertex runs manually (like `make evals`) and writes to `test-results/`.
+21. **Transcripts and demo:** `transcripts/voice/` comes from scripted synthetic-audio calls; the 3–5 minute demo is the owner's screen recording against the deployed widget, from a script, linked from the README.
+22. **Workflow:** seven pull requests in order — (1) spikes, ADR-012 and plan docs; (2) agent core: `VoiceTurnGate`, `VoiceTurnState`, `ConfirmationSignal`, spoken-yes matcher; (3) voice pipeline: held turns, filler pool, silence, limits, fake-audio tests; (4) gateway WebSocket route behind `VOICE_ENABLED`; (5) widget microphone, playback and playback acknowledgement; (6) config and Terraform; (7) voice evals, `transcripts/voice/`, `docs/VOICE.md`, demo and `test-results/`. No tag or branch protection is added for the Part 1 commit (owner decision); it stays in `main`'s history.
+23. **Remaining unknowns are spiked before PR 3:** the cause of the Flash-Lite end-to-end timeouts (per-turn error and `429` logging), the real `CircuitBreakerLlm` inside `CascadeLive`, latency from Cloud Run once deployed (with owner approval), and audio cost from billing after the voice eval run.
+24. **Out of scope for v1** (listed in `docs/VOICE.md`): telephony (Twilio or LiveKit SIP, with a separate voice service as the scale-out path) and languages other than English.
 
 ## Not Covered
 
@@ -399,5 +428,5 @@ Other observations from the same run:
 
 ## Consequences
 
-* **Good:** the cascade keeps every Part 1 guardrail in tested code and meets the latency target on direct replies with Flash-Lite; the remaining risks are named and testable.
+* **Good:** the cascade keeps every Part 1 guardrail in tested code and meets the latency target on direct replies with Flash-Lite; tool turns meet it with the filler; the remaining risks are named and have a spike planned.
 * **Bad:** voice and text run on different main models, so voice needs its own eval record; tool turns depend on a filler phrase to feel responsive; regional TTS quota and the unexplained timeouts need follow-up before a demo.

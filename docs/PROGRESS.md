@@ -18,6 +18,7 @@ Update this file at the end of every milestone session before committing.
 | M9 | Live evaluation suite & eval report | Complete | `1467f51` | 2026-11-29 |
 | M10 | Single-project GCP infrastructure (Terraform), security & OTel/SLOs | Complete | `7fa5699` | 2026-11-28 |
 | M11 | Release docs, transcripts, test results & final CI | Complete (CI pending push) | `25cdfe7` | 2026-11-29 |
+| V1 | Part 2: voice spikes, ADR-012 & plan docs | Complete | `9ef1ff4` | 2026-12-10 |
 
 ## Decisions Made During Build
 
@@ -437,5 +438,4 @@ Update this file at the end of every milestone session before committing.
 
 ## Next Step
 
-* **Owner, before submitting:** (1) push `m11-release-docs`, merge to `main`, and confirm CI is fully green on the final commit; (2) run one live chat on the demo behind the access code (book, then cancel) and record the result here; (3) make the repository public; (4) share the access code separately; (5) write the short write-up; (6) ask the reviewers how to share the AI threads (`ai-threads/README.md` currently explains the strategy only).
-* **After review:** Part 2 (voice channel).
+* **Part 2 (voice):** the design is fixed in [ADR-012](adr/ADR-012-voice-cascade-spikes.md) (owner decisions 2026-12-10) and split into milestones V1–V7 in `docs/MILESTONES.md`. V1 (spikes 4 and 5, ADR-012, plan docs) is complete. Next: V2, the agent core for voice.

@@ -395,3 +395,52 @@ M1 (Repo, Seed, Contracts, CI)
   * Level 3 (`AGENTS.md` §5): `make test`, `make security`, the CI unit and integration commands twice each, and `make lint` last;
   * the fresh-clone run above;
   * the pre-public sweep.
+
+---
+
+# Part 2 — Voice (one pull request per milestone)
+
+Design and owner decisions: [ADR-012](adr/ADR-012-voice-cascade-spikes.md). Every milestone lands as its own pull request into `main` with a clear description, keeps CI green, and keeps the Part 1 text interface working. Test levels follow `AGENTS.md` §5; the commit gate, screening and redaction changes in V2 and V3 are safety-critical paths and get Level 3 before they are pushed.
+
+```text
+V1 (Spikes, ADR-012, plan docs)
+ └── V2 (Agent core: VoiceTurnGate, VoiceTurnState, ConfirmationSignal, spoken yes)
+      └── V2.5 (Spike 6: timeouts, CircuitBreakerLlm in CascadeLive)
+           └── V3 (Voice pipeline: held turns, filler pool, silence, limits)
+                └── V4 (Gateway WebSocket route behind VOICE_ENABLED)
+                     └── V5 (Widget microphone, playback, playback ack)
+                          └── V6 (Config & Terraform)
+                               └── V7 (Voice evals, transcripts/voice, VOICE.md, demo, test-results)
+```
+
+## V1 — Voice Spikes, ADR-012 and Plan Docs
+* **Scope:** spikes 4 (offline `CascadeLive` behaviour) and 5 (real latency), ADR-012 with the owner's decisions, and the matching updates to `AGENTS.md`, `docs/PLAN.md` §5.6, this file and `docs/PROGRESS.md`. No production code.
+* **Acceptance:** ADR-012 holds the spikes' actual output; every decision in it is reflected where `AGENTS.md` and PLAN previously said otherwise; CI green.
+
+## V2 — Agent Core for Voice
+* **Scope (`packages/riverbend_agent`):** `VoiceTurnState` (per call: caller's last words, turn count, per-turn LLM calls, readback status); `VoiceTurnGate` (`BaseLlm` wrapper around the circuit-breaker model: crisis-phrase match before any model call, classifier and Model Armor alongside the model with all output held until they pass, fixed 911/988 reply with no model call, turn cap, LLM-call cap); a `ConfirmationSignal` port the commit gate reads, with text and voice implementations; the spoken-yes matcher (yes word plus polite tail, one re-ask on "uh-huh"/"mm-hmm"); readback-before-verify and voice dates/codes in `instructions/channel/voice.md`. Pure logic stays in `policy/` with no ADK imports.
+* **Acceptance:** the Part 1 test suite passes unchanged; the commit gate blocks a voice yes unless it follows an uninterrupted, acknowledged readback; emergency phrases never reach the model; the spoken-yes matcher accepts and rejects the ADR-012 lists.
+* **Tests:** unit tests for every `policy/` rule; `run_live` component tests with fake STT/TTS and the scripted LLM (spike 4 scenarios A, C, D, E as regression tests).
+
+## V2.5 — Spike 6: Remaining Unknowns
+* **Scope:** extend spike 5 to log per-turn errors and `429`s separately and find the cause of the Flash-Lite end-to-end timeouts; run the real `CircuitBreakerLlm` inside `CascadeLive` (Flash-Lite → Flash). Results go into ADR-012. Latency from Cloud Run and audio cost are measured later, in V6 and V7.
+
+## V3 — Voice Pipeline
+* **Scope:** the `VoicePipeline` interface and its cascade implementation: `GeminiSTT` (`en-US`), `GeminiTTS`, per-model location settings, clients created once per process; the STT wrapper that holds caller turns during tool calls until the post-tool reply ends (spike 4, F2); the tool-filler pool (per tool kind, synthesised once, random without immediate repeat); silence handling (8 s prompt, 8 s more then close; tool time excluded); call limits (10 min with a warning at 9, per-turn 30 s cap).
+* **Acceptance:** with audio mocked, a booking, a reschedule and an insurance question complete end to end through `run_live`; held turns keep history well formed; barge-in, silence and limits behave as specified.
+
+## V4 — Gateway WebSocket Route
+* **Scope:** a voice WebSocket route in `conversation-gateway` behind `VOICE_ENABLED` (default off): same-origin cookie, access-code session and Origin check; 16 kHz PCM up, 24 kHz PCM down; a message for the widget's playback acknowledgement; its own ADK session per call; session-lock lease renewed while the call is open; at most 4 calls per instance; 3 calls and 20 audio minutes per browser session per day; no audio stored; PII-safe logs and OTel attributes.
+* **Acceptance:** text chat endpoints and tests are unchanged; the route refuses without a valid session or when disabled; limits and lease renewal are tested.
+* **Tests:** WebSocket contract tests; component tests with the fake pipeline.
+
+## V5 — Widget Microphone
+* **Scope:** a microphone button in the Lit widget (getUserMedia with echo cancellation, 16 kHz capture, 24 kHz playback), barge-in by stopping playback on caller speech, the playback acknowledgement for readbacks, live captions from transcripts, busy and error states, and WCAG 2.2 AA for the new controls.
+* **Acceptance:** text chat works unchanged; Vitest and Playwright cover the voice states with a fake audio stream.
+
+## V6 — Config and Terraform
+* **Scope:** voice settings in config and Terraform (`VOICE_ENABLED`, model and location per stage, limits), Cloud Run settings for WebSockets and concurrency; deploy with owner approval; measure latency from Cloud Run with the spike 5 harness.
+
+## V7 — Voice Release
+* **Scope:** the live voice eval (synthetic audio, Vertex, run manually) with results in `test-results/`; `transcripts/voice/` from scripted synthetic calls; `docs/VOICE.md` (architecture, provider choices, latency against the ≤ 2.5 s p50 / ≤ 4 s p95 target, known limitations, out of scope: telephony and non-English); the owner's 3–5 minute demo recording linked from the README; audio cost from billing.
+* **Acceptance:** every Part 2 deliverable in the brief maps to a file; CI green on `main`.
