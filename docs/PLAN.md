@@ -391,27 +391,25 @@ The tools take only what they need. Patient data passes as arguments and stays o
   - Why not the advisory lock: Python's `hash()` of a `str` is randomised per process, so different Cloud Run instances wouldn't agree on the key. `pg_try_advisory_xact_lock` also returns immediately instead of waiting, and holds a transaction for the whole turn.
   - `Idempotency-Key`s on API mutations remain a second line of defence.
 
-### 5.6 Part 2 readiness: what voice will reuse unchanged
+### 5.6 Part 2 readiness: what voice reuses unchanged
 
-> **Part 2 decisions (2026-12-10):** the voice design is fixed in [ADR-012](adr/ADR-012-voice-cascade-spikes.md), based on spikes 4 and 5. Where this section differs (the `voice-worker` service, telephony, the `before_model_callback` reliance), ADR-012 wins: v1 is a browser microphone on a `conversation-gateway` WebSocket route, cascade only.
-- `riverbend_agent` in full: tools, `policy/` functions, state, API client, core instructions. ADK docs say Python model callbacks also run in `run_live`, seeing transcriptions in speech-to-speech mode. We still don't **depend** on that for safety:
-  - Every guardrail is a pure `policy/` function.
-  - The voice pipeline calls those functions from its own hooks: the final user transcript, and a `LiveEgress` wrapper that screens and redacts text before TTS. `LiveEgress` is the hook ADK documents for cascade mode.
-  - Whether the inner text model in `CascadeLive` fires `before_model_callback`/`after_model_callback` is not documented. The Phase 0 prototype tests it.
+> **Part 2 decisions (2026-12-10):** the voice design is fixed in [ADR-012](adr/ADR-012-voice-cascade-spikes.md) (including owner decisions D1–D10) and detailed in [docs/plans/voice/README.md](plans/voice/README.md). V1 is a browser microphone in the existing widget over a `conversation-gateway` WebSocket route (`VOICE_ENABLED`, default `false`), cascade only; telephony (`voice-worker` with LiveKit + SIP or Twilio) and non-English languages are out of scope for v1.
+- `riverbend_agent` in full: all 12 tools, `policy/` functions, typed state, `SchedulingApiClient`, `InstructionProvider` (split into `base_instruction` and `render_context`), and `core.md`. Safety never depends on `before_agent_callback` or `before_model_callback` firing per turn under `run_live` (ADR-003, ADR-012 spike 4):
+  - Every guardrail is a pure `policy/` function with zero ADK imports.
+  - `VoiceTurnGate` wraps the voice `CircuitBreakerLlm` inside `CascadeLive` as the per-turn hook: it counts turns in `VoiceTurnState`, injects fresh `render_context(...)` on every request, runs acute crisis matching before any model call, runs the classifier and Model Armor alongside the model while holding all output until screening passes, enforces the turn and LLM-call caps, and redacts streamed text with `StreamingOutputRedactor`.
+  - The tool gates (`before_tool_callback`) stay shared: verification, offered-slot, identity (prepared via `identity_texts`), lookup readback (`check_lookup_allowed`), and two-phase commit (`check_commit_allowed` via `ConfirmationSignal.from_spoken`).
 - Voice adds:
-  - a `voice.md` channel profile: short sentences, no markdown, confirmation codes read in groups with the NATO alphabet, dates spoken in full
-  - a spoken-affirmation path in the commit gate, through a `ConfirmationSignal` port that each channel implements
-  - a `voice-worker` service: Cloud Run with LiveKit + SIP, or a Twilio Media Streams WebSocket, running `runner.run_live()`
+  - a rewritten `voice.md` channel profile: one or two short sentences, no markdown or lists, spoken times/dates, and code-spoken readbacks/outcomes
+  - pure spoken-turn rules in `policy/voice_turns.py`, `policy/spoken.py`, `policy/dates.py`, and `policy/voice_messages.py`: `classify_spoken_reply` (D9), `VoiceTurnState` with playback-acknowledged readbacks and trouble-apology retry (D10), lookup readbacks for both name+DOB and confirmation codes (D4), and code-worded readbacks and commit outcomes
+  - `VoicePipeline` in `riverbend_agent/voice/` (`GeminiSTT` `en-US`, `GeminiTTS`, `HeldTurnIngress` with immediate emergency screening per D8, `TaggedEgress`, startup-synthesised phrase bank, silence and duration limits)
+  - a same-origin WebSocket route in `conversation-gateway` behind `VOICE_ENABLED` (reusing the browser session cookie, access-code gate, Origin check, lockout identity and renewed session lock, with its own ADK session per call and per-session plus 300-minute global daily caps per D6)
 - Built-in choices that make voice easy:
   - Confirmation codes use Crockford base32, which has no `I/L/O/U`, so they are easy to say and hear.
   - Tools are fast (under 1 s) and blocking-safe.
   - No tool depends on the UI.
-- Part 1 commitments that keep both voice options open:
-  - Cascade: reuse the same `Agent` with `model=CascadeLive(...)`. This is the recommended default.
-  - Speech-to-speech: build a second `LlmAgent` on `gemini-3.8-live` from the same tools and `policy/` functions. Guardrails there can only screen transcriptions.
-- Two voice-specific constraints are recorded now so they aren't designed around later:
-  - Live audio can't pause for an interactive confirmation, so the spoken yes goes through the `ConfirmationSignal` port and the affirmation matcher.
-  - **Live API session resumption is incompatible with zero data retention** (Google's ZDR guidance). Part 2 either accepts that trade-off explicitly or reconnects with ADK's session history instead.
+- Two voice-specific constraints:
+  - During a voice call, typing, slot buttons and the Confirm button are disabled (D5); a spoken yes after a fully played readback is the only way to confirm.
+  - **Audio is never stored** (`save_live_model_audio_to_session` off), and Live API session resumption is not used (incompatible with zero data retention); transcripts are text in the ADK session with the same redaction and 30-day retention purge as text chat.
 
 ### 5.7 Resilience and degraded mode
 - **Timeout budgets per turn:**
