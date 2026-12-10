@@ -15,3 +15,4 @@ Architecture Decision Records (`ADR-001` onward) are recorded here using the MAD
 | [ADR-009](ADR-009-pending-action-pii-sealing.md) | Seal `PendingAction` Booking Patient Data with AES-256-GCM | Accepted | M5 |
 | [ADR-010](ADR-010-scheduling-api-iam-only-ingress.md) | Protect `scheduling-api` with Cloud Run IAM Instead of Internal-Only Ingress | Accepted (live verified in M10) | M10 |
 | [ADR-011](ADR-011-shared-chat-access-code.md) | Gate the Public Chat with a Shared Access Code | Accepted (implemented in M8.5; live verified in M10) | M8.5 |
+| [ADR-012](ADR-012-voice-cascade-spikes.md) | Part 2 Voice Cascade Spikes — Live Behaviour and Real Latency | Proposed (spike evidence recorded; design awaits owner approval) | Part 2 |
