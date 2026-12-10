@@ -156,30 +156,46 @@ Pure Python, held in memory for one call, never stored or logged. Fields holding
 
 ```python
 class SpokenReply(StrEnum):
-    YES = "yes"; UNCLEAR = "unclear"; OTHER = "other"
+    YES = "yes"
+    UNCLEAR = "unclear"
+    OTHER = "other"
+
 
 class ReadbackKind(StrEnum):
-    ACTION = "action"      # key = pending_action_id
-    LOOKUP = "lookup"      # key = lookup_key(...)
+    ACTION = "action"  # key = pending_action_id
+    LOOKUP = "lookup"  # key = lookup_key(...)
+
 
 class ReadbackStatus(StrEnum):
-    CONFIRMED = "confirmed"; NOT_HEARD = "not_heard"; REJECTED = "rejected"
+    CONFIRMED = "confirmed"
+    NOT_HEARD = "not_heard"
+    REJECTED = "rejected"
+
 
 class TurnVerdict(StrEnum):
-    CONTINUE = "continue"; REASK = "reask"
+    CONTINUE = "continue"
+    REASK = "reask"
+
 
 class VoiceTurnState:
-    turn: int                      # caller turns so far
-    caller_text: str               # all of the current turn
-    caller_texts: list[str]        # one entry per turn
-    llm_calls: int                 # in the current turn
+    turn: int  # caller turns so far
+    caller_text: str  # all of the current turn
+    caller_texts: list[str]  # one entry per turn
+    llm_calls: int  # in the current turn
     session_state: ReadableState | None
-    resume_marker: str             # random per call, see V3.1
+    resume_marker: str  # random per call, see V3.1
+
     def begin_turn(self, text: str, *, is_new: bool) -> TurnVerdict: ...
-    def offer_readback(self, kind: ReadbackKind, key: str, text: str, reply_id: int,
-                       action_type: PendingActionType | None = None) -> None: ...
-    def readback_text(self, kind: ReadbackKind, key: str) -> str | None: ...   # any offered earlier
-    def set_outcome(self, text: str, reply_id: int | None) -> None: ...   # None: not spoken yet
+    def offer_readback(
+        self,
+        kind: ReadbackKind,
+        key: str,
+        text: str,
+        reply_id: int,
+        action_type: PendingActionType | None = None,
+    ) -> None: ...
+    def readback_text(self, kind: ReadbackKind, key: str) -> str | None: ...  # any offered earlier
+    def set_outcome(self, text: str, reply_id: int | None) -> None: ...  # None: not spoken yet
     def take_unheard_outcome(self, reply_id: int) -> str | None: ...
     def mark_played(self, reply_id: int) -> None: ...
     def suspend_readback(self) -> None: ...
@@ -221,17 +237,19 @@ def build_voice_agent(settings: AgentSettings, *, turn: VoiceTurnState, hooks: V
 ```python
 @dataclass(frozen=True)
 class VoiceCallContext:
-    user_id: str               # browser chat session id
-    call_id: str               # ADK session id: "voice-" + uuid4 hex
+    user_id: str  # browser chat session id
+    call_id: str  # ADK session id: "voice-" + uuid4 hex
     client_ip_hash: str
     session_ref_hash: str
-    max_seconds: int           # already reduced to what the limits allow
+    max_seconds: int  # already reduced to what the limits allow
+
 
 class VoicePipeline(Protocol):
-    def events(self) -> AsyncIterator[VoiceEvent]: ...   # ends after CallEnded
-    def send_audio(self, pcm: bytes) -> None: ...        # 16 kHz PCM16LE mono
+    def events(self) -> AsyncIterator[VoiceEvent]: ...  # ends after CallEnded
+    def send_audio(self, pcm: bytes) -> None: ...  # 16 kHz PCM16LE mono
     def playback_done(self, reply_id: int) -> None: ...
     def request_end(self, reason: EndReason) -> None: ...  # idempotent
+
 
 class VoicePipelineFactory(Protocol):
     async def start_call(self, call: VoiceCallContext) -> VoicePipeline: ...
