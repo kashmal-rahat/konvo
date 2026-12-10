@@ -383,40 +383,57 @@ Other observations from the same run:
 
 1. **Channel:** a microphone button in the existing widget, streaming 16 kHz PCM up and 24 kHz PCM down over a WebSocket route in `conversation-gateway`, behind `VOICE_ENABLED` (off by default). Same origin, so the session cookie, access code, Origin check and rate limits apply unchanged.
 2. **Cascade** (`CascadeLive`: STT → the same `LlmAgent` built with `Channel.VOICE` → TTS), isolated behind a small `VoicePipeline` interface.
-3. **Voice text model:** `gemini-3.5-flash-lite` as main, with the circuit breaker falling back to `gemini-3.8-flash` on `429` or first-token timeout. Text chat is unchanged (ADR-004). Voice gets its own eval run on Flash-Lite.
+3. **Voice text model:** `gemini-3.5-flash-lite` as main, with the circuit breaker falling back to `gemini-3.8-flash` on `429` or first-token timeout. Text chat is unchanged (ADR-004). Voice gets its own eval run on Flash-Lite. *(Extended by D1 below: 3 s first-token wait for Flash-Lite, "One moment, please.", and an apology at ~10 s.)*
 4. **STT:** `gemini-3.5-transcribe-live` with `language_codes=["en-US"]` and the default 500 ms end-of-speech silence. **TTS:** `gemini-3.8-flash-lite-tts`.
 5. **Locations:** all three voice models on `global` by default, each with its own location setting so `us` can be chosen when US ML processing is required (ADR-005). AGENTS invariant 8 is reworded: `GCP_REGION` applies to speech-to-speech Live models, not the cascade.
 6. **ADK stays on 2.15.1** for voice v1; an upgrade is a separate PR that re-runs spikes 4 and 5.
-7. **Latency target:** end of caller speech → first agent audio (a filler counts on tool turns) **≤ 2.5 s p50 and ≤ 4 s p95**, measured server-side per turn from the STT final transcript and client-side in the widget, reported from the voice eval run and the deployed service.
+7. **Latency target:** end of caller speech → first agent audio (a filler counts on tool turns) **≤ 2.5 s p50 and ≤ 4 s p95**, measured server-side per turn from the STT final transcript and client-side in the widget, reported from the voice eval run and the deployed service. *(Note: the server figure starts at the STT final, so only figures that start at the end of speech are compared with the target; see `docs/plans/voice/V3.2.md` §5.)*
 
 ### Per-turn safety hook
 
 8. **`VoiceTurnGate`** wraps the circuit-breaker model inside `CascadeLive` and is the per-turn hook. A per-call **`VoiceTurnState`** holds the caller's last words, the turn count and the per-turn LLM-call count; the commit gate reads it through the `ConfirmationSignal` port (PLAN §5.6). The LLM-call cap moves out of `before_model_callback` for voice (spike 4, C).
 9. **Screening order:** the instant crisis-phrase match runs **before** the model, so the 911/988 path never makes a model call. The Flash-Lite classifier and Model Armor run alongside the model, and all model output (text and tool calls) is held until they pass. Invariant 7 is reworded to cover the voice path.
-10. **Caller turns during a tool call are held** by a thin wrapper around STT until the reply to the tool result has finished playing or was interrupted (spike 4, F2).
+10. **Caller turns during a tool call are held** by a thin wrapper around STT until the reply to the tool result has finished playing or was interrupted (spike 4, F2). *(Changed by D8 below: held turns are screened at once, and emergencies interrupt everything while a write in progress still finishes.)*
 11. **The commit gate stays in `before_tool_callback`** (spike 4, A).
 
 ### Confirmation and mishearing
 
-12. **Spoken yes:** a yes word (yes, yeah, yep, sure, correct, okay) optionally followed by a short polite tail (thank you, please, go ahead, that's right). Anything containing no, wait, but, actually, change or a date is rejected. "Uh-huh" / "mm-hmm" get one re-ask ("Please say yes or no."). A bare "thanks" is never a yes.
-13. **Readback:** a yes counts only as the next turn after a readback that finished without interruption **and** whose audio the widget reports as fully played. An interrupted readback keeps the pending action but must be read back again before a yes can commit.
-14. **Identity:** before `verify_patient`, the agent reads back the name (spelled if the caller spelled it) and the date of birth in full and gets a yes, so a mishearing is caught before it can count toward lockout. After one failed verification it asks the caller to spell the last name.
+12. **Spoken yes:** a yes word (yes, yeah, yep, sure, correct, okay) optionally followed by a short polite tail (thank you, please, go ahead, that's right). Anything containing no, wait, but, actually, change or a date is rejected. "Uh-huh" / "mm-hmm" get one re-ask ("Please say yes or no."). A bare "thanks" is never a yes. *(Changed by D9 below: a yes word where everything else said also agrees, with action verbs matching the proposal, and any agreement without a yes word gets one re-ask.)*
+13. **Readback:** a yes counts only as the next turn after a readback that finished without interruption **and** whose audio the widget reports as fully played. An interrupted readback keeps the pending action but must be read back again before a yes can commit. *(Extended by D10 below: a yes repeated after the trouble apology counts if the first answer was a yes to a fully played readback and only the apology and "One moment, please." were spoken since.)*
+14. **Identity:** before `verify_patient`, the agent reads back the name (spelled if the caller spelled it) and the date of birth in full and gets a yes, so a mishearing is caught before it can count toward lockout. After one failed verification it asks the caller to spell the last name. *(Extended by D4 below: confirmation codes are also read back before lookup.)*
 
 ### Turn-taking, limits and data
 
 15. **Tool filler:** a small pool of phrases per kind of tool (lookups, insurance, writes), synthesised once at startup and cached; our code picks one at random when a tool call starts, never repeating the last one. The model is not involved.
 16. **Silence:** 8 s after the agent's turn: "Are you still there?". After a further 8 s: a closing line, then the call ends. Silence while a tool runs does not count. The 15-minute idle logoff is unchanged.
 17. **Sessions:** a call reuses the browser's access-code-gated chat session for auth, rate limits and lockout identity, but runs in its **own ADK session**; history and verification do not carry over from text chat.
-18. **Limits:** 10 minutes per call with a spoken warning at 9; at most 4 concurrent calls per Cloud Run instance (over that, the widget suggests typing); per browser session, 3 calls and 20 audio minutes a day. The call holds the session lock and renews its lease while open; each spoken turn keeps the 30 s cap.
+18. **Limits:** 10 minutes per call with a spoken warning at 9; at most 4 concurrent calls per Cloud Run instance (over that, the widget suggests typing); per browser session, 3 calls and 20 audio minutes a day. The call holds the session lock and renews its lease while open; each spoken turn keeps the 30 s cap. *(Extended by D6 below: a total daily cap on voice minutes across all sessions, 300 by default.)*
 19. **Audio storage:** none. Caller and agent audio are never stored (`save_live_model_audio_to_session` off); transcripts are text in the ADK session with the same log redaction as text chat.
 
 ### Testing, delivery and scope
 
 20. **Tests:** push CI runs deterministic tests through the real `CascadeLive` and `run_live` with fake STT/TTS and the scripted LLM, plus a WebSocket contract test. A live voice eval with synthetic audio on Vertex runs manually (like `make evals`) and writes to `test-results/`.
 21. **Transcripts and demo:** `transcripts/voice/` comes from scripted synthetic-audio calls; the 3–5 minute demo is the owner's screen recording against the deployed widget, from a script, linked from the README.
-22. **Workflow:** seven pull requests in order — (1) spikes, ADR-012 and plan docs; (2) agent core: `VoiceTurnGate`, `VoiceTurnState`, `ConfirmationSignal`, spoken-yes matcher; (3) voice pipeline: held turns, filler pool, silence, limits, fake-audio tests; (4) gateway WebSocket route behind `VOICE_ENABLED`; (5) widget microphone, playback and playback acknowledgement; (6) config and Terraform; (7) voice evals, `transcripts/voice/`, `docs/VOICE.md`, demo and `test-results/`. No tag or branch protection is added for the Part 1 commit (owner decision); it stays in `main`'s history.
+22. **Workflow:** seven pull requests in order — (1) spikes, ADR-012 and plan docs; (2) agent core: `VoiceTurnGate`, `VoiceTurnState`, `ConfirmationSignal`, spoken-yes matcher; (3) voice pipeline: held turns, filler pool, silence, limits, fake-audio tests; (4) gateway WebSocket route behind `VOICE_ENABLED`; (5) widget microphone, playback and playback acknowledgement; (6) config and Terraform; (7) voice evals, `transcripts/voice/`, `docs/VOICE.md`, demo and `test-results/`. No tag or branch protection is added for the Part 1 commit (owner decision); it stays in `main`'s history. *(Changed by D7 below: V2, V3, V4 and V5 are each split in two; see `docs/plans/voice/README.md`.)*
 23. **Remaining unknowns are spiked before PR 3:** the cause of the Flash-Lite end-to-end timeouts (per-turn error and `429` logging), the real `CircuitBreakerLlm` inside `CascadeLive`, latency from Cloud Run once deployed (with owner approval), and audio cost from billing after the voice eval run.
 24. **Out of scope for v1** (listed in `docs/VOICE.md`): telephony (Twilio or LiveKit SIP, with a separate voice service as the scale-out path) and languages other than English.
+
+## Owner decisions for the build plan (2026-12-10)
+
+Refinements approved with the voice build plan (`docs/plans/voice/README.md` §2). Where these change or extend decisions 1–24 above, these apply.
+
+| # | Decision |
+|---|---|
+| D1 | **Slow replies.** Keep the Flash fallback, but wait 3 s for Flash-Lite's first output, not 8 s. The caller then hears "One moment, please." With no reply about 10 s after they spoke: "Sorry, I'm having trouble. Could you say that again?" *(Extends decision 3.)* |
+| D2 | **Emergency wording.** Voice uses a shorter message than text (exact text in `docs/plans/voice/V2.1.md`). The call stays open. Still a placeholder until clinical sign-off. |
+| D3 | **Greeting.** "Hi, this is Riverbend's automated scheduling assistant. I can book, change or cancel a visit, or answer insurance questions. How can I help?" |
+| D4 | **Confirmation codes are read back before lookup**, as names and dates of birth already are. *(Extends decision 14.)* |
+| D5 | **During a call the screen shows captions, proposals and results only.** Typing, slot buttons and Confirm are off. A spoken yes is the only way to confirm. The result card stays after the call. |
+| D6 | **A total daily cap** on voice minutes across all sessions, 300 by default, on top of the per-session limits. *(Extends decision 18.)* |
+| D7 | **V2, V3, V4 and V5 are each split in two.** *(Changes decision 22.)* |
+| D8 | **Emergencies interrupt everything**: a running tool, a readback, the turn limit and a goodbye line. A write in progress still finishes. Its result is shown at once and spoken with the next reply. *(Changes decision 10.)* |
+| D9 | **Spoken yes:** a yes word where everything else said also agrees ("yes, please book it"). An action verb must match the proposal. Agreement with no yes word gets one re-ask. *(Changes decision 12.)* |
+| D10 | **A yes repeated after the apology counts**, if the first answer was a yes to a fully played readback and only the apology (and "One moment, please.") was spoken since. *(Exception to decision 13 and `AGENTS.md` invariant 4.)* |
 
 ## Not Covered
 

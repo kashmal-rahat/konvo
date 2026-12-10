@@ -9,7 +9,16 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from uuid import UUID
 
+from pydantic import ValidationError
+
 from riverbend_agent.pending import PendingActionSealer
+from riverbend_agent.policy.dates import parse_iso_date
+from riverbend_agent.policy.voice_turns import (
+    ReadbackKind,
+    ReadbackStatus,
+    VoiceTurnState,
+    lookup_key,
+)
 from riverbend_agent.state import (
     ReadableState,
     get_pending_action,
@@ -17,7 +26,14 @@ from riverbend_agent.state import (
     get_verification_token,
     resolve_slot_ref,
 )
-from riverbend_contracts import Channel, ErrorCode, PendingActionType
+from riverbend_contracts import (
+    Channel,
+    ErrorCode,
+    PendingActionType,
+    SearchAppointmentsRequest,
+    is_valid_confirmation_code,
+    normalize_confirmation_code,
+)
 
 DEFAULT_MAX_TURNS_PER_SESSION = 40
 DEFAULT_MAX_LLM_CALLS_PER_TURN = 8
@@ -95,6 +111,7 @@ class ConfirmationSignal:
     is_button_confirm: bool
     user_text: str | None = None
     pending_action_id: str | None = None
+    spoken: ReadbackStatus | None = None
 
     @classmethod
     def from_text(
@@ -103,7 +120,7 @@ class ConfirmationSignal:
         *,
         channel: Channel = Channel.WEB,
     ) -> ConfirmationSignal:
-        """Create a typed-text or spoken-transcript confirmation signal."""
+        """Create a typed-text confirmation signal."""
         return cls(channel=channel, is_button_confirm=False, user_text=user_text)
 
     @classmethod
@@ -119,6 +136,22 @@ class ConfirmationSignal:
             is_button_confirm=True,
             user_text=None,
             pending_action_id=pending_action_id,
+        )
+
+    @classmethod
+    def from_spoken(
+        cls,
+        status: ReadbackStatus,
+        user_text: str | None = None,
+        *,
+        channel: Channel = Channel.VOICE,
+    ) -> ConfirmationSignal:
+        """Create a voice readback confirmation signal evaluated by VoiceTurnState."""
+        return cls(
+            channel=channel,
+            is_button_confirm=False,
+            user_text=user_text,
+            spoken=status,
         )
 
 
@@ -180,6 +213,32 @@ def check_verified(
     return GuardDecision(allowed=True)
 
 
+def _check_spoken_commit(status: ReadbackStatus) -> GuardDecision:
+    if status is ReadbackStatus.CONFIRMED:
+        return GuardDecision(allowed=True)
+    if status is ReadbackStatus.NOT_HEARD:
+        return GuardDecision(
+            allowed=False,
+            code="readback_required",
+            reason="readback_required",
+            message=(
+                "Read the proposed details back to the caller completely and wait for "
+                "a clear 'yes' before calling commit_pending_action."
+            ),
+            clear_pending=False,
+        )
+    return GuardDecision(
+        allowed=False,
+        code="awaiting_explicit_confirmation",
+        reason="awaiting_explicit_confirmation",
+        message=(
+            "The caller did not give an unqualified explicit 'yes' to the pending "
+            "proposal. Clarify or propose updated details again before committing."
+        ),
+        clear_pending=True,
+    )
+
+
 def check_commit_allowed(
     state: ReadableState,
     *,
@@ -225,6 +284,9 @@ def check_commit_allowed(
             ),
             clear_pending=True,
         )
+
+    if confirmation.spoken is not None:
+        return _check_spoken_commit(confirmation.spoken)
 
     if confirmation.is_button_confirm:
         if (
@@ -293,6 +355,64 @@ def check_commit_allowed(
         )
 
     return GuardDecision(allowed=True)
+
+
+def check_lookup_allowed(
+    turn: VoiceTurnState,
+    *,
+    code: str | None = None,
+    name: str | None = None,
+    dob: str | None = None,
+) -> GuardDecision:
+    """Require a confirmed voice readback before verify_patient runs (owner decision D4)."""
+    cleaned_code = code.strip() if code else None
+    cleaned_name = name.strip() if name else None
+    cleaned_dob_str = dob.strip() if dob else None
+
+    parsed_dob = None
+    if cleaned_dob_str is not None:
+        parsed_dob = parse_iso_date(cleaned_dob_str)
+        if parsed_dob is None:
+            return GuardDecision(allowed=True)
+
+    code_only = cleaned_code is not None and cleaned_name is None and parsed_dob is None
+    if (
+        code_only
+        and cleaned_code is not None
+        and not is_valid_confirmation_code(normalize_confirmation_code(cleaned_code))
+    ):
+        return GuardDecision(
+            allowed=False,
+            code="code_not_understood",
+            reason="code_not_understood",
+            message=(
+                "That confirmation code was not understood as a valid 8-character code. "
+                "Ask the caller for the confirmation code again, and offer to look up "
+                "by full name and date of birth if it happens twice."
+            ),
+        )
+
+    try:
+        search_req = SearchAppointmentsRequest(
+            code=cleaned_code,
+            name=cleaned_name,
+            dob=parsed_dob,
+        )
+    except ValidationError:
+        return GuardDecision(allowed=True)
+
+    key = lookup_key(code=search_req.code, name=search_req.name, dob=search_req.dob)
+    if turn.readback_status(ReadbackKind.LOOKUP, key) is ReadbackStatus.CONFIRMED:
+        return GuardDecision(allowed=True)
+    return GuardDecision(
+        allowed=False,
+        code="lookup_readback_required",
+        reason="lookup_readback_required",
+        message=(
+            "The caller must confirm the lookup details before verifying. "
+            "Wait for their 'yes', then call verify_patient again with the same details."
+        ),
+    )
 
 
 def should_clear_stale_pending_action(

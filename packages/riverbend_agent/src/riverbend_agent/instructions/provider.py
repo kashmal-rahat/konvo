@@ -12,6 +12,7 @@ from opentelemetry import trace
 
 from riverbend_agent.clock import Clock
 from riverbend_agent.state import (
+    ReadableState,
     get_temp_medical_advice_refusal,
     read_session_state,
 )
@@ -87,12 +88,19 @@ class InstructionProvider:
         """Return the deterministic SHA-256 digest of the base instruction files."""
         return self._instruction_hash
 
-    def __call__(self, ctx: ReadonlyContext) -> str:
-        """Build the per-turn system instruction and attach instruction_hash to active OTel span."""
-        span = trace.get_current_span()
-        if span.is_recording():
-            span.set_attribute("riverbend.instruction_hash", self._instruction_hash)
+    @property
+    def base_instruction(self) -> str:
+        """Return the static composed base instruction (core.md + channel profile)."""
+        return self._base_instruction
 
+    def render_context(
+        self,
+        state: ReadableState | None,
+        *,
+        refusal_directive: str | None = None,
+    ) -> str:
+        """Build the dynamic per-turn context block from clinic time, calendar, and state."""
+        resolved_state: ReadableState = state if state is not None else {}
         now = self._clock.now()
         local_now = now.astimezone(self._time_zone)
         weekday = local_now.strftime("%a")
@@ -104,7 +112,7 @@ class InstructionProvider:
         calendar_lines = format_denver_calendar(
             now, time_zone=self._time_zone, booking_horizon_days=self._booking_horizon_days
         )
-        session_state = read_session_state(ctx.state)
+        session_state = read_session_state(resolved_state)
         is_verified = session_state.has_active_verification(now)
 
         context_lines = [
@@ -130,9 +138,13 @@ class InstructionProvider:
                 f"- last_action_outcome: [{outcome.status}] {outcome.summary}{code_note}"
             )
 
-        refusal_directive = get_temp_medical_advice_refusal(ctx.state)
-        if refusal_directive is not None:
-            context_lines.append(f"- MANDATORY_TURN_DIRECTIVE: {refusal_directive}")
+        directive = (
+            refusal_directive
+            if refusal_directive is not None
+            else get_temp_medical_advice_refusal(resolved_state)
+        )
+        if directive is not None:
+            context_lines.append(f"- MANDATORY_TURN_DIRECTIVE: {directive}")
 
         first_day, last_day = calendar_lines[0], calendar_lines[-1]
         context_lines.append(
@@ -143,4 +155,11 @@ class InstructionProvider:
         context_lines.append("- booking_window_calendar:")
         context_lines.extend(f"  - {day_line}" for day_line in calendar_lines)
 
-        return f"{self._base_instruction}\n\n" + "\n".join(context_lines)
+        return "\n".join(context_lines)
+
+    def __call__(self, ctx: ReadonlyContext) -> str:
+        """Build the per-turn system instruction and attach instruction_hash to active OTel span."""
+        span = trace.get_current_span()
+        if span.is_recording():
+            span.set_attribute("riverbend.instruction_hash", self._instruction_hash)
+        return f"{self._base_instruction}\n\n{self.render_context(ctx.state)}"
