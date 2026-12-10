@@ -93,15 +93,17 @@ make typecheck && make lint
 
 ### Test levels
 
-Match the depth of checking to the stage of the work. CI (`.github/workflows/ci.yml`) runs the full suite on every push, so local runs don't need to repeat it after every edit.
+Match the depth of checking to the stage of the work. CI (`.github/workflows/ci.yml`) runs the full suite with its coverage gates on every push, so local runs don't need to repeat it.
 
 | Level | When | What to run |
 |---|---|---|
 | **1. Working** | After each edit | Only the tests for the files you changed (fast checks above). |
 | **2. Commit** | Before each commit | The commit check above, once. Skip suites the change can't affect: widget-only changes skip the Python suites and Postgres; Python-only changes skip Vitest and Playwright. Run Playwright only if the change touches widget behaviour, the SSE contract or the gateway's chat endpoints. |
-| **3. Full** | Before any deploy, before marking a milestone done, and before pushing a change to a safety-critical path | `make test` (unit + integration against Postgres + widget Vitest and Playwright), `make security`, the run-twice and coverage-audit rules in §9, then `make lint` last. |
+| **3. Full** | Before any deploy, and for the V7 release | `make test` (unit + integration against Postgres + widget Vitest and Playwright), `make security`, the run-twice and coverage-audit rules in §9, then `make lint` last. |
 
-**Safety-critical paths** always get the Level 3 check before they are pushed: the commit gate and pending actions (`policy/guards.py`, `pending.py`, the button-commit path), redaction (`policy/redaction.py` and its callers), emergency and medical-advice screening, verification and lockout, idempotency, session locking, the access-code gate, and anything that changes an invariant in §7.
+**A Part 2 milestone is done** when Level 2 passes locally and the full CI run on its pull request is green. It doesn't need a local Level 3 run unless it deploys or is the V7 release.
+
+**Safety-critical paths** follow the same rule: they may be pushed to a feature branch after Level 2, but are never merged without green CI. These paths are the commit gate and pending actions (`policy/guards.py`, `pending.py`, the button-commit path), redaction (`policy/redaction.py` and its callers), emergency and medical-advice screening, verification and lockout, idempotency, session locking, the access-code gate, and anything that changes an invariant in §7.
 
 Batch related small changes and run one Level 3 check before deploying them together, rather than a full check per commit.
 
@@ -115,6 +117,7 @@ Batch related small changes and run one Level 3 check before deploying them toge
 * **Typed state only:** Access ADK session state exclusively via `riverbend_agent/state.py` accessors. Use `temp:` prefix for per-turn ephemeral data.
 * **Structured tool outputs:** Tools return typed `{status, ...}` dicts, never prose or stack traces.
 * **Zero PII leakage:** Never put patient name, DOB, or confirmation codes in URLs, query strings, logs, OTel span attributes, or metric labels.
+* **Finished as written:** Bring code to a maintainable standard within its own milestone; never plan a refactor for later. Functions do one job, names are clear, logic isn't duplicated, and existing helpers are reused. Put new voice code in focused modules instead of growing large files such as `http/app.py`, `chat/service.py` and `riverbend-chat-widget.ts`. Split code where it makes it easier to read, not just to meet a number. Ruff and ESLint cap each function at complexity 12 and 50 statements (tests, evals and spikes are exempt); the existing exemptions are for Part 1 functions, so don't add new ones.
 * **Git hygiene:** Small, atomic Conventional Commits (`feat:`, `fix:`, `test:`, `infra:`, `docs:`). Never commit secrets or `.env`.
 
 ---
@@ -143,14 +146,14 @@ Batch related small changes and run one Level 3 check before deploying them toge
 3. **Tests first:** write failing unit/integration/contract tests for the milestone's rules and acceptance criteria before implementing production code.
 4. Keep changes strictly inside the milestone's scope.
 5. **Never silently change the plan.** If something in `docs/PLAN.md` or `docs/MILESTONES.md` looks wrong, infeasible, or contradictory against current GCP/ADK docs, **stop and ask the user** before proceeding.
-6. Run the checks for the current test level (§5 "Test levels") until green: Level 1 while working, Level 2 before each commit, and Level 3 once before the milestone is marked done or anything is deployed.
-7. Update `docs/PROGRESS.md` (completed milestone, decisions made, known issues, exact next step). Say which test level each claim was verified at.
+6. Run the checks for the current test level (§5 "Test levels") until green: Level 1 while working, Level 2 before each commit, a green full CI run on the pull request before it is merged, and Level 3 only before a deploy and for the V7 release.
+7. Update `docs/PROGRESS.md` (completed milestone, decisions made, known issues, exact next step). Say which test level, or which CI run, each claim was verified at. A pull request may mark its own milestone complete, because it must not be merged until CI is green.
 8. Commit with a clean Conventional Commit message when that level's checks are green.
 
 Small fixes and UI work outside a milestone follow the same levels: Level 2 per commit, Level 3 before deploy.
 
 ### Definition of Done (Per Milestone)
-The items below are checked once, at Level 3, when the milestone is finished, not after every commit.
+The items below are checked once, when the milestone is finished, not after every commit: locally at Level 2, and by the full CI run on its pull request, which covers the integration and end-to-end tests, coverage gates and security scans.
 * All acceptance criteria in `docs/MILESTONES.md` for that milestone are met.
 * Every test listed for that milestone (and all prior milestones' regression tests) passes with required coverage (`100%` branch on `scheduling_api/domain/`, `≥ 90%` branch on `scheduling_api` and `riverbend_agent`, and `≥ 80%` branch on `conversation_gateway`, rising to `≥ 90%` in M10).
 * `make lint` and `make typecheck` pass with zero warnings/errors; `import-linter` passes; `gitleaks` finds zero secrets.
@@ -162,10 +165,10 @@ The items below are checked once, at Level 3, when the milestone is finished, no
 ## 9. Common review findings to avoid
 
 * Check and bound every user-supplied date or range before any datetime arithmetic; no schema-valid input may produce a 5xx.
-* At Level 3 (§5), before claiming green in `PROGRESS.md`, run the exact CI commands (including `ruff format --check` and each job's `-m` filter) more than once. At Levels 1 and 2 one run is enough. Always keep Hypothesis and Schemathesis tests derandomized.
+* In a Level 3 run (§5), run the exact CI commands (including `ruff format --check` and each job's `-m` filter) more than once before claiming Level 3 in `PROGRESS.md`. At Levels 1 and 2 one run is enough. Always keep Hypothesis and Schemathesis tests derandomized.
 * Never reuse patient-verification error codes (`verification_*`) for service-to-service authentication failures.
 * Route all server and framework logs, including uvicorn tracebacks, through the PII scrubber, or log only the exception type.
-* Run `make lint` after the final code edit, before committing (Level 2) and as the very last command before writing `PROGRESS.md` (Level 3).
+* Run `make lint` after the final code edit, before committing (Level 2), and as the last command of a Level 3 run.
 * Enforce every stated time budget with `asyncio.timeout`, not per-phase httpx timeouts, and prove it with a slow-drip test.
 * Once a mutation request has been sent, treat any later exception (including a response that won't parse) as `unknown`, never `failed`.
 * Never hash PII with unkeyed SHA-256; use a domain-separated HMAC subkey or hash the ciphertext.

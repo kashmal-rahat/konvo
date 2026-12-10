@@ -193,7 +193,7 @@ def _sanitize_field_errors(validation_errors: Sequence[Any]) -> list[FieldError]
     return items
 
 
-def register_exception_handlers(app: FastAPI) -> None:
+def register_exception_handlers(app: FastAPI) -> None:  # noqa: C901
     """Register RFC 9457 exception handlers on the FastAPI application."""
 
     @app.exception_handler(SchedulingDomainError)

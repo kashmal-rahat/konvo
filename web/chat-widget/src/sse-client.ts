@@ -42,7 +42,7 @@ const KNOWN_SSE_EVENTS = new Set([
   "error",
 ]);
 
-function parseSseFrame(rawFrame: string): SseEvent | null {
+function parseSseFrame(rawFrame: string): SseEvent | null { // eslint-disable-line complexity
   const lines = rawFrame.split(/\r?\n/);
   let eventName = "";
   const dataLines: string[] = [];
@@ -139,7 +139,7 @@ export async function* parseSseStream(
   }
 }
 
-async function parseProblemError(response: Response): Promise<ChatApiError> {
+async function parseProblemError(response: Response): Promise<ChatApiError> { // eslint-disable-line complexity
   let problem: ProblemDetail = {};
   try {
     const raw: unknown = await response.json();

@@ -322,7 +322,7 @@ export class RiverbendChatWidget extends LitElement {
     }
   }
 
-  private async handleAccessCodeSubmit(event: Event): Promise<void> {
+  private async handleAccessCodeSubmit(event: Event): Promise<void> { // eslint-disable-line complexity
     event.preventDefault();
     if (this.isSubmittingAccessCode) {
       return;
@@ -547,7 +547,7 @@ export class RiverbendChatWidget extends LitElement {
     }
   }
 
-  private applySseEvent(assistantId: string, sseEvent: SseEvent): void {
+  private applySseEvent(assistantId: string, sseEvent: SseEvent): void { // eslint-disable-line complexity
     switch (sseEvent.event) {
       case "token":
         this.updateAssistantMessage(assistantId, (msg) => ({
@@ -718,7 +718,7 @@ export class RiverbendChatWidget extends LitElement {
     });
   }
 
-  private handleDialogKeydown(event: KeyboardEvent): void {
+  private handleDialogKeydown(event: KeyboardEvent): void { // eslint-disable-line complexity
     if (event.key === "Escape") {
       event.preventDefault();
       this.closeEndDialog();

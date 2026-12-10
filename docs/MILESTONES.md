@@ -400,7 +400,7 @@ M1 (Repo, Seed, Contracts, CI)
 
 # Part 2 — Voice (one pull request per milestone)
 
-Design and owner decisions: [ADR-012](adr/ADR-012-voice-cascade-spikes.md). Every milestone lands as its own pull request into `main` with a clear description, keeps CI green, and keeps the Part 1 text interface working. Test levels follow `AGENTS.md` §5; the commit gate, screening and redaction changes in V2 and V3 are safety-critical paths and get Level 3 before they are pushed.
+Design and owner decisions: [ADR-012](adr/ADR-012-voice-cascade-spikes.md). Every milestone lands as its own pull request into `main` with a clear description, keeps CI green, and keeps the Part 1 text interface working. Test levels follow `AGENTS.md` §5: a milestone is done when Level 2 passes locally and the full CI run on its pull request is green. That includes safety-critical changes, such as the commit gate, screening and redaction work in V2 and V3, which may be pushed to a feature branch after Level 2 but are never merged without green CI. The full local Level 3 is needed only before a deploy (V6 includes one) and for the V7 release.
 
 ```text
 V1 (Spikes, ADR-012, plan docs)

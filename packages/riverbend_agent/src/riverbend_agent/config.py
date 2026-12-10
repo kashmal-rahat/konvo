@@ -134,7 +134,7 @@ class AgentSettings(BaseSettings):
         return value
 
     @model_validator(mode="after")
-    def _enforce_fail_safe_runtime_guards(self) -> AgentSettings:
+    def _enforce_fail_safe_runtime_guards(self) -> AgentSettings:  # noqa: C901
         if not (0.0 < self.screening_hedge_after_seconds < self.screening_timeout_seconds):
             msg = (
                 "SCREENING_HEDGE_AFTER_SECONDS must be strictly between 0 and "

@@ -96,7 +96,7 @@ function renderInline(text: string): InlineNode[] {
   return nodes;
 }
 
-function parseBlocks(raw: string): BlockNode[] {
+function parseBlocks(raw: string): BlockNode[] { // eslint-disable-line complexity
   const normalized = raw.replace(/\r\n?/g, "\n");
   const lines = normalized.split("\n");
   const blocks: BlockNode[] = [];

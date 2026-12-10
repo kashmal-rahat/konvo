@@ -519,7 +519,7 @@ async def _reconcile_within_deadline(
             return result
 
 
-async def shielded_commit(
+async def shielded_commit(  # noqa: C901
     execute_fn: Callable[[], Awaitable[dict[str, Any]]],
     *,
     pending: PendingAction,

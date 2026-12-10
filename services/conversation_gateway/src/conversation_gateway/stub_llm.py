@@ -327,7 +327,7 @@ class StubChatLlm(BaseLlm):
             explicit_chunks=explicit_chunks,
         )
 
-    async def generate_content_async(
+    async def generate_content_async(  # noqa: C901, PLR0915
         self,
         llm_request: LlmRequest,
         stream: bool = False,
@@ -643,7 +643,7 @@ class StubChatLlm(BaseLlm):
             )
         return None
 
-    def _render_after_tool(
+    def _render_after_tool(  # noqa: C901
         self,
         tool_name: str,
         resp: dict[str, Any],

@@ -248,7 +248,7 @@ class GatewaySettings(BaseSettings):
         return value
 
     @model_validator(mode="after")
-    def _enforce_fail_safe_guards(self) -> GatewaySettings:
+    def _enforce_fail_safe_guards(self) -> GatewaySettings:  # noqa: C901, PLR0915
         if self.llm_mode == LlmMode.STUB and not self.is_local:
             msg = (
                 "LLM_MODE=stub is strictly forbidden outside explicit APP_ENV=local "
