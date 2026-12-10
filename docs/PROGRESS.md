@@ -19,7 +19,7 @@ Update this file at the end of every milestone session before committing.
 | M10 | Single-project GCP infrastructure (Terraform), security & OTel/SLOs | Complete | `7fa5699` | 2026-11-28 |
 | M11 | Release docs, transcripts, test results & final CI | Complete (CI pending push) | `25cdfe7` | 2026-11-29 |
 | V1 | Part 2: voice spikes, ADR-012 & plan docs | Complete | `9ef1ff4` | 2026-12-10 |
-| V2.1 | Part 2: spoken-turn rules, readbacks & spoken wording | Complete (Level 2 local; CI pending PR) | `3f3cfcd` | 2026-12-11 |
+| V2.1 | Part 2: spoken-turn rules, readbacks & spoken wording | Complete (Level 2 local; CI pending PR) | `6c6d891` | 2026-12-11 |
 
 ## Decisions Made During Build
 
@@ -428,6 +428,14 @@ Update this file at the end of every milestone session before committing.
     * **Owner decision during V2.1 (`voice.md` vs Part 1 test):** kept existing Part 1 test `test_instruction_provider_voice_profile` (`assert "NATO" in text` and `assert "no markdown" in text.lower()`) unchanged by phrasing `voice.md` with `"No markdown or lists."` and adding a one-line NATO repeat rule for confirmation codes.
     * **Audit hardening (`3f3cfcd`):** cleared `_saved_readback` inside `consume_readback()` so a grown turn cannot re-confirm an already-consumed readback; switched `_parse_phrases` to iterative DP (no recursion limit on long transcripts); treated full-width `？` (`\uff1f`) as a question mark in `classify_spoken_reply`; NFKD-folded accents when matching spelled surnames in `lookup_readback`.
   * **Verification (Level 2 local, actual outputs):** `uv run pytest -m "not integration and not eval"` — **986 passed, 20 deselected** (`985` passed in sandbox + `1` passed outside sandbox for `test_client_hard_timeout_on_slow_drip_server`, which binds a local TCP port); `riverbend_agent` branch coverage **95%** (`100%` on `provider.py`, `dates.py`, `guards.py`, `voice_messages.py`; `98%` on `voice_turns.py`; `92%` on `spoken.py`); `make typecheck` (`mypy --strict`, 0 issues in 195 files); `make lint` (`uv lock --check`, `ruff check`, `ruff format --check` 256 files, `lint-imports` 7/7 kept, `actionlint`, `eslint`). Vitest and Playwright skipped per `AGENTS.md` §5 (Python-only changes). Full CI integration/coverage/security run pending PR push.
+  * **Review fixes (2026-12-11, owner-approved, `6c6d891` + docs commit):**
+    * **Fix 1 (blocker — D10 `spoke` contract):** narrowed `fail_turn(spoke=False)` so `spoke=True` whenever the gate released either model words or a function call during the turn (covering tool fillers and preventing double lookup lockout or out-of-D10 commits after a tool call); updated `fail_turn` docstring, `V2.1.md` §3, `README.md` §5.1, `V2.2.md` line 113, and `V3.2.md`, and added `test_fail_turn_with_released_tool_call_blocks_repeated_yes_for_action_and_lookup`.
+    * **Fix 2 (important — V2.1 §8 doc alignment):** recorded the owner-approved NATO confirmation-code repeat rule in `docs/plans/voice/V2.1.md` §8 (noting the 2026-12-11 decision keeping `test_instruction_provider_voice_profile` unchanged).
+    * **Fix 3 (owner-approved — plain repeated yes only after D10 restore):** `fail_turn` sets `reask_used = True` on the restored readback so an `UNCLEAR` reply rejects instead of re-asking while a plain `"yes"` still confirms; documented in `V2.1.md` §3 and proved by `test_fail_turn_restore_accepts_only_plain_yes_and_rejects_unclear_without_reask`.
+    * **Level 2 verification after review fixes (Python-only; Vitest and Playwright skipped):**
+      * `uv run pytest -m "not integration and not eval"`: `988 passed, 20 deselected, 1 warning in 28.61s`
+      * `make typecheck`: `Success: no issues found in 195 source files`
+      * `make lint`: `Resolved 140 packages in 1ms`, `All checks passed!`, `256 files already formatted`, `Contracts: 7 kept, 0 broken.`, `actionlint`, `eslint .` (all passed).
 
 ## Known Issues & Open Blockers
 
