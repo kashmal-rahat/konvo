@@ -76,6 +76,21 @@ class AgentSettings(BaseSettings):
     pending_action_ttl_minutes: int = Field(default=10, ge=1, le=30)
     max_verification_failures_before_handoff: int = Field(default=3, ge=1, le=10)
 
+    # Part 2 voice cascade settings (ADR-012, README §5.6)
+    voice_text_model: str = Field(default="gemini-3.5-flash-lite", min_length=1)
+    voice_fallback_model: str = Field(default="gemini-3.8-flash", min_length=1)
+    voice_stt_model: str = Field(default="gemini-3.5-transcribe-live", min_length=1)
+    voice_tts_model: str = Field(default="gemini-3.8-flash-lite-tts", min_length=1)
+    voice_text_location: str = Field(default="global", min_length=1)
+    voice_stt_location: str = Field(default="global", min_length=1)
+    voice_tts_location: str = Field(default="global", min_length=1)
+    voice_tts_voice: str = Field(default="Kore", min_length=1)
+    voice_first_token_timeout_seconds: float = Field(default=3.0, gt=0.0, le=30.0)
+    voice_fallback_first_token_timeout_seconds: float = Field(default=6.0, gt=0.0, le=30.0)
+    voice_reply_deadline_seconds: float = Field(default=9.0, gt=0.0, le=30.0)
+    voice_circuit_open_seconds: float = Field(default=15.0, gt=0.0, le=600.0)
+    voice_max_turns: int = Field(default=80, ge=1, le=500)
+
     @field_validator(
         "k_service",
         "google_cloud_project",

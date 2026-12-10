@@ -8,19 +8,14 @@ from google.adk.agents.llm_agent import BeforeModelCallback
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
 from google.genai import types
-from opentelemetry import metrics
 
+from riverbend_agent.adk_callbacks.metrics import llm_limit_counter
 from riverbend_agent.config import AgentSettings
 from riverbend_agent.policy.guards import check_llm_call_limit
 from riverbend_agent.policy.messages import LLM_CALL_LIMIT_MESSAGE
 from riverbend_agent.state import increment_temp_llm_call_count
 
 logger = structlog.get_logger(__name__)
-_meter = metrics.get_meter("riverbend_agent.callbacks")
-_llm_limit_counter = _meter.create_counter(
-    "riverbend.agent.llm_call_limit_blocks",
-    description="LLM calls short-circuited due to per-turn call abuse cap.",
-)
 
 
 def make_before_model_callback(*, settings: AgentSettings) -> BeforeModelCallback:
@@ -40,7 +35,7 @@ def make_before_model_callback(*, settings: AgentSettings) -> BeforeModelCallbac
             max_llm_calls=settings.max_llm_calls_per_turn,
         )
         if not decision.allowed:
-            _llm_limit_counter.add(1)
+            llm_limit_counter.add(1)
             logger.warning(
                 "agent_llm_call_limit_exceeded",
                 call_num=call_num,

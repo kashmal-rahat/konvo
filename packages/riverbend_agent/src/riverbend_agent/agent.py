@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from google.adk.agents import LlmAgent
@@ -141,6 +142,62 @@ def _resolve_generate_content_config(
     return base_config.model_copy(update={"http_options": merged_http_options})
 
 
+@dataclass(frozen=True, slots=True)
+class _SharedAgentParts:
+    """Channel-independent components shared by build_agent and build_voice_agent."""
+
+    sealer: PendingActionSealer
+    instruction_provider: InstructionProvider
+    tools: list[Callable[..., Any] | BaseTool | BaseToolset]
+    planner: BuiltInPlanner
+    generate_content_config: types.GenerateContentConfig | None
+
+
+def _build_shared_agent_parts(
+    settings: AgentSettings,
+    *,
+    channel: Channel,
+    api_client: SchedulingApiClient,
+    clock: Clock,
+    generate_content_config: types.GenerateContentConfig | None = None,
+) -> _SharedAgentParts:
+    """Build sealer, instruction provider, all 12 tools, planner, and content config."""
+    sealer = PendingActionSealer(settings.hash_hmac_key.get_secret_value())
+    instruction_provider = InstructionProvider(
+        channel=channel,
+        clock=clock,
+        time_zone=settings.clinic_time_zone,
+        booking_horizon_days=settings.max_booking_horizon_days,
+    )
+    tools: list[Callable[..., Any] | BaseTool | BaseToolset] = list(
+        build_tools(
+            ToolDependencies(
+                client=api_client,
+                clock=clock,
+                sealer=sealer,
+                settings=settings,
+            )
+        )
+    )
+    planner = BuiltInPlanner(
+        thinking_config=types.ThinkingConfig(
+            thinking_level=types.ThinkingLevel(settings.thinking_level),
+            include_thoughts=False,
+        )
+    )
+    resolved_config = _resolve_generate_content_config(
+        generate_content_config,
+        priority_paygo=settings.gemini_priority_paygo,
+    )
+    return _SharedAgentParts(
+        sealer=sealer,
+        instruction_provider=instruction_provider,
+        tools=tools,
+        planner=planner,
+        generate_content_config=resolved_config,
+    )
+
+
 def build_agent(
     settings: AgentSettings,
     channel_profile: Channel = Channel.WEB,
@@ -170,28 +227,12 @@ def build_agent(
     resolved_client = (
         api_client if api_client is not None else SchedulingApiClient.from_settings(settings)
     )
-    sealer = PendingActionSealer(settings.hash_hmac_key.get_secret_value())
-    instruction_provider = InstructionProvider(
+    parts = _build_shared_agent_parts(
+        settings,
         channel=channel_profile,
+        api_client=resolved_client,
         clock=resolved_clock,
-        time_zone=settings.clinic_time_zone,
-        booking_horizon_days=settings.max_booking_horizon_days,
-    )
-    tools: list[Callable[..., Any] | BaseTool | BaseToolset] = list(
-        build_tools(
-            ToolDependencies(
-                client=resolved_client,
-                clock=resolved_clock,
-                sealer=sealer,
-                settings=settings,
-            )
-        )
-    )
-    planner = BuiltInPlanner(
-        thinking_config=types.ThinkingConfig(
-            thinking_level=types.ThinkingLevel(settings.thinking_level),
-            include_thoughts=False,
-        )
+        generate_content_config=generate_content_config,
     )
 
     if model is not None:
@@ -204,14 +245,9 @@ def build_agent(
     callbacks = build_agent_callbacks(
         settings=settings,
         clock=resolved_clock,
-        sealer=sealer,
+        sealer=parts.sealer,
         classifier=classifier if classifier is not None else default_classifier,
         model_armor=model_armor if model_armor is not None else default_armor,
-    )
-
-    resolved_generate_content_config = _resolve_generate_content_config(
-        generate_content_config,
-        priority_paygo=settings.gemini_priority_paygo,
     )
 
     return LlmAgent(
@@ -220,10 +256,10 @@ def build_agent(
             "Patient-facing outpatient scheduling assistant for Riverbend General Hospital."
         ),
         model=selected_model,
-        instruction=instruction_provider,
-        tools=tools,
-        planner=planner,
-        generate_content_config=resolved_generate_content_config,
+        instruction=parts.instruction_provider,
+        tools=parts.tools,
+        planner=parts.planner,
+        generate_content_config=parts.generate_content_config,
         before_agent_callback=_chain_callbacks(
             callbacks.before_agent_callback, before_agent_callback
         ),

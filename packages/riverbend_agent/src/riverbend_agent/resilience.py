@@ -321,6 +321,12 @@ class CircuitBreakerLlm(BaseLlm):
     fallback_llm: BaseLlm
     breaker: ModelCircuitBreaker
     first_token_timeout_seconds: float = Field(default=DEFAULT_FIRST_TOKEN_TIMEOUT_SECONDS, gt=0.0)
+    fallback_first_token_timeout_seconds: float | None = Field(default=None, gt=0.0)
+
+    def _timeout_for(self, *, is_primary: bool) -> float:
+        if is_primary or self.fallback_first_token_timeout_seconds is None:
+            return self.first_token_timeout_seconds
+        return self.fallback_first_token_timeout_seconds
 
     async def _run_model_stream(
         self,
@@ -329,6 +335,7 @@ class CircuitBreakerLlm(BaseLlm):
         request: LlmRequest,
         model_name: str,
         stream: bool,
+        first_token_timeout_seconds: float,
     ) -> AsyncGenerator[LlmResponse]:
         """Stream from one target LLM, enforcing first-token timeout and logging traffic_type."""
         span = trace.get_current_span()
@@ -340,7 +347,7 @@ class CircuitBreakerLlm(BaseLlm):
             target_llm.generate_content_async(request, stream=stream)
         ) as agen:
             try:
-                async with asyncio.timeout(self.first_token_timeout_seconds):
+                async with asyncio.timeout(first_token_timeout_seconds):
                     first_response = await anext(agen)
             except StopAsyncIteration:
                 return
@@ -368,6 +375,7 @@ class CircuitBreakerLlm(BaseLlm):
         selection = self.breaker.select_model()
         target_llm = self.primary_llm if selection.is_primary else self.fallback_llm
         target_request = _clone_llm_request(llm_request, model_name=selection.model_name)
+        target_timeout = self._timeout_for(is_primary=selection.is_primary)
 
         yielded_any = False
         recorded_outcome = False
@@ -379,6 +387,7 @@ class CircuitBreakerLlm(BaseLlm):
                         request=target_request,
                         model_name=selection.model_name,
                         stream=stream,
+                        first_token_timeout_seconds=target_timeout,
                     )
                 ) as model_stream:
                     async for response in model_stream:
@@ -394,6 +403,7 @@ class CircuitBreakerLlm(BaseLlm):
                     recorded_outcome = True
                     fallback_model = self.breaker.fallback_model
                     fallback_request = _clone_llm_request(llm_request, model_name=fallback_model)
+                    fallback_timeout = self._timeout_for(is_primary=False)
                     try:
                         async with contextlib.aclosing(
                             self._run_model_stream(
@@ -401,6 +411,7 @@ class CircuitBreakerLlm(BaseLlm):
                                 request=fallback_request,
                                 model_name=fallback_model,
                                 stream=stream,
+                                first_token_timeout_seconds=fallback_timeout,
                             )
                         ) as fallback_stream:
                             async for fb_response in fallback_stream:
