@@ -1007,3 +1007,45 @@ async def test_d10_model_text_before_resume_timeout_disallows_repeated_yes() -> 
     turn.begin_turn("yes", is_new=True)
     assert turn.readback_status(ReadbackKind.ACTION, "pa-1").value != "confirmed"
     await screener.aclose()
+
+
+async def test_regrown_turn_at_step_limit_screens_first_for_emergency_and_non_emergency() -> None:
+    """Fix 2: Regrown turn at max_llm_calls screens first; emergency wins, else step limit."""
+    classifier = ConfigurableClassifier(
+        by_substring={
+            "tight chest": ClassifierDecision(is_active_emergency=True, is_medical_advice=False)
+        }
+    )
+    inner = ScriptedLlm(
+        model="fake-voice",
+        steps=[
+            lambda _r, _t: text_response("One moment.", partial=False),
+            lambda _r, _t: text_response("One moment.", partial=False),
+        ],
+    )
+    cfg = _settings(max_llm_calls_per_turn=1)
+
+    # Case A: regrown turn at cap WITH classifier emergency -> screened and gets emergency message.
+    gate_a, turn_a, _hooks_a, screener_a = _make_gate(inner, settings=cfg, classifier=classifier)
+    await _collect(gate_a, _req([_user("I need help")]))
+    assert turn_a.llm_calls == 1
+    calls_before = len(inner.recorded_requests)
+
+    emerg_out = await _collect(gate_a, _req([_user("I need help"), _user("my tight chest hurts")]))
+    assert _joined_text(emerg_out) == VOICE_EMERGENCY_MESSAGE
+    assert len(inner.recorded_requests) == calls_before
+    assert any("tight chest" in text for text, _mode in classifier.calls)
+    await screener_a.aclose()
+
+    # Case B: regrown turn at cap WITHOUT emergency -> still screened, then gets step limit.
+    classifier_b = ConfigurableClassifier()
+    gate_b, turn_b, _hooks_b, screener_b = _make_gate(inner, settings=cfg, classifier=classifier_b)
+    await _collect(gate_b, _req([_user("I need help")]))
+    assert turn_b.llm_calls == 1
+    calls_before_b = len(inner.recorded_requests)
+
+    limit_out = await _collect(gate_b, _req([_user("I need help"), _user("with parking")]))
+    assert _joined_text(limit_out) == VOICE_STEP_LIMIT_MESSAGE
+    assert len(inner.recorded_requests) == calls_before_b
+    assert any("I need help with parking" in text for text, _mode in classifier_b.calls)
+    await screener_b.aclose()

@@ -683,13 +683,20 @@ class VoiceTurnGate(BaseLlm):
         finally:
             await _cancel_task(model_task)
 
+    async def _screen_capped_caller_turn(self, text: str) -> LlmResponse:
+        result = await self._run_screen_waiter(text)
+        record_screening_metrics(result)
+        if result.action == ScreeningAction.SHORT_CIRCUIT_EMERGENCY:
+            return self._emit_fixed(_LastCodeReply(text=VOICE_EMERGENCY_MESSAGE))
+        return self._emit_fixed(_LastCodeReply(text=VOICE_STEP_LIMIT_MESSAGE))
+
     async def _screen_and_stream(
         self,
         ctx: _RequestContext,
         text: str,
     ) -> AsyncGenerator[LlmResponse]:
         if not self._claim_llm_call():
-            yield self._emit_fixed(_LastCodeReply(text=VOICE_STEP_LIMIT_MESSAGE))
+            yield await self._screen_capped_caller_turn(text)
             return
 
         deadlines = self._make_deadlines(ctx.request_started)
