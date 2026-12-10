@@ -327,6 +327,16 @@ def test_voice_turn_state_played_readback_yes_unclear_reask_and_rejected() -> No
     # consume_readback removes it
     turn.consume_readback()
     assert turn.readback_status(ReadbackKind.ACTION, "pa1") is ReadbackStatus.NOT_HEARD
+    # A grown turn after consume_readback cannot restore or re-confirm the consumed readback
+    assert turn.begin_turn("yes, please book it", is_new=False) is TurnVerdict.CONTINUE
+    assert turn.readback_status(ReadbackKind.ACTION, "pa1") is ReadbackStatus.NOT_HEARD
+
+
+def test_spoken_reply_handles_fullwidth_question_mark_and_very_long_input() -> None:
+    assert classify_spoken_reply("yes\uff1f") is SpokenReply.UNCLEAR
+    long_yes = " ".join(["yes"] * 1500)
+    assert classify_spoken_reply(long_yes) is SpokenReply.YES
+    assert classify_spoken_reply(f"{long_yes} no") is SpokenReply.OTHER
 
 
 def test_voice_turn_state_played_readback_other_rejects() -> None:

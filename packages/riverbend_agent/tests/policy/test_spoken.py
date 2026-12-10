@@ -257,6 +257,15 @@ def test_lookup_readback_exact_for_name_spelled_name_and_code() -> None:
         "Is that right, yes or no?"
     )
     assert (
+        lookup_readback(
+            name="José García",
+            dob=date(1975, 3, 2),
+            caller_texts=["My last name is G-A-R-C-I-A"],
+        )
+        == "I have José García, spelled G, A, R, C, Í, A, born March 2nd, 1975. "
+        "Is that right, yes or no?"
+    )
+    assert (
         lookup_readback(code="7KQ4M2XD")
         == "I have code seven, Kilo, Quebec, four; Mike, two, X-ray, Delta. "
         "Is that right, yes or no?"

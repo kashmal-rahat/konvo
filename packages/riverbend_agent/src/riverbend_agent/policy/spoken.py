@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from datetime import date
 from typing import Any
@@ -377,7 +378,10 @@ def lookup_readback(
         raise ValueError(msg)
 
     last_name = cleaned_name.split()[-1]
-    last_norm = "".join(ch.lower() for ch in last_name if ch.isalpha())
+    folded_last = unicodedata.normalize("NFKD", last_name)
+    last_norm = "".join(
+        ch.lower() for ch in folded_last if not unicodedata.combining(ch) and ch.isalpha()
+    )
     spelled = {word for text in caller_texts for word in spelled_words(text)}
     if last_norm and last_norm in spelled:
         return (

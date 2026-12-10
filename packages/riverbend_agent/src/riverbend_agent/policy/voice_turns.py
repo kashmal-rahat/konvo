@@ -8,7 +8,6 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import date
 from enum import StrEnum
-from functools import cache
 
 from riverbend_agent.state import ReadableState
 from riverbend_contracts import PendingActionType, normalize_confirmation_code
@@ -142,25 +141,26 @@ def _parse_phrases(
 ) -> tuple[bool, bool] | None:
     """Parse the whole token sequence into allowed phrases, longest match first.
 
-    Returns ``(has_yes, has_agreement_or_action)`` or ``None`` if any token is unmatched.
+    Uses iterative bottom-up dynamic programming so arbitrarily long transcripts never
+    hit Python's recursion limit. Returns ``(has_yes, has_agreement_or_action)`` or
+    ``None`` if any token is unmatched.
     """
     n = len(tokens)
+    dp: list[tuple[bool, bool] | None] = [None] * (n + 1)
+    dp[n] = (False, False)
 
-    @cache
-    def _match(index: int) -> tuple[bool, bool] | None:
-        if index == n:
-            return (False, False)
+    for index in range(n - 1, -1, -1):
         for phrase_tokens, group in table:
             end = index + len(phrase_tokens)
-            if end <= n and tokens[index:end] == phrase_tokens:
-                rest = _match(end)
-                if rest is not None:
+            if end <= n:
+                rest = dp[end]
+                if rest is not None and tokens[index:end] == phrase_tokens:
                     has_yes = rest[0] or group == "yes"
                     has_agree = rest[1] or group in ("agreement", "action")
-                    return (has_yes, has_agree)
-        return None
+                    dp[index] = (has_yes, has_agree)
+                    break
 
-    return _match(0)
+    return dp[0]
 
 
 def classify_spoken_reply(
@@ -171,7 +171,7 @@ def classify_spoken_reply(
     """Classify a caller's spoken reply to an open readback (owner decision D9)."""
     if not text:
         return SpokenReply.OTHER
-    has_question = "?" in text
+    has_question = any(ch in "?\uff1f\u00bf" for ch in text)
     tokens = tuple(_normalize_spoken(text))
     if not tokens:
         return SpokenReply.OTHER
@@ -356,8 +356,9 @@ class VoiceTurnState:
         return ReadbackStatus.NOT_HEARD
 
     def consume_readback(self) -> None:
-        """Remove the open readback after a commit has been allowed."""
+        """Remove the open readback and its saved copy after a commit has been allowed."""
         self._readback = None
+        self._saved_readback = None
         self._consumed_this_turn = True
 
     def fail_turn(self, *, spoke: bool) -> None:
