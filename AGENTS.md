@@ -5,7 +5,7 @@
 **Riverbend Scheduling Assistant** is a production-grade, HIPAA-ready AI outpatient scheduling system for Riverbend General Hospital (Part 1: embeddable web chat, submitted; Part 2: browser voice through the same agent, in progress, design in [ADR-012](docs/adr/ADR-012-voice-cascade-spikes.md)) on GCP.
 
 Before starting **any** milestone, read:
-1. `docs/brief.md` (**source of truth** — if `docs/PLAN.md` and `docs/brief.md` ever disagree on requirements or business rules, `docs/brief.md` wins; stop and ask before changing the design)
+1. `docs/brief.md` (**source of truth** — if `docs/PLAN.md` and `docs/brief.md` ever disagree on requirements or business rules, `docs/brief.md` wins; stop and ask before changing the design) and `docs/brief-part2.md` (**source of truth** for the Part 2 voice requirements)
 2. `config/seed/riverbend-seed-data.json` (immutable domain truth — never modify)
 3. `docs/PLAN.md` (Revision 5, approved architecture and design)
 4. `docs/MILESTONES.md` (ordered milestone definitions and acceptance criteria)
@@ -138,7 +138,7 @@ Batch related small changes and run one Level 3 check before deploying them toge
 ## 8. Session Workflow & Definition of Done
 
 ### Workflow (Every Session)
-1. Read `docs/brief.md`, `config/seed/riverbend-seed-data.json`, `docs/PLAN.md`, `docs/MILESTONES.md`, and `docs/PROGRESS.md`.
+1. Read `docs/brief.md`, `docs/brief-part2.md` (source of truth for voice requirements), `config/seed/riverbend-seed-data.json`, `docs/PLAN.md`, `docs/MILESTONES.md`, and `docs/PROGRESS.md`.
 2. Work on **exactly one milestone** per session.
 3. **Tests first:** write failing unit/integration/contract tests for the milestone's rules and acceptance criteria before implementing production code.
 4. Keep changes strictly inside the milestone's scope.
