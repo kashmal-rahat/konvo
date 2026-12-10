@@ -624,6 +624,8 @@ async def test_circuit_breaker_fallback_timeout_and_slow_primary_to_apology() ->
         fallback_first_token_timeout_seconds=0.25,
     )
     cfg = _settings(
+        screening_timeout_seconds=0.1,
+        screening_hedge_after_seconds=0.05,
         voice_first_token_timeout_seconds=0.05,
         voice_fallback_first_token_timeout_seconds=0.25,
         voice_reply_deadline_seconds=0.4,
@@ -661,6 +663,8 @@ async def test_circuit_breaker_fallback_timeout_and_slow_primary_to_apology() ->
         fallback_first_token_timeout_seconds=0.5,
     )
     cfg_short = _settings(
+        screening_timeout_seconds=0.08,
+        screening_hedge_after_seconds=0.04,
         voice_first_token_timeout_seconds=0.05,
         voice_fallback_first_token_timeout_seconds=0.5,
         voice_reply_deadline_seconds=0.14,
@@ -984,6 +988,8 @@ async def test_d10_model_text_before_resume_timeout_disallows_repeated_yes() -> 
         ],
     )
     cfg = _settings(
+        screening_timeout_seconds=0.08,
+        screening_hedge_after_seconds=0.04,
         voice_first_token_timeout_seconds=0.05,
         voice_fallback_first_token_timeout_seconds=0.1,
         voice_reply_deadline_seconds=0.12,
@@ -1049,3 +1055,53 @@ async def test_regrown_turn_at_step_limit_screens_first_for_emergency_and_non_em
     assert len(inner.recorded_requests) == calls_before_b
     assert any("I need help with parking" in text for text, _mode in classifier_b.calls)
     await screener_b.aclose()
+
+
+def test_voice_reply_deadline_must_exceed_screening_timeout() -> None:
+    """Fix 3: Defaults satisfy voice_reply_deadline > screening_timeout; violation is rejected."""
+    from pydantic import ValidationError
+
+    default_cfg = _settings()
+    assert default_cfg.voice_reply_deadline_seconds > default_cfg.screening_timeout_seconds
+
+    for bad_deadline in (3.0, 2.5):
+        with pytest.raises(ValidationError, match="VOICE_REPLY_DEADLINE_SECONDS"):
+            _settings(
+                screening_timeout_seconds=3.0,
+                screening_hedge_after_seconds=1.2,
+                voice_reply_deadline_seconds=bad_deadline,
+            )
+
+
+async def test_deadline_while_screening_pending_returns_apology_and_calls_fail_turn() -> None:
+    """Fix 3: Deadline while screening is pending returns apology and calls fail_turn."""
+    screen_gate = asyncio.Event()
+    classifier = ConfigurableClassifier(gate=screen_gate)
+    inner = ScriptedLlm(
+        model="fake-voice",
+        steps=[lambda _r, _t: text_response("Should never be spoken.", partial=False)],
+    )
+    cfg = _settings(
+        screening_timeout_seconds=0.3,
+        screening_hedge_after_seconds=0.1,
+        voice_first_token_timeout_seconds=0.05,
+        voice_fallback_first_token_timeout_seconds=0.2,
+        voice_reply_deadline_seconds=0.4,
+        turn_timeout_seconds=0.08,
+    )
+    turn = VoiceTurnState()
+    turn.session_state = {}
+    turn.offer_readback(ReadbackKind.ACTION, "pa-1", "Booking readback.", 1, PendingActionType.BOOK)
+    turn.mark_played(1)
+    gate, turn, hooks, screener = _make_gate(inner, settings=cfg, turn=turn, classifier=classifier)
+
+    out = await _collect(gate, _req([_user("yes")]))
+    assert _joined_text(out) == VOICE_TROUBLE_MESSAGE
+    assert "Should never be spoken." not in _joined_text(out)
+    assert hooks.slow_reply_count == 1
+    # fail_turn(spoke=False) ran: D10 restored readback with reask_used=True (plain yes confirms,
+    # unclear rejects without re-ask).
+    verdict = turn.begin_turn("uh-huh", is_new=True)
+    assert verdict.value == "continue"
+    assert turn.readback_status(ReadbackKind.ACTION, "pa-1").value == "rejected"
+    await screener.aclose()

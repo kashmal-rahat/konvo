@@ -149,6 +149,13 @@ class AgentSettings(BaseSettings):
         return value
 
     @model_validator(mode="after")
+    def _validate_voice_reply_deadline(self) -> AgentSettings:
+        if self.voice_reply_deadline_seconds <= self.screening_timeout_seconds:
+            msg = "VOICE_REPLY_DEADLINE_SECONDS must be greater than SCREENING_TIMEOUT_SECONDS."
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
     def _enforce_fail_safe_runtime_guards(self) -> AgentSettings:  # noqa: C901
         if not (0.0 < self.screening_hedge_after_seconds < self.screening_timeout_seconds):
             msg = (

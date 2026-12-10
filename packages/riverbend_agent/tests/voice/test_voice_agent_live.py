@@ -588,6 +588,8 @@ async def test_d10_apology_preserves_yes_without_tool_but_not_after_released_too
     h1 = await build_voice_harness(
         text_model=llm1,
         settings_overrides={
+            "screening_timeout_seconds": 0.08,
+            "screening_hedge_after_seconds": 0.04,
             "voice_first_token_timeout_seconds": 0.05,
             "voice_fallback_first_token_timeout_seconds": 0.1,
             "voice_reply_deadline_seconds": 0.12,
@@ -648,6 +650,8 @@ async def test_d10_apology_preserves_yes_without_tool_but_not_after_released_too
     h2 = await build_voice_harness(
         text_model=llm2,
         settings_overrides={
+            "screening_timeout_seconds": 0.08,
+            "screening_hedge_after_seconds": 0.04,
             "voice_first_token_timeout_seconds": 0.05,
             "voice_fallback_first_token_timeout_seconds": 0.1,
             "voice_reply_deadline_seconds": 0.12,
@@ -694,6 +698,8 @@ async def test_d10_apology_preserves_yes_without_tool_but_not_after_released_too
     h3 = await build_voice_harness(
         text_model=llm3,
         settings_overrides={
+            "screening_timeout_seconds": 0.08,
+            "screening_hedge_after_seconds": 0.04,
             "voice_first_token_timeout_seconds": 0.05,
             "voice_fallback_first_token_timeout_seconds": 0.1,
             "voice_reply_deadline_seconds": 0.12,
@@ -764,6 +770,8 @@ async def test_d10_model_text_then_resume_apology_forces_reread_before_commit() 
     h = await build_voice_harness(
         text_model=llm,
         settings_overrides={
+            "screening_timeout_seconds": 0.08,
+            "screening_hedge_after_seconds": 0.04,
             "voice_first_token_timeout_seconds": 0.05,
             "voice_fallback_first_token_timeout_seconds": 0.1,
             "voice_reply_deadline_seconds": 0.12,
