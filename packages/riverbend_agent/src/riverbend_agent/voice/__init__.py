@@ -48,6 +48,7 @@ from riverbend_agent.voice.hooks import NOOP_VOICE_TURN_HOOKS, NoopVoiceTurnHook
 from riverbend_agent.voice.latency import TurnLatencyRecord, TurnLatencyTracker
 from riverbend_agent.voice.phrase_bank import (
     DEFAULT_PHRASE_CONCURRENCY,
+    DEFAULT_PHRASE_SYNTHESIS_TIMEOUT_SECONDS,
     DEFAULT_PHRASE_WAIT_TIMEOUT_SECONDS,
     CachedPhrase,
     PhraseBank,
@@ -85,6 +86,7 @@ from riverbend_agent.voice.vertex import vertex_client_kwargs
 __all__ = [
     "DEFAULT_END_DRAIN_TIMEOUT_SECONDS",
     "DEFAULT_PHRASE_CONCURRENCY",
+    "DEFAULT_PHRASE_SYNTHESIS_TIMEOUT_SECONDS",
     "DEFAULT_PHRASE_WAIT_TIMEOUT_SECONDS",
     "DEFAULT_VOICE_APP_NAME",
     "FILLER_PHRASE_KEYS",

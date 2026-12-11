@@ -102,7 +102,7 @@ class _FakeTimerHost:
     def on_time_warning(self) -> None:
         self.events.append(("time_warning", self.clock.now()))
 
-    def on_time_limit_wait_for_write(self) -> None:
+    def on_time_limit_wait(self) -> None:
         self.events.append(("wait_for_write", self.clock.now()))
 
     def on_time_limit_goodbye(self) -> None:
@@ -404,3 +404,171 @@ async def test_closing_emergency_continues_after_silence_but_ends_after_time_or_
         assert host.ended_reasons == [EndReason.TURN_LIMIT]
     finally:
         await timers.stop()
+
+
+async def test_time_limit_waits_for_unplayed_reply_or_fallback_within_hard_cap() -> None:
+    """Finding 2: At max_seconds with unplayed audio, goodbye_time waits for played or fallback."""
+    # 1. Waits for playback_done.
+    clock1 = FakeMonotonicClock(start=0.0)
+    host1 = _FakeTimerHost(clock=clock1)
+    timers1 = CallTimers(
+        callbacks=host1,
+        max_seconds=60,
+        silence_prompt_seconds=300.0,
+        silence_end_seconds=300.0,
+        monotonic_fn=clock1.now,
+        sleep_fn=clock1.sleep,
+    )
+    host1.timers = timers1
+    timers1.start()
+    try:
+        await clock1.advance(59.0)
+        host1.unplayed_audio = True
+        host1.playback_end_at = 64.0
+        timers1.on_state_changed()
+
+        await clock1.advance(1.0)  # t = 60.0 (max_seconds)
+        assert all(ev[0] != "goodbye_time" for ev in host1.events)
+
+        await clock1.advance(3.0)  # t = 63.0 -> still playing
+        assert all(ev[0] != "goodbye_time" for ev in host1.events)
+
+        host1.unplayed_audio = False
+        timers1.on_state_changed()
+        await clock1.advance(0.0)
+        assert host1.events[-1] == ("goodbye_time", 63.0)
+    finally:
+        await timers1.stop()
+
+    # 2. Missing playback_done -> waits until audio_end + 2 s fallback.
+    clock2 = FakeMonotonicClock(start=0.0)
+    host2 = _FakeTimerHost(clock=clock2)
+    timers2 = CallTimers(
+        callbacks=host2,
+        max_seconds=60,
+        silence_prompt_seconds=300.0,
+        silence_end_seconds=300.0,
+        monotonic_fn=clock2.now,
+        sleep_fn=clock2.sleep,
+    )
+    host2.timers = timers2
+    timers2.start()
+    try:
+        await clock2.advance(59.0)
+        host2.unplayed_audio = True
+        host2.playback_end_at = 63.0
+        timers2.on_state_changed()
+
+        await clock2.advance(5.5)  # t = 64.5 (fallback at 65.0)
+        assert all(ev[0] != "goodbye_time" for ev in host2.events)
+        await clock2.advance(0.5)  # t = 65.0
+        assert host2.events[-1] == ("goodbye_time", 65.0)
+    finally:
+        await timers2.stop()
+
+    # 3. Audio/reply stuck beyond +30 s -> hard cap forces TIME_LIMIT at t = 90.0.
+    clock3 = FakeMonotonicClock(start=0.0)
+    host3 = _FakeTimerHost(clock=clock3)
+    timers3 = CallTimers(
+        callbacks=host3,
+        max_seconds=60,
+        silence_prompt_seconds=300.0,
+        silence_end_seconds=300.0,
+        monotonic_fn=clock3.now,
+        sleep_fn=clock3.sleep,
+    )
+    host3.timers = timers3
+    timers3.start()
+    try:
+        await clock3.advance(59.0)
+        host3.reply_in_flight = True
+        timers3.on_state_changed()
+        await clock3.advance(30.5)  # t = 89.5
+        assert host3.ended_reasons == []
+        await clock3.advance(0.5)  # t = 90.0 (60 + 30)
+        assert host3.ended_reasons == [EndReason.TIME_LIMIT]
+    finally:
+        await timers3.stop()
+
+
+async def test_silence_closing_cancelled_by_emergency_keeps_warning_and_time_limit_alive() -> None:
+    """Finding 3: Emergency cancelling goodbye_silence at warn or max_seconds keeps time loop."""
+    # 1. goodbye_silence playing at max_seconds - 60 (t=60), emergency cancels it ->
+    #    time_warning plays once quiet, and goodbye_time plays at max_seconds (t=120).
+    clock1 = FakeMonotonicClock(start=0.0)
+    host1 = _FakeTimerHost(clock=clock1)
+    timers1 = CallTimers(
+        callbacks=host1,
+        max_seconds=120,
+        silence_prompt_seconds=300.0,
+        silence_end_seconds=300.0,
+        monotonic_fn=clock1.now,
+        sleep_fn=clock1.sleep,
+    )
+    host1.timers = timers1
+    timers1.start()
+    try:
+        await clock1.advance(58.0)
+        host1.on_silence_goodbye()  # enters ClosingKind.SILENCE, audio ends at 60.0
+        await clock1.advance(2.5)  # t = 60.5 (past warn_at=60, before 62.0 fallback)
+        assert all(ev[0] != "time_warning" for ev in host1.events)
+
+        # Emergency cancels goodbye_silence and plays until t=63.0.
+        host1.reply_in_flight = True
+        host1.unplayed_audio = True
+        host1.playback_end_at = 63.0
+        assert timers1.on_closing_emergency() is ClosingKind.SILENCE
+        await clock1.advance(2.5)  # t = 63.0
+        assert all(ev[0] != "time_warning" for ev in host1.events)
+
+        # Emergency finishes playing -> time_warning plays once quiet!
+        host1.reply_in_flight = False
+        host1.unplayed_audio = False
+        timers1.on_state_changed()
+        await clock1.advance(0.0)
+        assert host1.events[-1] == ("time_warning", 63.0)
+
+        # Advance to max_seconds=120 -> goodbye_time still fires!
+        await clock1.advance(57.0)
+        assert host1.events[-1] == ("goodbye_time", 120.0)
+    finally:
+        await timers1.stop()
+
+    # 2. goodbye_silence playing at max_seconds (t=60), emergency cancels it ->
+    #    goodbye_time plays after the emergency finishes, within the 30 s cap.
+    clock2 = FakeMonotonicClock(start=0.0)
+    host2 = _FakeTimerHost(clock=clock2)
+    timers2 = CallTimers(
+        callbacks=host2,
+        max_seconds=60,
+        silence_prompt_seconds=300.0,
+        silence_end_seconds=300.0,
+        monotonic_fn=clock2.now,
+        sleep_fn=clock2.sleep,
+    )
+    host2.timers = timers2
+    timers2.start()
+    try:
+        await clock2.advance(59.0)
+        host2.on_silence_goodbye()  # ClosingKind.SILENCE, ends 61.0 (fallback 63.0)
+        await clock2.advance(1.5)  # t = 60.5 (past max_seconds=60)
+        assert all(ev[0] != "goodbye_time" for ev in host2.events)
+
+        # Emergency cancels goodbye_silence and plays until t=64.0.
+        host2.reply_in_flight = True
+        host2.unplayed_audio = True
+        host2.playback_end_at = 64.0
+        assert timers2.on_closing_emergency() is ClosingKind.SILENCE
+        await clock2.advance(3.5)  # t = 64.0
+        assert all(ev[0] != "goodbye_time" for ev in host2.events)
+
+        # Emergency finishes -> goodbye_time plays immediately (well within +30 s cap).
+        host2.reply_in_flight = False
+        host2.unplayed_audio = False
+        timers2.on_state_changed()
+        await clock2.advance(0.0)
+        assert host2.events[-1] == ("goodbye_time", 64.0)
+        timers2.on_closing_reply_played(100)
+        assert host2.ended_reasons == [EndReason.TIME_LIMIT]
+    finally:
+        await timers2.stop()

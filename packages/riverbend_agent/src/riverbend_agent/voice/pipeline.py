@@ -470,24 +470,21 @@ class CascadeVoicePipeline:
         self._turn.suspend_readback()
         self._play_phrase_key(PhraseKey.TIME_WARNING)
 
-    def on_time_limit_wait_for_write(self) -> None:
-        """Block new non-emergency turns while an active commit_pending_action finishes."""
+    def on_time_limit_wait(self) -> None:
+        """Suspend readback and block new non-emergency turns while active work/audio finishes."""
         self._turn.suspend_readback()
         self._speaking_active = False
         self._cancel_resume_timer()
         self._ingress.set_closing(True)
 
     def on_time_limit_goodbye(self) -> None:
-        """Cut any non-closing reply, enter closing mode, and play cached `goodbye_time`."""
+        """Suspend readback, enter closing mode, and play cached `goodbye_time` without cutting."""
         if self._ending:
             return
         self._turn.suspend_readback()
         self._speaking_active = False
         self._cancel_resume_timer()
         self._ingress.set_closing(True)
-        if self._has_unplayed_or_preparing():
-            self._cut_playback(start_resume_timer=False)
-            self._ingress.cancel_cascade_turn()
         reply_id = self._play_phrase_key(PhraseKey.GOODBYE_TIME)
         audio_end = self._reply_audio_end_at.get(reply_id) if reply_id is not None else None
         self._timers.enter_closing(

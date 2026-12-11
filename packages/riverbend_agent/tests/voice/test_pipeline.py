@@ -2535,20 +2535,31 @@ async def test_v32_time_warning_and_limit_during_write_and_during_readback() -> 
         await _wait_greeting_and_ack(rig2)
         idx = len(rig2.events)
         rig2.stt.say("Thursday follow-up.")
-        c1 = await rig2.wait_for(
+        await rig2.wait_for(
             AgentCaption, lambda ev: ev.final and "8 AM" in ev.text, timeout=5.0, start_index=idx
         )
-        rig2.pipeline.playback_done(c1.reply_id)
+        _ack_all_replies(rig2, idx)
+        await clock2.advance(29.0)  # t = 29.0, 1 s before max_seconds=30
         idx = len(rig2.events)
         rig2.stt.say("Book for Jordan Ellis, March 4 1987.")
-        await rig2.wait_for(
+        rb2 = await rig2.wait_for(
             AgentCaption,
             lambda ev: ev.final and "Is that right, yes or no?" in ev.text,
             timeout=5.0,
             start_index=idx,
         )
-        # Hit max_seconds=30 while readback is unplayed (no playback_done).
-        await clock2.advance(30.0)
+        # Hit max_seconds=30 while readback is still playing -> readback is NOT cut,
+        # but is suspended so a "yes" after it never commits.
+        await clock2.advance(1.0)  # t = 30.0
+        assert [ev for ev in rig2.events[idx:] if isinstance(ev, ClearAudio)] == []
+        assert [
+            ev
+            for ev in rig2.events[idx:]
+            if isinstance(ev, AgentCaption) and ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_TIME][0]
+        ] == []
+        rig2.pipeline.playback_done(rb2.reply_id)
+        rig2.stt.say("Yes, book it.")
+        await clock2.advance(0.0)
         gb2 = await rig2.wait_for(
             AgentCaption,
             lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_TIME][0],
@@ -3369,3 +3380,201 @@ async def test_v32_time_warning_suspends_readback_and_non_local_requires_phrase_
             )
     finally:
         await rig.stop()
+
+
+async def test_v32_emergency_before_max_seconds_plays_in_full_before_goodbye_time() -> None:
+    """Finding 2: Emergency started just before max_seconds plays uncut, then goodbye_time."""
+    from riverbend_agent.voice.phrases import PHRASE_TEXTS, PhraseKey
+
+    from .test_call_timers import FakeMonotonicClock
+
+    clock = FakeMonotonicClock(start=0.0)
+    rig = await build_pipeline_rig(
+        text_model=ScriptedLlm(model="fake-voice", steps=[]),
+        enable_phrases=True,
+        max_seconds=30,
+        ms_per_char=20.0,  # ~3 s emergency audio so it spans across max_seconds
+        monotonic_fn=clock.now,
+        sleep_fn=clock.sleep,
+        settings_overrides={
+            "voice_silence_prompt_seconds": 60.0,
+            "voice_silence_end_seconds": 60.0,
+        },
+    )
+    await rig.start()
+    try:
+        assert rig.pipeline is not None
+        await _wait_greeting_and_ack(rig)
+
+        # Advance to t=29 (1 s before max_seconds=30) and trigger an emergency!
+        await clock.advance(29.0)
+        em_idx = len(rig.events)
+        rig.stt.say("I can't breathe")
+        em_cap = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and ev.text == VOICE_EMERGENCY_MESSAGE,
+            timeout=5.0,
+            start_index=em_idx,
+        )
+        # Cross max_seconds=30 while emergency audio is unplayed -> no cut, no goodbye_time.
+        await clock.advance(1.5)  # t = 30.5 (emergency audio ~3 s ends ~32.0)
+        assert [ev for ev in rig.events[em_idx:] if isinstance(ev, ClearAudio)] == []
+        assert [
+            ev
+            for ev in rig.events[em_idx:]
+            if isinstance(ev, AgentCaption) and ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_TIME][0]
+        ] == []
+
+        # Emergency finishes playing -> NOW goodbye_time plays and call ends with TIME_LIMIT!
+        rig.pipeline.playback_done(em_cap.reply_id)
+        await clock.advance(0.0)
+        gb_cap = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_TIME][0],
+            timeout=3.0,
+            start_index=em_idx,
+        )
+        assert [ev for ev in rig.events[em_idx:] if isinstance(ev, ClearAudio)] == []
+        rig.pipeline.playback_done(gb_cap.reply_id)
+        ended = await rig.wait_for(CallEnded, timeout=5.0, start_index=em_idx)
+        assert ended == CallEnded(reason=EndReason.TIME_LIMIT)
+    finally:
+        await rig.stop()
+
+
+async def test_v32_emergency_during_goodbye_silence_keeps_warn_and_time_limit() -> None:
+    """Finding 3 (pipeline): Emergency during goodbye_silence keeps warning and time limit."""
+    from riverbend_agent.voice.phrases import PHRASE_TEXTS, PhraseKey
+
+    from .test_call_timers import FakeMonotonicClock
+
+    # 1. goodbye_silence playing at max_seconds - 60 (t=60), emergency cancels it ->
+    #    time_warning plays once quiet, and goodbye_time plays at max_seconds (t=120).
+    clock1 = FakeMonotonicClock(start=0.0)
+    rig1 = await build_pipeline_rig(
+        text_model=ScriptedLlm(model="fake-voice", steps=[]),
+        enable_phrases=True,
+        max_seconds=120,
+        monotonic_fn=clock1.now,
+        sleep_fn=clock1.sleep,
+        settings_overrides={
+            "voice_silence_prompt_seconds": 29.0,
+            "voice_silence_end_seconds": 30.0,
+        },
+    )
+    await rig1.start()
+    try:
+        assert rig1.pipeline is not None
+        await _wait_greeting_and_ack(rig1)
+
+        # At t=29 -> still_there; ack -> at t=59 -> goodbye_silence (closing SILENCE at t=60!).
+        await clock1.advance(29.0)
+        still = await rig1.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.STILL_THERE][0],
+            timeout=3.0,
+            start_index=0,
+        )
+        rig1.pipeline.playback_done(still.reply_id)
+
+        await clock1.advance(30.0)  # t = 59.0
+        await rig1.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_SILENCE][0],
+            timeout=3.0,
+            start_index=0,
+        )
+        # Cross warn_at=60 while goodbye_silence is unplayed (its audio + 2 s fallback > 60.5).
+        await clock1.advance(1.5)  # t = 60.5
+        em_idx = len(rig1.events)
+        rig1.stt.say("I can't breathe")
+        em_cap = await rig1.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and ev.text == VOICE_EMERGENCY_MESSAGE,
+            timeout=5.0,
+            start_index=em_idx,
+        )
+        rig1.pipeline.playback_done(em_cap.reply_id)
+        await clock1.advance(0.0)
+
+        # time_warning must still play once emergency finishes!
+        warn = await rig1.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.TIME_WARNING][0],
+            timeout=3.0,
+            start_index=em_idx,
+        )
+        rig1.pipeline.playback_done(warn.reply_id)
+
+        # Advance to t=120 (max_seconds) -> goodbye_time still plays!
+        await clock1.advance(60.0)
+        gb_time = await rig1.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_TIME][0],
+            timeout=3.0,
+            start_index=em_idx,
+        )
+        rig1.pipeline.playback_done(gb_time.reply_id)
+        ended1 = await rig1.wait_for(CallEnded, timeout=5.0, start_index=em_idx)
+        assert ended1 == CallEnded(reason=EndReason.TIME_LIMIT)
+    finally:
+        await rig1.stop()
+
+    # 2. goodbye_silence playing at max_seconds (t=60), emergency cancels it ->
+    #    emergency plays in full, THEN goodbye_time plays and ends with TIME_LIMIT!
+    clock2 = FakeMonotonicClock(start=0.0)
+    rig2 = await build_pipeline_rig(
+        text_model=ScriptedLlm(model="fake-voice", steps=[]),
+        enable_phrases=True,
+        max_seconds=60,
+        monotonic_fn=clock2.now,
+        sleep_fn=clock2.sleep,
+        settings_overrides={
+            "voice_silence_prompt_seconds": 29.0,
+            "voice_silence_end_seconds": 30.0,
+        },
+    )
+    await rig2.start()
+    try:
+        assert rig2.pipeline is not None
+        await _wait_greeting_and_ack(rig2)
+        await clock2.advance(29.0)
+        still2 = await rig2.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.STILL_THERE][0],
+            timeout=3.0,
+            start_index=0,
+        )
+        rig2.pipeline.playback_done(still2.reply_id)
+
+        await clock2.advance(30.0)  # t = 59.0 -> goodbye_silence starts
+        await rig2.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_SILENCE][0],
+            timeout=3.0,
+            start_index=0,
+        )
+        # Cross max_seconds=60 while goodbye_silence is playing.
+        await clock2.advance(1.5)  # t = 60.5
+        em_idx2 = len(rig2.events)
+        rig2.stt.say("I can't breathe")
+        em_cap2 = await rig2.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and ev.text == VOICE_EMERGENCY_MESSAGE,
+            timeout=5.0,
+            start_index=em_idx2,
+        )
+        # Emergency finishes playing -> goodbye_time plays immediately (well within +30 s cap)!
+        rig2.pipeline.playback_done(em_cap2.reply_id)
+        await clock2.advance(0.0)
+        gb_time2 = await rig2.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_TIME][0],
+            timeout=3.0,
+            start_index=em_idx2,
+        )
+        rig2.pipeline.playback_done(gb_time2.reply_id)
+        ended2 = await rig2.wait_for(CallEnded, timeout=5.0, start_index=em_idx2)
+        assert ended2 == CallEnded(reason=EndReason.TIME_LIMIT)
+    finally:
+        await rig2.stop()

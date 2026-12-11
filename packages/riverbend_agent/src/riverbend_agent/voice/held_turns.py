@@ -118,11 +118,6 @@ class HeldTurnIngress(LiveIngress):
         if not enabled and not self._holding:
             self._hold_wake.set()
 
-    def cancel_cascade_turn(self) -> None:
-        """Inject an internal onset into CascadeLive to cancel an in-flight non-write turn."""
-        if self._out is not None and not self._stt_ended:
-            self._out.put_nowait(UserSpeechStarted())
-
     def notify_caller_stopped(self) -> None:
         """Wake the releaser when the caller stops speaking (e.g., resume wait expired)."""
         self._hold_wake.set()

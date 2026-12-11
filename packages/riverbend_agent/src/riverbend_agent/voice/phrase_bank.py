@@ -22,6 +22,7 @@ logger = structlog.get_logger(__name__)
 
 DEFAULT_PHRASE_CONCURRENCY = 4
 DEFAULT_PHRASE_WAIT_TIMEOUT_SECONDS = 10.0
+DEFAULT_PHRASE_SYNTHESIS_TIMEOUT_SECONDS = 10.0
 _BYTES_PER_SAMPLE = 2
 
 
@@ -61,24 +62,30 @@ async def _synthesize_phrase(
     key: PhraseKey,
     text: str,
     semaphore: asyncio.Semaphore,
+    synthesis_timeout_seconds: float,
 ) -> CachedPhrase | None:
     cancel = asyncio.Event()
     chunks: list[bytes] = []
     spoken_parts: list[str] = []
     rate = DEFAULT_OUTPUT_PCM_RATE
     async with semaphore:
+        stream = tts(_single_text_stream(text), cancel=cancel)
         try:
-            async with contextlib.aclosing(tts(_single_text_stream(text), cancel=cancel)) as stream:
-                async for event in stream:
-                    if isinstance(event, AudioChunk):
-                        if event.blob.data:
-                            chunks.append(bytes(event.blob.data))
-                        _, _, parsed_rate = parse_audio_mime(event.blob.mime_type)
-                        rate = parsed_rate
-                    elif isinstance(event, AgentSpokenOutput):
-                        spoken_parts.append(event.text)
+            async with contextlib.aclosing(stream) as events:
+                try:
+                    async with asyncio.timeout(synthesis_timeout_seconds):
+                        async for event in events:
+                            if isinstance(event, AudioChunk):
+                                if event.blob.data:
+                                    chunks.append(bytes(event.blob.data))
+                                _, _, parsed_rate = parse_audio_mime(event.blob.mime_type)
+                                rate = parsed_rate
+                            elif isinstance(event, AgentSpokenOutput):
+                                spoken_parts.append(event.text)
+                except BaseException:
+                    cancel.set()
+                    raise
         except asyncio.CancelledError:
-            cancel.set()
             raise
         except Exception as exc:
             logger.warning(
@@ -106,20 +113,24 @@ class PhraseBank:
         tts: LiveEgress,
         *,
         max_concurrency: int = DEFAULT_PHRASE_CONCURRENCY,
+        synthesis_timeout_seconds: float = DEFAULT_PHRASE_SYNTHESIS_TIMEOUT_SECONDS,
         choose_fn: Callable[[Sequence[CachedPhrase]], CachedPhrase] | None = None,
     ) -> None:
         if max_concurrency < 1:
             msg = "max_concurrency must be at least 1."
             raise ValueError(msg)
+        if synthesis_timeout_seconds <= 0.0:
+            msg = "synthesis_timeout_seconds must be positive."
+            raise ValueError(msg)
         self._tts = tts
         self._max_concurrency = max_concurrency
+        self._synthesis_timeout_seconds = synthesis_timeout_seconds
         self._choose = choose_fn or secrets.choice
 
         self._loaded: bool = False
         self._phrases: dict[PhraseKey, tuple[CachedPhrase, ...]] = {}
         self._load_task: asyncio.Task[None] | None = None
         self._last_error: VoiceUnavailableError | None = None
-        self._waiters: int = 0
 
     @property
     def is_loaded(self) -> bool:
@@ -147,21 +158,11 @@ class PhraseBank:
         if task is None:
             raise VoiceUnavailableError("Voice phrase bank failed to start loading.")
 
-        self._waiters += 1
-        timed_out = False
         try:
             async with asyncio.timeout(timeout_seconds):
                 await asyncio.shield(task)
         except TimeoutError as exc:
-            timed_out = True
             raise VoiceUnavailableError("Voice phrase bank load timed out.") from exc
-        finally:
-            self._waiters -= 1
-            if timed_out and self._waiters == 0 and self._load_task is task and not task.done():
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await task
-                self._load_task = None
 
         if not self._loaded:
             raise self._last_error or VoiceUnavailableError(
@@ -199,7 +200,13 @@ class PhraseBank:
         ]
         results = await asyncio.gather(
             *(
-                _synthesize_phrase(self._tts, key=key, text=text, semaphore=semaphore)
+                _synthesize_phrase(
+                    self._tts,
+                    key=key,
+                    text=text,
+                    semaphore=semaphore,
+                    synthesis_timeout_seconds=self._synthesis_timeout_seconds,
+                )
                 for key, text in work
             )
         )

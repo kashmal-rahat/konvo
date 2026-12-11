@@ -55,7 +55,7 @@ class CallTimerCallbacks(Protocol):
 
     def on_time_warning(self) -> None: ...
 
-    def on_time_limit_wait_for_write(self) -> None: ...
+    def on_time_limit_wait(self) -> None: ...
 
     def on_time_limit_goodbye(self) -> None: ...
 
@@ -102,7 +102,7 @@ class CallTimers:
         self._silence_stage: int = 0
         self._closing_kind: ClosingKind | None = None
         self._closing_reply_id: int | None = None
-        self._time_limit_waiting_for_write: bool = False
+        self._time_limit_waiting: bool = False
 
         self._silence_wake = asyncio.Event()
         self._time_wake = asyncio.Event()
@@ -127,9 +127,14 @@ class CallTimers:
         return self._closing_kind is not None
 
     @property
+    def is_time_limit_waiting(self) -> bool:
+        """Return True when max_seconds passed and active work or audio is finishing."""
+        return self._time_limit_waiting
+
+    @property
     def is_time_limit_waiting_for_write(self) -> bool:
-        """Return True when max_seconds passed and we are awaiting an active write + result."""
-        return self._time_limit_waiting_for_write
+        """Alias for ``is_time_limit_waiting``."""
+        return self._time_limit_waiting
 
     def start(self) -> None:
         """Start the silence, time-limit, and +30 s hard-ceiling background tasks."""
@@ -288,7 +293,7 @@ class CallTimers:
     def _is_idle_for_silence(self) -> bool:
         return (
             self._closing_kind is None
-            and not self._time_limit_waiting_for_write
+            and not self._time_limit_waiting
             and not self._cb.is_tool_running()
             and not self._cb.is_reply_in_flight()
             and not self._cb.is_caller_speaking()
@@ -330,11 +335,15 @@ class CallTimers:
         if wait_until_warn > 0.0:
             await self._sleep(wait_until_warn)
 
-        while not self._stopped and self._closing_kind is None:
+        while not self._should_stop_time_loop():
             self._time_wake.clear()
             now = self._monotonic()
             if now >= limit_at:
                 return
+            remaining_to_limit = max(0.0, limit_at - now)
+            if self._closing_kind is ClosingKind.SILENCE:
+                await self._wait_wake_or_sleep(self._time_wake, remaining_to_limit)
+                continue
             busy = (
                 self._cb.is_caller_speaking()
                 or self._cb.is_reply_in_flight()
@@ -344,15 +353,14 @@ class CallTimers:
             if not busy and audio_wait <= 0.0:
                 self._cb.on_time_warning()
                 return
-            remaining_to_limit = max(0.0, limit_at - now)
             step = min(remaining_to_limit, audio_wait) if not busy else remaining_to_limit
             await self._wait_wake_or_sleep(self._time_wake, step)
 
-    async def _wait_for_write_and_result(self) -> None:
-        self._time_limit_waiting_for_write = True
-        self._cb.on_time_limit_wait_for_write()
+    async def _wait_for_active_turn(self) -> None:
+        self._time_limit_waiting = True
+        self._cb.on_time_limit_wait()
         try:
-            while not self._stopped and self._closing_kind is None:
+            while not self._should_stop_time_loop():
                 self._time_wake.clear()
                 busy = self._cb.is_write_running() or self._cb.is_reply_in_flight()
                 audio_wait = self._audio_fallback_remaining()
@@ -363,10 +371,13 @@ class CallTimers:
                 else:
                     await self._time_wake.wait()
         finally:
-            self._time_limit_waiting_for_write = False
+            self._time_limit_waiting = False
 
     def _should_stop_time_loop(self) -> bool:
-        return self._stopped or self._closing_kind is not None
+        return self._stopped or self._closing_kind in (
+            ClosingKind.TIME_LIMIT,
+            ClosingKind.TURN_LIMIT,
+        )
 
     async def _time_limit_loop(self) -> None:
         limit_at = self._started_at + self._max_seconds
@@ -377,11 +388,19 @@ class CallTimers:
         remaining = limit_at - self._monotonic()
         if remaining > 0.0:
             await self._sleep(remaining)
+
+        while not self._should_stop_time_loop() and self._closing_kind is ClosingKind.SILENCE:
+            self._time_wake.clear()
+            await self._time_wake.wait()
         if self._should_stop_time_loop():
             return
 
-        if self._cb.is_write_running():
-            await self._wait_for_write_and_result()
+        if (
+            self._cb.is_write_running()
+            or self._cb.is_reply_in_flight()
+            or self._audio_fallback_remaining() > 0.0
+        ):
+            await self._wait_for_active_turn()
         if self._should_stop_time_loop():
             return
         self._cb.on_time_limit_goodbye()

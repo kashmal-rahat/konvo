@@ -31,12 +31,14 @@ class _ConfigurablePhraseEgress(LiveEgress):
         *,
         fail_texts: set[str] | None = None,
         drop_last_sentence_texts: set[str] | None = None,
+        hang_texts: set[str] | None = None,
         fail_all: bool = False,
         gate: asyncio.Event | None = None,
         delay_seconds: float = 0.0,
     ) -> None:
         self.fail_texts: set[str] = set(fail_texts or ())
         self.drop_last_sentence_texts: set[str] = set(drop_last_sentence_texts or ())
+        self.hang_texts: set[str] = set(hang_texts or ())
         self.fail_all: bool = fail_all
         self.gate = gate
         self.delay_seconds = delay_seconds
@@ -44,6 +46,8 @@ class _ConfigurablePhraseEgress(LiveEgress):
         self.calls: list[str] = []
         self.in_flight: int = 0
         self.max_in_flight: int = 0
+        self.cancel_events: dict[str, asyncio.Event] = {}
+        self.closed_texts: list[str] = []
 
     async def __call__(
         self,
@@ -53,9 +57,13 @@ class _ConfigurablePhraseEgress(LiveEgress):
     ) -> AsyncGenerator[EgressEvent]:
         self.in_flight += 1
         self.max_in_flight = max(self.max_in_flight, self.in_flight)
+        full = ""
         try:
             full = "".join([chunk async for chunk in text])
             self.calls.append(full)
+            self.cancel_events[full] = cancel
+            if full in self.hang_texts:
+                await asyncio.Event().wait()
             if self.gate is not None:
                 await self.gate.wait()
             if self.delay_seconds > 0:
@@ -76,6 +84,8 @@ class _ConfigurablePhraseEgress(LiveEgress):
             yield AudioChunk(blob=types.Blob(data=pcm, mime_type="audio/pcm;rate=24000"))
             yield AgentSpokenOutput(text=full)
         finally:
+            if full:
+                self.closed_texts.append(full)
             self.in_flight -= 1
 
 
@@ -237,18 +247,74 @@ async def test_phrase_bank_missing_required_phrase_fails_and_retries_on_next_cal
     await bank.aclose()
 
 
-async def test_phrase_bank_wait_timeout_cancels_hung_load_and_allows_retry() -> None:
-    """AC 7: A timed-out wait raises VoiceUnavailableError and lets the next call retry."""
+async def test_phrase_bank_slow_load_survives_wait_timeout_without_restarting() -> None:
+    """Finding 1(a): wait_ready timeout does not cancel slow load; later call reuses single load."""
     gate = asyncio.Event()
     egress = _ConfigurablePhraseEgress(gate=gate)
-    bank = PhraseBank(egress)
+    bank = PhraseBank(egress, synthesis_timeout_seconds=2.0)
 
+    bank.start_loading()
     with pytest.raises(VoiceUnavailableError):
         await bank.wait_ready(timeout_seconds=0.04)
     assert bank.is_loaded is False
 
-    # Recover and verify next call succeeds.
-    egress.gate = None
+    # Calling start_loading again while load is still running must not start a second load.
+    bank.start_loading()
+    gate.set()
     await bank.wait_ready(timeout_seconds=5.0)
     assert bool(bank.is_loaded) is True
+
+    expected_total = sum(len(variants) for variants in PHRASE_TEXTS.values())
+    assert len(egress.calls) == expected_total
+    await bank.aclose()
+
+
+async def test_phrase_bank_hung_greeting_times_out_per_phrase_and_retries() -> None:
+    """Finding 1(b): Hung greeting hits per-phrase timeout, closes stream, fails, then retries."""
+    import structlog
+
+    egress = _ConfigurablePhraseEgress(hang_texts={GREETING_TEXT})
+    bank = PhraseBank(egress, synthesis_timeout_seconds=0.05)
+
+    with structlog.testing.capture_logs() as logs, pytest.raises(VoiceUnavailableError):
+        await bank.wait_ready(timeout_seconds=5.0)
+    assert bank.is_loaded is False
+    assert egress.cancel_events[GREETING_TEXT].is_set()
+    assert GREETING_TEXT in egress.closed_texts
+
+    timeout_logs = [
+        entry
+        for entry in logs
+        if entry.get("event") == "voice_phrase_synthesis_failed"
+        and entry.get("phrase_key") == PhraseKey.GREETING.value
+    ]
+    assert len(timeout_logs) == 1
+    assert timeout_logs[0]["error_type"] == "TimeoutError"
+    assert GREETING_TEXT not in str(timeout_logs[0])
+
+    # Recover greeting and verify next call retries and succeeds.
+    egress.hang_texts.clear()
+    await bank.wait_ready(timeout_seconds=5.0)
+    assert bool(bank.is_loaded) is True
+    assert bank.get(PhraseKey.GREETING) is not None
+    await bank.aclose()
+
+
+async def test_phrase_bank_hung_filler_skipped_while_bank_loads() -> None:
+    """Finding 1(c): Hung optional filler times out and is skipped; bank still loads."""
+    hung_filler = PHRASE_TEXTS[PhraseKey.LOOKUP][0]
+    egress = _ConfigurablePhraseEgress(hang_texts={hung_filler})
+    bank = PhraseBank(egress, synthesis_timeout_seconds=0.05)
+
+    await bank.wait_ready(timeout_seconds=5.0)
+    assert bank.is_loaded is True
+    assert egress.cancel_events[hung_filler].is_set()
+    assert hung_filler in egress.closed_texts
+    assert bank.get(PhraseKey.GREETING) is not None
+    assert bank.get(PhraseKey.TROUBLE) is not None
+    picked_texts = {
+        picked.text for _ in range(15) if (picked := bank.pick(PhraseKey.LOOKUP)) is not None
+    }
+    assert hung_filler not in picked_texts
+    assert picked_texts <= set(PHRASE_TEXTS[PhraseKey.LOOKUP][1:])
     await bank.aclose()
