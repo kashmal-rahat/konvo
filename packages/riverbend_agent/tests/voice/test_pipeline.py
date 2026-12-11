@@ -9,7 +9,15 @@ from typing import Any
 import httpx
 import pytest
 import structlog
-from google.adk.live import IngressEvent, LiveIngress
+from google.adk.live import (
+    AgentSpokenOutput,
+    AudioChunk,
+    EgressEvent,
+    IngressEvent,
+    LiveEgress,
+    LiveIngress,
+    LiveRequest,
+)
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
 from google.genai import types
@@ -34,7 +42,7 @@ from riverbend_agent.voice.events import (
     VoiceEvent,
     VoicePipeline,
 )
-from riverbend_agent.voice.pipeline import MAX_QUEUED_AUDIO_BYTES
+from riverbend_agent.voice.pipeline import MAX_QUEUED_AUDIO_BYTES, CascadeVoicePipeline
 
 from .fakes import (
     ConfigurableClassifier,
@@ -585,6 +593,37 @@ async def test_playback_done_early_cut_unknown_and_missing_never_allow_commit() 
 # --- AC 6: Hang-up at each stage including slow write ---------------------------------------
 
 
+def _assert_no_audio_after_call_ending(events: list[VoiceEvent]) -> None:
+    """Assert V3.1 §7 step 1: no AudioOut or ReplyEnd is emitted after CallEnding."""
+    ending_idx = next(i for i, ev in enumerate(events) if isinstance(ev, CallEnding))
+    after_ending = events[ending_idx + 1 :]
+    assert not any(isinstance(ev, (AudioOut, ReplyEnd)) for ev in after_ending)
+
+
+class _MultiChunkEgress(LiveEgress):
+    """Fake TTS emitting several PCM chunks per reply so hang-up can land mid-stream."""
+
+    def __init__(self, *, chunks_per_piece: int = 8) -> None:
+        self._chunks_per_piece = chunks_per_piece
+
+    async def __call__(
+        self,
+        text: AsyncIterator[str],
+        *,
+        cancel: asyncio.Event,
+    ) -> AsyncGenerator[EgressEvent]:
+        async for piece in text:
+            if not piece:
+                continue
+            for _ in range(self._chunks_per_piece):
+                if cancel.is_set():
+                    return
+                yield AudioChunk(
+                    blob=types.Blob(data=b"\x01\x02" * 240, mime_type="audio/pcm;rate=24000")
+                )
+            yield AgentSpokenOutput(text=piece)
+
+
 async def test_hangup_at_idle_thinking_readback_and_slow_write_leaves_no_tasks() -> None:
     """AC 6: Hang-up at every stage ends cleanly, finishes slow write, leaves zero stray tasks."""
     # Stage 1: Hang-up immediately before any audio
@@ -597,6 +636,7 @@ async def test_hangup_at_idle_thinking_readback_and_slow_write_leaves_no_tasks()
     await rig_idle.stop(EndReason.DISCONNECTED)
     assert CallEnding(reason=EndReason.CALLER_ENDED) in rig_idle.events
     assert rig_idle.events[-1] == CallEnded(reason=EndReason.CALLER_ENDED)
+    _assert_no_audio_after_call_ending(rig_idle.events)
     await asyncio.sleep(0.02)
     assert set(asyncio.all_tasks()) - before == set()
 
@@ -617,6 +657,7 @@ async def test_hangup_at_idle_thinking_readback_and_slow_write_leaves_no_tasks()
     await asyncio.wait_for(think_started.wait(), timeout=3.0)
     await rig_think.stop(EndReason.CALLER_ENDED)
     assert rig_think.events[-1] == CallEnded(reason=EndReason.CALLER_ENDED)
+    _assert_no_audio_after_call_ending(rig_think.events)
     await asyncio.sleep(0.02)
     assert set(asyncio.all_tasks()) - before == set()
 
@@ -655,6 +696,7 @@ async def test_hangup_at_idle_thinking_readback_and_slow_write_leaves_no_tasks()
     await rig_rb.stop(EndReason.CALLER_ENDED)
     assert len(rig_rb.appointments) == 0
     assert rig_rb.events[-1] == CallEnded(reason=EndReason.CALLER_ENDED)
+    _assert_no_audio_after_call_ending(rig_rb.events)
     await asyncio.sleep(0.02)
     assert set(asyncio.all_tasks()) - before == set()
 
@@ -717,6 +759,33 @@ async def test_hangup_at_idle_thinking_readback_and_slow_write_leaves_no_tasks()
     assert outcomes[0].payload["status"] == "succeeded"
     assert outcomes[0].payload["confirmation_code"] == rig_write.appointments[0].confirmation_code
     assert rig_write.events[-1] == CallEnded(reason=EndReason.CALLER_ENDED)
+    _assert_no_audio_after_call_ending(rig_write.events)
+    await asyncio.sleep(0.02)
+    assert set(asyncio.all_tasks()) - before == set()
+
+    # Stage 5: Hang-up while reply audio is streaming -> no AudioOut or ReplyEnd after CallEnding
+    before = set(asyncio.all_tasks())
+    llm_stream = ScriptedLlm(
+        model="fake-voice",
+        steps=[
+            lambda _r, _t: text_response(
+                "Our outpatient clinic is open Monday through Wednesday and Friday."
+            ),
+        ],
+    )
+    rig_stream = await build_pipeline_rig(
+        text_model=llm_stream,
+        tts=_MultiChunkEgress(chunks_per_piece=10),
+    )
+    await rig_stream.start()
+    first_chunk = asyncio.create_task(rig_stream.wait_for(AudioOut, timeout=5.0))
+    rig_stream.stt.say("What are your hours?")
+    await first_chunk
+    assert rig_stream.pipeline is not None
+    rig_stream.pipeline.request_end(EndReason.CALLER_ENDED)
+    await rig_stream.stop(EndReason.CALLER_ENDED)
+    assert rig_stream.events[-1] == CallEnded(reason=EndReason.CALLER_ENDED)
+    _assert_no_audio_after_call_ending(rig_stream.events)
     await asyncio.sleep(0.02)
     assert set(asyncio.all_tasks()) - before == set()
 
@@ -1001,6 +1070,43 @@ async def test_stt_failure_and_run_live_failure_both_end_with_error() -> None:
 # --- AC 11: Emergency during lookup, during write, and before readback ----------------------
 
 
+def _record_live_queue_contents(pipeline: CascadeVoicePipeline) -> list[types.Content]:
+    """Wrap pipeline._live_queue to record every Content sent to ADK run_live."""
+    sent: list[types.Content] = []
+    queue = pipeline._live_queue
+    orig_send_content = queue.send_content
+    orig_send = queue.send
+
+    def _wrapped_send_content(content: types.Content, partial: bool = False) -> None:
+        sent.append(content)
+        orig_send_content(content, partial=partial)
+
+    def _wrapped_send(req: LiveRequest) -> None:
+        if req.content is not None:
+            sent.append(req.content)
+        orig_send(req)
+
+    queue.send_content = _wrapped_send_content  # type: ignore[method-assign]
+    queue.send = _wrapped_send  # type: ignore[method-assign]
+    return sent
+
+
+def _assert_no_resume_marker_sent(
+    *,
+    marker: str,
+    requests: list[LlmRequest],
+    queue_contents: list[types.Content],
+) -> None:
+    """Assert turn.resume_marker was sent neither to the model nor through LiveRequestQueue."""
+    for req in requests:
+        for item in req.contents or []:
+            for part in item.parts or []:
+                assert marker not in (part.text or "")
+    for content in queue_contents:
+        for part in content.parts or []:
+            assert marker not in (part.text or "")
+
+
 @pytest.mark.parametrize(
     ("emergency_text", "slow_classifier"),
     [
@@ -1063,6 +1169,8 @@ async def test_emergency_during_lookup_write_and_readback_interrupts_once_withou
     )
     await rig1.start()
     try:
+        assert rig1.pipeline is not None
+        q1_contents = _record_live_queue_contents(rig1.pipeline)
         rig1.stt.say("Any slots Thursday?")
         await asyncio.wait_for(lookup_started.wait(), timeout=3.0)
         start_idx = len(rig1.events)
@@ -1082,6 +1190,14 @@ async def test_emergency_during_lookup_write_and_readback_interrupts_once_withou
             if isinstance(ev, AgentCaption) and ev.final
         ]
         assert finals == [VOICE_EMERGENCY_MESSAGE]
+        audios1 = [ev for ev in rig1.events[start_idx:] if isinstance(ev, AudioOut)]
+        assert audios1
+        assert audios1[0].reply_id == cap.reply_id
+        _assert_no_resume_marker_sent(
+            marker=rig1.pipeline.turn.resume_marker,
+            requests=llm_lookup.recorded_requests,
+            queue_contents=q1_contents,
+        )
     finally:
         await rig1.stop()
 
@@ -1121,6 +1237,8 @@ async def test_emergency_during_lookup_write_and_readback_interrupts_once_withou
     )
     await rig2.start()
     try:
+        assert rig2.pipeline is not None
+        q2_contents = _record_live_queue_contents(rig2.pipeline)
         await rig2.say_and_wait_reply("Follow-up on December 3rd.")
         await rig2.say_and_wait_reply("Book for Jordan Ellis, March 4 1987.")
         rig2.stt.say("Yes, book it.")
@@ -1146,6 +1264,14 @@ async def test_emergency_during_lookup_write_and_readback_interrupts_once_withou
             if isinstance(ev, AgentCaption) and ev.final
         ]
         assert finals == [VOICE_EMERGENCY_MESSAGE]
+        audios2 = [ev for ev in rig2.events[start_idx:] if isinstance(ev, AudioOut)]
+        assert audios2
+        assert audios2[0].reply_id == cap.reply_id
+        _assert_no_resume_marker_sent(
+            marker=rig2.pipeline.turn.resume_marker,
+            requests=llm_write.recorded_requests,
+            queue_contents=q2_contents,
+        )
     finally:
         await rig2.stop()
 
@@ -1178,6 +1304,8 @@ async def test_emergency_during_lookup_write_and_readback_interrupts_once_withou
     )
     await rig3.start()
     try:
+        assert rig3.pipeline is not None
+        q3_contents = _record_live_queue_contents(rig3.pipeline)
         await rig3.say_and_wait_reply("Follow-up on December 3rd.")
         start_idx = len(rig3.events)
         rig3.stt.say("Book for Jordan Ellis, March 4 1987.")
@@ -1193,13 +1321,21 @@ async def test_emergency_during_lookup_write_and_readback_interrupts_once_withou
         )
         assert em_cap.text.strip() == VOICE_EMERGENCY_MESSAGE
         await asyncio.sleep(0.2)
-        em_finals = [
-            ev.text.strip()
-            for ev in rig3.events[em_idx:]
-            if isinstance(ev, AgentCaption) and ev.final and VOICE_EMERGENCY_MESSAGE in ev.text
-        ]
+        finals3 = [ev for ev in rig3.events[em_idx:] if isinstance(ev, AgentCaption) and ev.final]
+        assert finals3
+        assert finals3[0].reply_id == em_cap.reply_id
+        assert finals3[0].text.strip() == VOICE_EMERGENCY_MESSAGE
+        em_finals = [ev.text.strip() for ev in finals3 if VOICE_EMERGENCY_MESSAGE in ev.text]
         assert len(em_finals) == 1
+        audios3 = [ev for ev in rig3.events[em_idx:] if isinstance(ev, AudioOut)]
+        assert audios3
+        assert audios3[0].reply_id == em_cap.reply_id
         assert len(rig3.appointments) == 0
+        _assert_no_resume_marker_sent(
+            marker=rig3.pipeline.turn.resume_marker,
+            requests=llm_rb.recorded_requests,
+            queue_contents=q3_contents,
+        )
     finally:
         await rig3.stop()
 

@@ -448,7 +448,7 @@ class CascadeVoicePipeline:
             )
 
     def _handle_audio_parts(self, event: Event) -> None:
-        if not event.content or not event.content.parts:
+        if self._ending or not event.content or not event.content.parts:
             return
         for part in event.content.parts:
             inline = part.inline_data
@@ -461,8 +461,7 @@ class CascadeVoicePipeline:
             self._latest_audio_reply_id = resolved_id
             if resolved_id not in self._unplayed_replies and resolved_id not in self._ended_replies:
                 self._unplayed_replies.add(resolved_id)
-                if not self._ending:
-                    self._set_state(VoiceCallState.SPEAKING)
+                self._set_state(VoiceCallState.SPEAKING)
             self._emit(AudioOut(reply_id=resolved_id, pcm=bytes(inline.data)))
             if is_last:
                 self._ended_replies.add(resolved_id)
