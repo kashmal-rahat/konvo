@@ -215,7 +215,62 @@ _MONTH_DAY_OF_YEAR_RE = re.compile(
     rf"\b({_MONTH_ALT})\.?\s+(\d{{1,2}}(?:st|nd|rd|th)?),?\s+of\s+(\d{{4}})\b",
     re.IGNORECASE,
 )
-_NUMBER_RUN_RE = re.compile(r"(?<![\d/:.-])\b\d+(?:\s+\d+)+\b(?![\d/:.-])")
+_NUMBER_RUN_RE = re.compile(r"(?<![\d/:.-])\b\d+(?:\s+\d+)+\b(?![\d/:-]|\.\d)")
+_APOSTROPHE_YEAR_RE = re.compile(
+    rf"(\b(?:{_MONTH_ALT})\.?|\b\d{{1,2}}(?:st|nd|rd|th)?)(,?\s+)['\u2019](\d{{2}})\b",
+    re.IGNORECASE,
+)
+
+_UNITS_WORDS: dict[str, int] = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+}
+_TEENS_WORDS: dict[str, int] = {
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+}
+_TENS_WORDS: dict[str, int] = {
+    "twenty": 20,
+    "thirty": 30,
+    "forty": 40,
+    "fifty": 50,
+    "sixty": 60,
+    "seventy": 70,
+    "eighty": 80,
+    "ninety": 90,
+}
+
+_UNIT_ALT = "|".join(_UNITS_WORDS)
+_TEEN_ALT = "|".join(_TEENS_WORDS)
+_TEN_ALT = "|".join(_TENS_WORDS)
+_TWO_DIGIT_WORD_ALT = (
+    rf"(?:oh|o)[\s-]+(?:{_UNIT_ALT})|"
+    rf"(?:{_TEN_ALT})(?:[\s-]+(?:{_UNIT_ALT}))?|"
+    rf"(?:{_TEEN_ALT})"
+)
+_SPOKEN_CENTURY_YEAR_RE = re.compile(
+    rf"\b(nineteen|twenty)[\s-]+({_TWO_DIGIT_WORD_ALT})\b",
+    re.IGNORECASE,
+)
+_SPOKEN_TWO_THOUSAND_RE = re.compile(
+    rf"\btwo\s+thousand(?:\s+(?:and\s+)?({_TWO_DIGIT_WORD_ALT}|{_UNIT_ALT}))?\b",
+    re.IGNORECASE,
+)
 
 
 def _ordinal(day: int) -> str:
@@ -295,7 +350,50 @@ def _rewrite_three_spaced_numbers(match: re.Match[str]) -> str:
     return f"{first}/{second}/{third}"
 
 
-def _rewrite_spoken_dates(text: str) -> str:
+def _parse_two_digit_word(raw: str) -> int | None:
+    tokens = [tok for tok in re.split(r"[\s-]+", raw.strip().lower()) if tok]
+    if not tokens:
+        return None
+    if len(tokens) == 1:
+        tok = tokens[0]
+        if tok in _UNITS_WORDS:
+            return _UNITS_WORDS[tok]
+        if tok in _TEENS_WORDS:
+            return _TEENS_WORDS[tok]
+        return _TENS_WORDS.get(tok)
+    if len(tokens) == 2:
+        first, second = tokens
+        if first in ("oh", "o") and second in _UNITS_WORDS:
+            return _UNITS_WORDS[second]
+        if first in _TENS_WORDS and second in _UNITS_WORDS:
+            return _TENS_WORDS[first] + _UNITS_WORDS[second]
+    return None
+
+
+def _expand_apostrophe_years(text: str) -> list[str]:
+    if not _APOSTROPHE_YEAR_RE.search(text):
+        return [text]
+    return [_APOSTROPHE_YEAR_RE.sub(rf"\g<1>\g<2>{century}\g<3>", text) for century in ("19", "20")]
+
+
+def _replace_century_year(match: re.Match[str]) -> str:
+    century_word, tail = match.groups()
+    remainder = _parse_two_digit_word(tail)
+    if remainder is None:
+        return match.group(0)
+    base = 1900 if century_word.lower() == "nineteen" else 2000
+    return str(base + remainder)
+
+
+def _replace_two_thousand_year(match: re.Match[str]) -> str:
+    tail = match.group(1)
+    if not tail:
+        return "2000"
+    remainder = _parse_two_digit_word(tail)
+    return str(2000 + remainder) if remainder is not None else match.group(0)
+
+
+def _rewrite_spoken_dates(text: str) -> list[str]:
     rewritten = _THE_ORDINAL_RE.sub(r"\1", text)
     rewritten = _MONTH_DAY_WORD_RE.sub(
         lambda m: f"{m.group(1)} {_DAY_WORDS[m.group(2).lower()]}",
@@ -310,15 +408,19 @@ def _rewrite_spoken_dates(text: str) -> str:
         rewritten,
     )
     rewritten = _MONTH_DAY_OF_YEAR_RE.sub(r"\1 \2 \3", rewritten)
-    return _NUMBER_RUN_RE.sub(_rewrite_three_spaced_numbers, rewritten)
+    rewritten = _SPOKEN_CENTURY_YEAR_RE.sub(_replace_century_year, rewritten)
+    rewritten = _SPOKEN_TWO_THOUSAND_RE.sub(_replace_two_thousand_year, rewritten)
+    rewritten = _NUMBER_RUN_RE.sub(_rewrite_three_spaced_numbers, rewritten)
+    return _expand_apostrophe_years(rewritten)
 
 
-def _prepare_identity_text(text: str) -> str:
-    rewritten = _rewrite_spoken_dates(text)
+def _prepare_identity_texts(text: str) -> list[str]:
+    variants = _rewrite_spoken_dates(text)
     spelled = spelled_words(text)
     if not spelled:
-        return rewritten
-    return f"{rewritten} {' '.join(sorted(spelled))}"
+        return variants
+    suffix = " ".join(sorted(spelled))
+    return [f"{variant} {suffix}" for variant in variants]
 
 
 def identity_texts(texts: Sequence[str]) -> list[str]:
@@ -328,7 +430,7 @@ def identity_texts(texts: Sequence[str]) -> list[str]:
         joined = f"{first.rstrip(' \t\r\n.,!?;:')} {second.lstrip()}".strip()
         if joined:
             candidates.append(joined)
-    return [_prepare_identity_text(candidate) for candidate in candidates]
+    return [item for candidate in candidates for item in _prepare_identity_texts(candidate)]
 
 
 def _speak_patient_readback(patient_readback: str) -> str:

@@ -66,7 +66,7 @@ V2.1 records these in ADR-012 and `docs/MILESTONES.md`.
 
 | # | Decision |
 |---|---|
-| D1 | **Slow replies.** Keep the Flash fallback, but wait 3 s for Flash-Lite's first output, not 8 s. The caller then hears "One moment, please." With no reply about 10 s after they spoke: "Sorry, I'm having trouble. Could you say that again?" |
+| D1 | **Slow replies.** Wait 3 s for Flash-Lite's first output, not 8 s. The caller then hears "One moment, please." With no reply about 10 s after they spoke: "Sorry, I'm having trouble. Could you say that again?" *(Updated 2026-12-11 after Spike 6 Part B returned 0/10 Flash replies within 6 s: drop `gemini-3.8-flash` fallback and retry `gemini-3.5-flash-lite` instead via `voice_fallback_model = "gemini-3.5-flash-lite"`, keeping the 15 s breaker open period.)* |
 | D2 | **Emergency wording.** Voice uses a shorter message than text (exact text in V2.1). The call stays open. Still a placeholder until clinical sign-off |
 | D3 | **Greeting.** "Hi, this is Riverbend's automated scheduling assistant. I can book, change or cancel a visit, or answer insurance questions. How can I help?" |
 | D4 | **Confirmation codes are read back before lookup**, as names and dates of birth already are |
@@ -141,10 +141,10 @@ V2.1 records these in ADR-012 and `docs/MILESTONES.md`.
 | T4 | Voice code lives in `riverbend_agent/voice/`, not the gateway | The V7 eval and the gateway use the same pipeline |
 | T5 | If screening asks for a medical-advice refusal, the first answer is discarded and the model is called again with the directive | Same behaviour as Part 1. Costs about 1 s on rare turns |
 | T6 | Voice turn cap of 80, not 40 | Short spoken exchanges can exceed 40 in 10 minutes. Time is the main limit |
-| T7 | The voice circuit breaker stays open for 15 s after a capacity error, not 60 s | Flash is much slower (spike 5). V2.5 checks the value |
+| T7 | The voice circuit breaker stays open for 15 s after a primary timeout or `429`, not 60 s | Kept at 15 s by owner decision (2026-12-11) after Spike 6 switched `voice_fallback_model` to `gemini-3.5-flash-lite`: while open, each turn gets one 6 s attempt with no retry, then probes back at 3 s after 15 s (unverified live) |
 | T8 | A malformed spoken code is not sent to `verify_patient` and doesn't count as a failed attempt | It can't match anything, and is almost always a mishearing |
 | T9 | Daily limits use a rolling 24 hours on the database clock | No time-zone edge, and the same on every instance |
-| T10 | The reply deadline is 9 s from the final transcript, with 6 s for Flash | The transcript arrives about 1.1 s after speech ends (spike 5), so the apology comes at about 10 s, as D1 says |
+| T10 | The reply deadline is 9 s from the final transcript, with 6 s for the Flash-Lite retry | The transcript arrives about 1.1 s after speech ends (spike 5), so the apology comes at about 10 s, as D1 says |
 
 ## 5. Shared interfaces
 
@@ -319,7 +319,7 @@ In `AgentSettings`, created in V2.2, unless another milestone is named. The gate
 
 | Setting | Default |
 |---|---|
-| `voice_text_model` / `voice_fallback_model` | `gemini-3.5-flash-lite` / `gemini-3.8-flash` |
+| `voice_text_model` / `voice_fallback_model` | `gemini-3.5-flash-lite` / `gemini-3.5-flash-lite` *(Spike 6, 2026-12-11: retry Flash-Lite instead of Flash)* |
 | `voice_stt_model` / `voice_tts_model` | `gemini-3.5-transcribe-live` / `gemini-3.8-flash-lite-tts` |
 | `voice_text_location`, `voice_stt_location`, `voice_tts_location` | `global` |
 | `voice_tts_voice` | `Kore` |
@@ -382,7 +382,7 @@ In `AgentSettings`, created in V2.2, unless another milestone is named. The gate
 
 | Risk | What limits it |
 |---|---|
-| **Latency.** Spike 5 medians were 2.5 to 2.7 s for direct replies, already at the 2.5 s target, from a laptop. Holding output for screening can add to that | Code-spoken replies skip a model call; filler on tool turns; measured in V2.5, V6 and V7. The target isn't promised: V7 reports the real figure |
+| **Latency & screening hold.** Spike 5 medians were 2.5 to 2.7 s for direct replies without the gate. In Spike 6 (from a laptop, with Model Armor off), holding model output for screening (p50 1.09 s) added ~0.8 s, pushing direct replies to 3.43 s p50 / 3.78 s p95 against the 2.5 s p50 target | Code-spoken replies skip a model call; filler on tool turns; Cloud Run latency and real Model Armor latency measured in V6 and V7. The target isn't promised: V7 reports the real figure |
 | **Unexplained Flash-Lite timeouts** (2 of 12 in spike 5) | V2.5 finds the cause before V3.1; D1 makes them audible |
 | **Echo from speakers** cancelling replies or being heard as the caller | Browser echo cancellation; an agent can't commit by hearing itself, because a yes must follow a fully played readback. Manual check in V5.2 |
 | **`CascadeLive` is experimental** in ADK | Pinned version; behaviour we rely on becomes tests in V2.2 and V3.1; kept behind `VoicePipeline` |

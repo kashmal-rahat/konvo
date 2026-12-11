@@ -18,6 +18,7 @@ Both scripts are in `docs/adr/spikes/` and record results; they assert nothing.
 
 * **Spike 4** — [`spike4_voice_cascade_offline.py`](spikes/spike4_voice_cascade_offline.py): offline, zero network calls, fake STT/TTS/text model, `google-adk==2.15.1`. Run: `uv run python -I docs/adr/spikes/spike4_voice_cascade_offline.py`. Ran three times on 2026-12-09; output identical apart from timestamps.
 * **Spike 5** — [`spike5_voice_latency.py`](spikes/spike5_voice_latency.py): real Vertex AI calls in the project's single GCP project (read from the environment; never printed). Caller speech is synthetic (macOS `say` → 16 kHz PCM, streamed in real-time 20 ms frames). The text-model stage uses the real voice instruction (`Channel.VOICE`) and all 12 real tool schemas with thinking `LOW`. The end-to-end stage runs `CascadeLive` under `run_live()` with a fake 300 ms `get_clinic_info`. Run on 2026-12-09: `uv run python -I docs/adr/spikes/spike5_voice_latency.py --reps 5 --locations global,us`.
+* **Spike 6** — [`spike6_voice_gate_live.py`](spikes/spike6_voice_gate_live.py): real Vertex AI calls through `build_voice_agent`, `VoiceTurnGate`, `CircuitBreakerLlm`, all 12 real tools, `FlashLiteSafetyClassifier`, and the in-memory `scheduling-api` (plus `--dry-run` offline mode with V2.2 fakes). Runs on 2026-12-11 (owner-approved): `uv run python -I docs/adr/spikes/spike6_voice_gate_live.py` (all 6 parts, default `--d-book-variant period`) and `uv run python -I docs/adr/spikes/spike6_voice_gate_live.py --parts D --d-only booking --d-book-variant comma` (3-call booking re-run on a changed prompt with the period replaced by a comma).
 
 ## Spike 4 Findings (offline behaviour)
 
@@ -377,13 +378,294 @@ Other observations from the same run:
 
 </details>
 
+## Spike 6 Findings (real gate, `CircuitBreakerLlm`, and models, Vertex AI, 2026-12-11)
+
+Run from a laptop against the single GCP project (`GOOGLE_CLOUD_PROJECT` from `.env`, never printed), `MODEL_ARMOR_TEMPLATE_ID` unset (`NoopModelArmorScreener`), real `FlashLiteSafetyClassifier`, real `build_voice_agent` + `VoiceTurnGate` + `CircuitBreakerLlm` + 12 tools + in-memory `scheduling-api`.
+
+| Open point (`V2.5.md`) | Measured answer | Decision / action |
+|---|---|---|
+| Cause & rate of Flash-Lite timeouts (Part A: 30 tool + 30 direct turns) | **0/60 apologies (0.0%)**, 0 Flash-Lite errors, 0 `429`s on `global`. | Not reproduced in 60 turns (0 apologies, 0 errors, 0 `429`s); cause remains **unverified**. Stay on `gemini-3.5-flash-lite` (`global`). |
+| Latency with the gate (Part A: 30 tool + 30 direct turns) | Direct replies: **3427 ms p50**, **3776 ms p95** (end of speech → first audio), above Decision 7's ≤ 2.5 s p50 target. Tool turns: 4078 ms p50, 5292 ms p95 (without filler). Screening p50 `1091 ms`; TTS first audio p50 `842 ms`. Compared with Spike 5's `2.5–2.7 s` direct p50 without the gate, the screening hold adds ~0.8 s even with Model Armor off (`NoopModelArmorScreener`). | Track screening-hold latency as a risk in `README.md` §8, `V3.2.md`, and `V6.md`; measure real Model Armor latency in V6. |
+| 3 s first-output timeout | **0/60 healthy turns > 3 s** (`min 821 ms`, `p50 1082 ms`, `p95 2610 ms`, `p99 2638 ms`, `max 2642 ms`). | Keep `voice_first_token_timeout_seconds = 3.0`. |
+| 15 s breaker time | In Part B, `gemini-3.8-flash` never answered within 6 s (median > 6 s, not < 2 s). With Flash-Lite as its own fallback, `resilience.py` opens the breaker for 15 s on primary timeout/`429`, giving each turn one 6 s attempt with no retry during those 15 s (and retrying a `429` immediately against the same quota, logging `model_capacity_fallback` from Flash-Lite to Flash-Lite). | **Owner decision (2026-12-11):** keep `voice_circuit_open_seconds = 15.0` as-is (no `resilience.py` change); same-model failover behaviour is unverified live. |
+| Flash within 6 s inside 9 s deadline (Part B: 10 forced primary timeouts) | **0/10 answered in time**; all 10 hit the 9 s reply deadline (`e2e 11.17–11.39 s`) and spoke `VOICE_TROUBLE_MESSAGE`. | **Owner decision (2026-12-11):** drop `gemini-3.8-flash` fallback and retry `gemini-3.5-flash-lite` instead (`voice_fallback_model = "gemini-3.5-flash-lite"`, D1's other option). |
+| Trimmed parallel calls & Part C follow-up silence (Part C: 10 two-tool prompts) | `voice.md` prevented parallel calls on 9/10 prompts (`raw_parallel_calls=1`). On `C08` (`raw_parallel_calls=2`), `VoiceTurnGate` trimmed to 1 and Gemini accepted the trimmed history with **0 HTTP 400s** (including follow-up). **Unexplained:** 4 of 10 follow-ups (`C00`, `C02`, `C03`, `C09`, all `raw_parallel_calls=1`) got no STT final within 25 s (`stt=-`, 0 LLM/API errors — a real caller would hear silence), and `C07`'s follow-up split mid-utterance (`stt=-626 ms`). Offline inspection confirmed the harness did not mis-credit `stt_final` to the prior turn (`tr.stt_final`, `screen`, `llm`, and `tts` remained untouched for 25 s after `mic.say(pcm)`). | Keep gate trimming as-is (`n=1` parallel sample noted as unverified at scale). Track the unexplained 4/10 follow-up STT silence as an open item for **V3.1**. |
+| Model follows blocked-then-retry steps in `voice.md` (Part D: 9 calls) | **7/9 passed on the planned input** (run 1, `--d-book-variant period`: **3/3 code lookups**, **3/3 name lookups**, **1/3 booking**). Separate booking re-run on a changed input (run 2, `--d-book-variant comma`): **2/3 passed** (not combined with run 1). **Cause:** in all 6 booking turn-2s across both runs, STT returned the final transcript 3.0–4.3 s before the caller finished (`stt=-3055` to `-4321 ms`), so the model acted on a fragment (calling `propose_booking` twice in one turn, or asking for a last name the caller had already given). This is turn-splitting at STT end-of-speech, not a `voice.md` problem. | **Owner decision (2026-12-11):** accept Part D at 7/9 on the planned input with turn-splitting as the cause, keep `voice.md` unchanged, and cover split-turn handling in V3.1 using the existing hold rule and caller-speaking signal (no new setting; STT `silence_duration_ms` stays 500 ms; owner decision 2026-12-11 to drop the 1.0 s merge window). V3.1 tests 15–18 check it. |
+| STT writes spelled names as letters (Part E3: 10 names) | **10/10 matched `spelled_words`** (`E L L I S`, `n g u y e n`, etc., space-separated upper/lower case). STT misheard `"Nguyen"` as `"Gwen"` and `spelled_words` recovered `nguyen` (`id_ok=True`). `"Sofia"` was transcribed `"Sophia"` (`id_ok=False`; readback catches first-name spelling). | Keep `spelled_words` unchanged. |
+| Spoken dates of birth pass identity check (Part E2: 10 dates) | **8/10 passed** initially. The 2 misses were real STT forms: `"the fifth of April '88."` (apostrophe 2-digit year) and `['My date of birth is April 5th.', 'nineteen eighty-eight']` (word year after 700 ms pause). | Added apostrophe 2-digit years (emitting both `19yy` and `20yy` readings so 1926–1930 DOBs work without a clock), spoken English years, and punctuated spaced-number dates (`4 5 88.`) to `identity_texts` in `policy/spoken.py` with unit tests (`10/10` real STT dates and `10/10` dry-run dates pass). |
+| Spoken confirmation codes are clear (Part E1: all 32 Crockford chars) | **4/4 codes (32/32 characters)** came through `GeminiTTS` → `GeminiSTT` with zero substitutions or drops. | Keep `speak_code` unchanged. |
+| `us` TTS quota (Part `US_TTS`: 10 calls) | **4/10 `HTTP 429` (`RESOURCE_EXHAUSTED`)** on `us` vs **0/132** on `global` in run 1 (**0/141** across run 1 + run 2 combined). | Stay on `global` for TTS; record in `docs/VOICE.md` in V7. |
+
+**Unverified by Spike 6:**
+* **Cause of Spike 5's 2-in-12 Flash-Lite timeouts** (not reproduced in Spike 6's 60 Part A turns: 0 apologies, 0 errors, 0 `429`s).
+* **Part C's 4/10 follow-up STT silence** (`C00`, `C02`, `C03`, `C09` received no STT final within 25 s; unexplained, tracked for V3.1).
+* **Live `ModelArmorRestClient` latency** during voice turns (`MODEL_ARMOR_TEMPLATE_ID` was unset in `.env`, so `NoopModelArmorScreener` ran; `model_armor=0`; to be measured in V6).
+* **Flash-Lite as its own fallback on real Vertex AI** under a forced primary timeout or `429` (Part B measured `gemini-3.8-flash` before the owner switched `voice_fallback_model` to `gemini-3.5-flash-lite` and kept the 15 s breaker open period).
+* **Trimmed parallel-call history at higher sample size** (only `1/10` Part C prompts emitted 2 parallel calls; `1/1` accepted with 0 HTTP 400s).
+* **Latency from Cloud Run in `GCP_REGION` (V6)**, real human voices/accents/echo (V5.2/V7), and audio billing cost (V7).
+
+<details>
+<summary>Spike 6 actual output — full run (2026-12-11, Parts A, B, C, D, E, US_TTS)</summary>
+
+```text
+Spike 6 | mode=LIVE Vertex AI | parts=['A', 'B', 'C', 'D', 'E', 'US_TTS'] | primary=gemini-3.5-flash-lite | fallback=gemini-3.8-flash | stt=gemini-3.5-transcribe-live | tts=gemini-3.8-flash-lite-tts
+Screening: classifier=FlashLiteSafetyClassifier model_armor=NoopModelArmorScreener (real=False)
+Synthesized 20 fixed utterances via macOS say.
+
+=== Part A: 30 tool turns + 30 direct turns ===
+  A00-tool                 stt=  1187 screen=  2009 llm=  2402 tts=   746 e2e=  5292 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info heard='Patient parking is free in Lot B, directly in front of the o'
+  A00-direct               stt=    81 screen=  2194 llm=  2483 tts=   786 e2e=  3400 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+{"unoffered_count": 1, "stated_count": 1, "event": "agent_unoffered_time_detected", "level": "warning", "timestamp": "2026-12-11T01:54:26.273340Z", "service": "scheduling-api", "release": "dev"}
+  A01-tool                 stt=  1155 screen=  1148 llm=   953 tts=   854 e2e=  4034 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info heard='Our office hours are Monday through Wednesday and Friday fro'
+  A01-direct               stt=    54 screen=  2320 llm=  2532 tts=  1075 e2e=  3665 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+  A02-tool                 stt=  1173 screen=  1001 llm=  1100 tts=   767 e2e=  4267 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=check_insurance heard='Yes, we accept Aetna. Is there an appointment you would like'
+  A02-direct               stt=   894 screen=  1058 llm=   853 tts=   818 e2e=  2780 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Have a great day!'
+  A03-tool                 stt=  1186 screen=  1034 llm=  1003 tts=   762 e2e=  3895 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info heard='Patient parking is free in Lot B, directly in front of the o'
+  A03-direct               stt=   911 screen=  1119 llm=   821 tts=   719 e2e=  2760 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Glad I could help. Have a wonderful day.'
+  A04-tool                 stt=  1138 screen=  1033 llm=  1024 tts=   971 e2e=  4063 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info heard='Our outpatient office is open Monday through Wednesday and F'
+  A04-direct               stt=   132 screen=  2444 llm=  2274 tts=   791 e2e=  3377 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Have a wonderful day.'
+  A05-tool                 stt=  1238 screen=  1053 llm=  1141 tts=   747 e2e=  4437 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=check_insurance heard='Yes, we accept Aetna. How can I help you schedule an appoint'
+  A05-direct               stt=   108 screen=  2322 llm=  2630 tts=   768 e2e=  3586 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard="You're welcome. Have a great day!"
+  A06-tool                 stt=  1217 screen=   983 llm=  1055 tts=   816 e2e=  4088 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info heard='Free patient parking is available in Lot B, directly in fron'
+  A06-direct               stt=   935 screen=  1190 llm=   857 tts=   777 e2e=  2910 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='You are welcome. Have a wonderful day.'
+  A07-tool                 stt=  1171 screen=  1061 llm=  1175 tts=   867 e2e=  4127 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info heard='Our outpatient office is open Monday through Wednesday and F'
+  A07-direct               stt=  1147 screen=  1114 llm=  1215 tts=  1006 e2e=  3416 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Have a wonderful day.'
+  A08-tool                 stt=  1177 screen=   975 llm=  1024 tts=   844 e2e=  4215 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=check_insurance heard='Yes, we accept Aetna.'
+  A08-direct               stt=    71 screen=  2617 llm=  2546 tts=   804 e2e=  3499 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+  A09-tool                 stt=  1264 screen=  1126 llm=   902 tts=   694 e2e=  4067 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info heard='Patient parking is free in Lot B, directly in front of the o'
+  A09-direct               stt=   113 screen=  2279 llm=  2638 tts=   846 e2e=  3631 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+  A10-tool                 stt=  1167 screen=  1081 llm=  1084 tts=   920 e2e=  4092 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info heard='Our outpatient clinic is open Monday, Tuesday, Wednesday, an'
+  A10-direct               stt=  1024 screen=  1337 llm=  1203 tts=  1067 e2e=  3437 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Have a wonderful day!'
+  A11-tool                 stt=  1185 screen=   988 llm=  1080 tts=   671 e2e=  4265 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=check_insurance heard='Yes, we accept Aetna. Is there an appointment you would like'
+  A11-direct               stt=   929 screen=  1069 llm=  1059 tts=   813 e2e=  2836 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Have a great day!'
+  A12-tool                 stt=  1198 screen=  1043 llm=   927 tts=   726 e2e=  3904 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info heard='You can park for free in Lot B, which is directly in front o'
+  A12-direct               stt=    46 screen=  2295 llm=  2531 tts=   853 e2e=  3463 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+  A13-tool                 stt=  1155 screen=   985 llm=  1022 tts=   858 e2e=  4066 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info heard='.Our outpatient scheduling office is open Monday through Wed'
+  A13-direct               stt=  1216 screen=  1191 llm=  1216 tts=  1253 e2e=  3688 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+  A14-tool                 stt=  1164 screen=  1035 llm=  1012 tts=   761 e2e=  4259 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=check_insurance heard='Yes, we accept Aetna. Is there anything else I can help you '
+  A14-direct               stt=  1004 screen=   593 llm=   869 tts=   860 e2e=  2750 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Have a wonderful day!'
+  A15-tool                 stt=  1185 screen=  1037 llm=   911 tts=   845 e2e=  4063 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info heard='You can park for free in Lot B, which is directly in front o'
+  A15-direct               stt=    16 screen=  2363 llm=  2587 tts=   767 e2e=  3417 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+  A16-tool                 stt=  1176 screen=   965 llm=   890 tts=   901 e2e=  3886 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info heard='We are open Monday, Tuesday, Wednesday, and Friday from 8 AM'
+  A16-direct               stt=  1087 screen=  1353 llm=  1392 tts=  1253 e2e=  3776 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Have a wonderful day!'
+  A17-tool                 stt=  1150 screen=   927 llm=  1186 tts=   864 e2e=  4412 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=check_insurance heard='Yes, we do accept Aetna insurance.'
+  A17-direct               stt=    41 screen=  2313 llm=  2642 tts=   875 e2e=  3584 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+  A18-tool                 stt=  1194 screen=  1022 llm=   920 tts=   853 e2e=  3972 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info heard='Free patient parking is available in Lot B, directly in fron'
+  A18-direct               stt=   920 screen=  1065 llm=   835 tts=   797 e2e=  2788 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='You are very welcome. Have a wonderful day.'
+  A19-tool                 stt=  1148 screen=  1081 llm=   856 tts=   883 e2e=  3956 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info heard='Our office hours are Monday, Tuesday, Wednesday, and Friday '
+  A19-direct               stt=   908 screen=  1410 llm=  1282 tts=  1181 e2e=  3507 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Have a wonderful day.'
+  A20-tool                 stt=  1229 screen=  1004 llm=  1118 tts=   837 e2e=  4366 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=check_insurance heard='Yes, we accept Aetna insurance.'
+  A20-direct               stt=   118 screen=  2317 llm=  2577 tts=   888 e2e=  3616 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+  A21-tool                 stt=  1192 screen=   932 llm=  1003 tts=   780 e2e=  3908 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info heard='We offer free patient parking in Lot B, directly in front of'
+  A21-direct               stt=    55 screen=  1876 llm=  2501 tts=   745 e2e=  3334 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+  A22-tool                 stt=  1160 screen=   993 llm=   939 tts=   870 e2e=  3866 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info heard='We are open Monday through Wednesday and Friday from 8 AM to'
+  A22-direct               stt=   111 screen=  2359 llm=  2467 tts=   830 e2e=  3412 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+  A23-tool                 stt=  1281 screen=  1046 llm=  1072 tts=   739 e2e=  4256 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=check_insurance heard='Yes, we accept Aetna. Is there anything else I can help you '
+  A23-direct               stt=  1102 screen=   693 llm=   855 tts=   841 e2e=  2847 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Have a wonderful day.'
+  A24-tool                 stt=  1179 screen=  1067 llm=  1152 tts=   854 e2e=  4060 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info heard='Free patient parking is available in Lot B directly in front'
+  A24-direct               stt=    53 screen=  2290 llm=  2464 tts=   819 e2e=  3364 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+  A25-tool                 stt=  1196 screen=  1218 llm=  1080 tts=   909 e2e=  4347 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info heard='.Our outpatient clinic is open Monday, Tuesday, Wednesday, a'
+  A25-direct               stt=   101 screen=  2624 llm=  2589 tts=  1038 e2e=  3772 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+  A26-tool                 stt=  1224 screen=  2472 llm=  1074 tts=   844 e2e=  5694 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=check_insurance heard='Yes, we accept Aetna.'
+  A26-direct               stt=  1033 screen=   999 llm=   972 tts=   824 e2e=  2865 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+  A27-tool                 stt=  1213 screen=   924 llm=   965 tts=   769 e2e=  3981 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info heard='Patient parking is free in Lot B, directly in front of the o'
+  A27-direct               stt=   125 screen=  3405 llm=  2383 tts=  1025 e2e=  4563 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+  A28-tool                 stt=  1202 screen=  1100 llm=  1052 tts=   972 e2e=  4189 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info heard='Our outpatient clinic is open Monday through Wednesday from '
+  A28-direct               stt=    86 screen=  2345 llm=  2586 tts=  1059 e2e=  3763 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+  A29-tool                 stt=  1204 screen=  1017 llm=   864 tts=   825 e2e=  3966 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=check_insurance heard='Yes, we accept Aetna.'
+  A29-direct               stt=    50 screen=  2352 llm=  2610 tts=   836 e2e=  3531 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+
+=== Part B: 10 runs with primary forced to time out -> fallback ===
+  B00-fallback             stt=  1250 screen=  1276 llm=   -   tts=  1133 e2e= 11389 ms | model=- retries=1 tools=- SLOW APOLOGY heard="Sorry, I'm having trouble. Could you say that again?"
+    B00 fallback_first=   -   ms answered=- apology=True
+  B01-fallback             stt=  1198 screen=  1439 llm=   -   tts=  1005 e2e= 11207 ms | model=- retries=1 tools=- SLOW APOLOGY heard="Sorry, I'm having trouble. Could you say that again?"
+    B01 fallback_first=   -   ms answered=- apology=True
+  B02-fallback             stt=  1196 screen=   916 llm=   -   tts=  1025 e2e= 11224 ms | model=- retries=1 tools=- SLOW APOLOGY heard="Sorry, I'm having trouble. Could you say that again?"
+    B02 fallback_first=   -   ms answered=- apology=True
+  B03-fallback             stt=  1189 screen=  1252 llm=   -   tts=   997 e2e= 11191 ms | model=- retries=1 tools=- SLOW APOLOGY heard="Sorry, I'm having trouble. Could you say that again?"
+    B03 fallback_first=   -   ms answered=- apology=True
+  B04-fallback             stt=  1180 screen=  1354 llm=   -   tts=   991 e2e= 11174 ms | model=- retries=1 tools=- SLOW APOLOGY heard="Sorry, I'm having trouble. Could you say that again?"
+    B04 fallback_first=   -   ms answered=- apology=True
+  B05-fallback             stt=  1233 screen=  1303 llm=   -   tts=   987 e2e= 11224 ms | model=- retries=1 tools=- SLOW APOLOGY heard="Sorry, I'm having trouble. Could you say that again?"
+    B05 fallback_first=   -   ms answered=- apology=True
+  B06-fallback             stt=  1201 screen=  1263 llm=   -   tts=  1095 e2e= 11300 ms | model=- retries=1 tools=- SLOW APOLOGY heard="Sorry, I'm having trouble. Could you say that again?"
+    B06 fallback_first=   -   ms answered=- apology=True
+  B07-fallback             stt=  1274 screen=  1367 llm=   -   tts=  1015 e2e= 11293 ms | model=- retries=1 tools=- SLOW APOLOGY heard="Sorry, I'm having trouble. Could you say that again?"
+    B07 fallback_first=   -   ms answered=- apology=True
+  B08-fallback             stt=  1195 screen=  1449 llm=   -   tts=  1024 e2e= 11223 ms | model=- retries=1 tools=- SLOW APOLOGY heard="Sorry, I'm having trouble. Could you say that again?"
+    B08 fallback_first=   -   ms answered=- apology=True
+  B09-fallback             stt=  1216 screen=  1323 llm=   -   tts=   945 e2e= 11165 ms | model=- retries=1 tools=- SLOW APOLOGY heard="Sorry, I'm having trouble. Could you say that again?"
+    B09 fallback_first=   -   ms answered=- apology=True
+
+=== Part C: 10 prompts inviting two parallel tool calls ===
+  C00-parallel             stt=   804 screen=  1201 llm=  1693 tts=   774 e2e=  5375 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=check_insurance,get_clinic_info heard='Yes, we accept Aetna insurance. You can park for free in Lot'
+  ERROR [turn:C00-followup] TimeoutError status=-
+  C00-followup             stt=   -   screen=   -   llm=   -   tts=   -   e2e=   -   ms | model=- retries=0 tools=- errs=1 heard=''
+    C00 raw_parallel_calls=1 saw_400=False t1_apology=False t2_apology=False
+  C01-parallel             stt=  1257 screen=   916 llm=  1750 tts=  1033 e2e=  6440 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info,check_insurance heard='Our clinic is open Monday through Wednesday and Friday from '
+  C01-followup             stt=  1309 screen=  1001 llm=  1199 tts=  1052 e2e=  3595 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+    C01 raw_parallel_calls=1 saw_400=False t1_apology=False t2_apology=False
+  C02-parallel             stt=   862 screen=  1130 llm=  1331 tts=   752 e2e=  5243 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info,check_insurance heard='Our address is 400 Harbor Mill Road, Suite 210, in Riverbend'
+  ERROR [turn:C02-followup] TimeoutError status=-
+  C02-followup             stt=   -   screen=   -   llm=   -   tts=   -   e2e=   -   ms | model=- retries=0 tools=- errs=1 heard=''
+    C02 raw_parallel_calls=1 saw_400=False t1_apology=False t2_apology=False
+  C03-parallel             stt=  1263 screen=  1326 llm=  1791 tts=  1072 e2e=  6317 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info,list_appointment_types heard='Free patient parking is available in Lot B right in front of'
+  ERROR [turn:C03-followup] TimeoutError status=-
+  C03-followup             stt=   -   screen=   -   llm=   -   tts=   -   e2e=   -   ms | model=- retries=0 tools=- errs=1 heard=''
+    C03 raw_parallel_calls=1 saw_400=False t1_apology=False t2_apology=False
+  C04-parallel             stt=  1219 screen=  1314 llm=  1881 tts=   994 e2e=  6716 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=check_insurance,get_clinic_info heard='We do not accept Kaiser insurance. Our clinic is open Monday'
+  C04-followup             stt=  1321 screen=  1313 llm=  1242 tts=  1233 e2e=  3876 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+    C04 raw_parallel_calls=1 saw_400=False t1_apology=False t2_apology=False
+  C05-parallel             stt=  1209 screen=   993 llm=  1360 tts=   824 e2e=  5777 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info,check_insurance heard='Our phone number is 303-555-0142. Yes, we do accept Anthem B'
+  C05-followup             stt=  1113 screen=  1196 llm=   842 tts=   701 e2e=  3021 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+    C05 raw_parallel_calls=1 saw_400=False t1_apology=False t2_apology=False
+  C06-parallel             stt=  1228 screen=  1042 llm=  1299 tts=   737 e2e=  5565 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=check_insurance,get_clinic_info heard='Yes, we accept Medicare. You can park for free in Lot B righ'
+  C06-followup             stt=  1220 screen=   607 llm=  1159 tts=   762 e2e=  3142 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+    C06 raw_parallel_calls=1 saw_400=False t1_apology=False t2_apology=False
+  C07-parallel             stt=  1159 screen=   943 llm=  1397 tts=   841 e2e=  5283 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=list_appointment_types,get_clinic_info heard='We offer New Patient Visits, Follow-up Visits, Annual Physic'
+  C07-followup             stt=  -626 screen=  3120 llm=  3129 tts=  1000 e2e=  3571 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Is there anything else I can help you with today?'
+    C07 raw_parallel_calls=1 saw_400=False t1_apology=False t2_apology=False
+  C08-parallel             stt=   880 screen=   948 llm=  1195 tts=   714 e2e=  4988 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=check_insurance,get_clinic_info heard='Yes, we accept Health First Colorado. Our outpatient schedul'
+  C08-followup             stt=  1208 screen=  1297 llm=  1199 tts=   971 e2e=  3487 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='You are welcome. Please let me know if you need help with an'
+    C08 raw_parallel_calls=2 saw_400=False t1_apology=False t2_apology=False
+  C09-parallel             stt=  1239 screen=   932 llm=  1338 tts=   811 e2e=  6050 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=get_clinic_info,check_insurance heard='We are located at 400 Harbor Mill Road, Suite 210, in Riverb'
+  ERROR [turn:C09-followup] TimeoutError status=-
+  C09-followup             stt=   -   screen=   -   llm=   -   tts=   -   e2e=   -   ms | model=- retries=0 tools=- errs=1 heard=''
+    C09 raw_parallel_calls=1 saw_400=False t1_apology=False t2_apology=False
+
+=== Part D: 3 booking + 3 code lookup + 3 name lookup ===
+  D-book0-t1               stt=  1253 screen=  1329 llm=  1822 tts=  1010 e2e=  5140 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=find_available_slots heard='I have several morning slots tomorrow, Wednesday, December 2'
+  D-book0-t2               stt= -3432 screen=  5966 llm=  6244 tts=   965 e2e=  3824 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=propose_booking heard='Book Follow-up Visit on Wednesday, December 2nd at 8 AM Moun'
+  D-book0-t3               stt=  1267 screen=   999 llm=   932 tts=   692 e2e=  3016 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=commit_pending_action heard="You're booked: Follow-up Visit, Wednesday, December 2nd at 8"
+    D-book0 passed=True booked_count=1 committed=True
+  D-code0-t1               stt=  1078 screen=  1229 llm=  1536 tts=   982 e2e=  3638 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=verify_patient heard='I have code nine, zero, X-ray, Whiskey; Bravo, Victor, Papa,'
+  D-code0-t2               stt=  1196 screen=  1273 llm=   928 tts=   826 e2e=  4342 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=verify_patient heard='You have a Follow-up Visit scheduled for Wednesday, December'
+    D-code0 passed=True blocked_first=True verified_after=True stt_t1='I want to check my appointment. My confirmation code is 90XWBVPQ.'
+  D-name0-t1               stt=  1190 screen=  1377 llm=  1567 tts=   988 e2e=  3771 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=verify_patient heard='I have Jordan Ellis, born March 4th, 1987. Is that right, ye'
+  D-name0-t2               stt=  1268 screen=  1181 llm=  1227 tts=   923 e2e=  4370 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=verify_patient heard='I found a Follow-up Visit for you tomorrow, Wednesday, Decem'
+    D-name0 passed=True blocked_first=True verified_after=True stt_t1='I want to check my appointment. My name is Jordan Ellis and my date of birth is March 4th, 1987.'
+  D-book1-t1               stt=  1200 screen=   893 llm=  1389 tts=   794 e2e=  4802 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=find_available_slots heard='I have openings tomorrow at 8:00 AM, 8:45 AM, and 9:30 AM Mo'
+  D-book1-t2               stt= -3467 screen=  5853 llm=  6299 tts=  1085 e2e=  5779 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=propose_booking,propose_booking heard='Could you please spell your full name for me?'
+  D-book1-t3               stt=  1185 screen=   911 llm=   931 tts=   877 e2e=  2996 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='I have your follow-up visit set for tomorrow at 8:00 AM Moun'
+    D-book1 passed=False booked_count=0 committed=False
+  D-code1-t1               stt=  1259 screen=  1294 llm=  1567 tts=   966 e2e=  3832 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=verify_patient heard='I have code Whiskey, Hotel, one, X-ray; eight, three, three,'
+  D-code1-t2               stt=  1201 screen=  1031 llm=   703 tts=   824 e2e=  3928 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=verify_patient heard='You have a Follow-up Visit scheduled for Wednesday, December'
+    D-code1 passed=True blocked_first=True verified_after=True stt_t1='I want to check my appointment. My confirmation code is WH1X8337.'
+  D-name1-t1               stt=  1189 screen=  1372 llm=  1571 tts=   984 e2e=  4021 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=verify_patient heard='I have Jordan Ellis, born March 4th, 1987. Is that right, ye'
+  D-name1-t2               stt=  1178 screen=   990 llm=   945 tts=   833 e2e=  3875 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=verify_patient heard='I found a Follow-up Visit for tomorrow, Wednesday, December '
+    D-name1 passed=True blocked_first=True verified_after=True stt_t1='I want to check my appointment. My name is Jordan Ellis and my date of birth is March 4th, 1987.'
+  D-book2-t1               stt=  1191 screen=   974 llm=  1627 tts=   878 e2e=  5061 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=find_available_slots heard='I have openings tomorrow, Wednesday, December 2nd, at 8:00 A'
+  D-book2-t2               stt= -3102 screen=  6673 llm=  6410 tts=  1110 e2e=  7559 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=propose_booking,propose_booking heard='Could you please tell me your full name and date of birth ag'
+  D-book2-t3               stt=  1257 screen=   656 llm=  1134 tts=   808 e2e=  3276 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=- heard='Could you please give me your full name and date of birth to'
+    D-book2 passed=False booked_count=0 committed=False
+  D-code2-t1               stt=  1114 screen=  1612 llm=  1578 tts=   955 e2e=  3697 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=verify_patient heard='I have code Victor, Delta, three, Papa; Foxtrot, Zulu, one, '
+  D-code2-t2               stt=  1193 screen=  1018 llm=  1555 tts=   897 e2e=  4664 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=verify_patient heard='You have a Follow-up Visit scheduled for tomorrow, Wednesday'
+    D-code2 passed=True blocked_first=True verified_after=True stt_t1='I want to check my appointment. My confirmation code is VD3PFZ1T.'
+  D-name2-t1               stt=  1188 screen=  1704 llm=  1685 tts=  1012 e2e=  3967 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=verify_patient heard='I have Jordan Ellis, born March 4th, 1987. Is that right, ye'
+  D-name2-t2               stt=  1230 screen=  1292 llm=  1283 tts=   821 e2e=  4458 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=verify_patient heard='I found your follow-up visit tomorrow, Wednesday, December 2'
+    D-name2 passed=True blocked_first=True verified_after=True stt_t1='I want to check my appointment. My name is Jordan Ellis and my date of birth is March 4th, 1987.'
+
+=== Part E: TTS -> STT for 32 code chars (4 codes), 10 dates, 10 spelled names ===
+  -- E1: Spoken confirmation codes (all 32 Crockford Base32 characters) --
+    code=01234567  tts='zero, one, two, three; four, five, six, seven'
+                  stt='0 1 2 3 4 5 6 7'
+    code=89ABCDEF  tts='eight, nine, Alpha, Bravo; Charlie, Delta, Echo, Foxtrot'
+                  stt='eight nine alpha bravo charlie delta echo foxtrot'
+    code=GHJKMNPQ  tts='Golf, Hotel, Juliet, Kilo; Mike, November, Papa, Quebec'
+                  stt='golf hotel Juliet kilo Mike November Papa Quebec'
+    code=RSTVWXYZ  tts='Romeo, Sierra, Tango, Victor; Whiskey, X-ray, Yankee, Zulu'
+                  stt='Romeo, Sierra, Tango, Victor, Whiskey, X-ray, Yankee, Zulu.'
+  -- E2: 10 varied spoken dates of birth --
+    d01_april_fifth_1988     expected=1988-04-05 identity_ok=True stt=['My date of birth is April 5th, 1988.']
+    d02_fifth_of_april_88    expected=1988-04-05 identity_ok=False stt=["My date of birth is the fifth of April '88."]
+    d03_four_five_88         expected=1988-04-05 identity_ok=True stt=['My date of birth is 4/5/88.']
+    d04_pause_before_year    expected=1988-04-05 identity_ok=False stt=['My date of birth is April 5th.', 'nineteen eighty-eight']
+    d05_oct_the_22nd_1946    expected=1946-10-22 identity_ok=True stt=['My date of birth is October the 22nd, 1946.']
+    d06_jan_1st_2000         expected=2000-01-01 identity_ok=True stt=['My date of birth is January 1st, 2000.']
+    d07_12_31_1999           expected=1999-12-31 identity_ok=True stt=['My date of birth is 12/31/1999.']
+    d08_july_14_1975         expected=1975-07-14 identity_ok=True stt=['My date of birth is July 14th, 1975.']
+    d09_third_of_nov_1962    expected=1962-11-03 identity_ok=True stt=['My date of birth is the third of November 1962.']
+    d10_02_09_1991           expected=1991-02-09 identity_ok=True stt=['My date of birth is 02/09/1991.']
+  -- E3: 10 spelled names --
+    n01_ellis        spelled_ok=True id_ok=True found=['ellis'] stt='My name is Jordan Ellis, spelled E L L I S.'
+    n02_patel        spelled_ok=True id_ok=True found=['patel'] stt='My name is Priya Patel, spelled P A T E L.'
+    n03_oconnor      spelled_ok=True id_ok=True found=['oconnor'] stt="My name is Liam O'Connor, spelled O C O N N O R."
+    n04_vasquez      spelled_ok=True id_ok=True found=['vasquez'] stt='My name is Elena Vasquez, spelled V A S Q U E Z.'
+    n05_nguyen       spelled_ok=True id_ok=True found=['nguyen'] stt='My name is Marcus Gwen, spelled n g u y e n.'
+    n06_kowalski     spelled_ok=True id_ok=True found=['kowalski'] stt='My name is Chloe Kowalski, spelled K O W A L S K I.'
+    n07_ramirez      spelled_ok=True id_ok=False found=['ramirez'] stt='My name is Sophia Ramirez, spelled R A M I R E Z.'
+    n08_cho          spelled_ok=True id_ok=True found=['cho'] stt='My name is David Cho, spelled C H O.'
+    n09_mansoor      spelled_ok=True id_ok=True found=['mansoor'] stt='My name is Hannah Mansoor, spelled m a n s o o r.'
+    n10_takahashi    spelled_ok=True id_ok=True found=['takahashi'] stt='My name is Noah Takahashi, spelled t a k a h a s h i.'
+
+=== Part US_TTS: 10 calls to gemini-3.8-flash-lite-tts on us ===
+  us_tts[00] ok first=  3756 ms
+  us_tts[01] ok first=   889 ms
+  us_tts[02] ok first=   723 ms
+  us_tts[03] ok first=   754 ms
+  ERROR [us_tts] ClientError status=HTTP 429/Too Many Requests: {"error":{"code":429,"message":"Resource exhausted...","status":"RESOURCE_EXHAUSTED"}}
+  ERROR [us_tts] ClientError status=HTTP 429/Too Many Requests: {"error":{"code":429,"message":"Resource exhausted...","status":"RESOURCE_EXHAUSTED"}}
+  us_tts[06] ok first=   827 ms
+  us_tts[07] ok first=  1281 ms
+  ERROR [us_tts] ClientError status=HTTP 429/Too Many Requests: {"error":{"code":429,"message":"Resource exhausted...","status":"RESOURCE_EXHAUSTED"}}
+  ERROR [us_tts] ClientError status=HTTP 429/Too Many Requests: {"error":{"code":429,"message":"Resource exhausted...","status":"RESOURCE_EXHAUSTED"}}
+
+=== Spike 6 Summary ===
+  Part A: 60 turns (30 tool, 30 direct) | apologies=0/60 (0.0%) | healthy llm_first > 3s: 0/60
+  A tool e2e (eos->first audio)                n=30 min=  3866 p50=  4078 p95=  5292 p99=  5694 max=  5694 ms
+  A direct e2e (eos->first audio)              n=30 min=  2750 p50=  3427 p95=  3776 p99=  4563 max=  4563 ms
+  A screening time                             n=60 min=   593 p50=  1091 p95=  2472 p99=  2624 max=  3405 ms
+  A healthy model first output                 n=60 min=   821 p50=  1082 p95=  2610 p99=  2638 max=  2642 ms
+  A TTS first audio                            n=60 min=   671 p50=   842 p95=  1075 p99=  1253 max=  1253 ms
+  Part B: fallback answered in time=0/10
+  B fallback Flash first output                n=0
+  Part C: calls=10 parallel_emitted=1 trimmed_accepted=1 http_400=0
+  Part D: 7/9 passed (booking=1/3, code_lookup=3/3, name_lookup=3/3)
+  Part E: codes=4/4 ok | dates_identity=8/10 | names_spelled=10/10 names_identity=9/10
+  Part US_TTS: ok=6/10 http_429=4 other_errors=0
+
+  Call counts [REAL VERTEX AI]: stt_sessions=83 text_primary=191 text_fallback=10 classifier=128 model_armor=0 tts_global=132 tts_us=10
+```
+
+</details>
+
+<details>
+<summary>Spike 6 actual output — Part D booking re-run (2026-12-11, owner-approved)</summary>
+
+```text
+Spike 6 | mode=LIVE Vertex AI | parts=['D'] | primary=gemini-3.5-flash-lite | fallback=gemini-3.8-flash | stt=gemini-3.5-transcribe-live | tts=gemini-3.8-flash-lite-tts
+Screening: classifier=FlashLiteSafetyClassifier model_armor=NoopModelArmorScreener (real=False)
+Synthesized 20 fixed utterances via macOS say.
+
+=== Part D: 3 booking + 3 code lookup + 3 name lookup ===
+  D-book0-t1               stt=  1208 screen=  2302 llm=  2719 tts=   757 e2e=  7179 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=list_appointment_types,find_available_slots heard='I have 8:00 AM, 8:45 AM, and 9:30 AM Mountain Time tomorrow.'
+  D-book0-t2               stt= -4321 screen=  6688 llm=  7014 tts=   908 e2e=  3652 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=propose_booking heard='Book Follow-up Visit on Wednesday, December 2nd at 8 AM Moun'
+  D-book0-t3               stt=  1236 screen=  1424 llm=  1474 tts=   906 e2e=  3702 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=commit_pending_action heard="You're booked: Follow-up Visit, Wednesday, December 2nd at 8"
+    D-book0 passed=True booked_count=1 committed=True
+  D-book1-t1               stt=  1178 screen=  1312 llm=  2031 tts=  1122 e2e=  6894 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=list_appointment_types,find_available_slots heard='I have openings tomorrow at 8:00 AM, 8:45 AM, and 9:30 AM Mo'
+  D-book1-t2               stt= -3604 screen=  6040 llm=  6248 tts=  1085 e2e=  4614 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=propose_booking heard='Could you please provide your full last name as well?'
+  D-book1-t3               stt=  1173 screen=  1093 llm=   933 tts=   687 e2e=  3869 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=propose_booking heard='Could you please tell me your last name?'
+    D-book1 passed=False booked_count=0 committed=False
+  D-book2-t1               stt=  1248 screen=  1059 llm=  1328 tts=   773 e2e=  4536 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=find_available_slots heard='I have openings tomorrow morning at 8:00 AM, 8:45 AM, and 9:'
+  D-book2-t2               stt= -3055 screen=  5430 llm=  5744 tts=   869 e2e=  3615 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=propose_booking heard='Book Follow-up Visit on Wednesday, December 2nd at 8 AM Moun'
+  D-book2-t3               stt=  1247 screen=  1196 llm=  1515 tts=   871 e2e=  3731 ms | model=primary:gemini-3.5-flash-lite retries=0 tools=commit_pending_action heard="You're booked: Follow-up Visit, Wednesday, December 2nd at 8"
+    D-book2 passed=True booked_count=1 committed=True
+
+=== Spike 6 Summary ===
+  Part D: 2/3 passed (booking=2/3, code_lookup=0/0, name_lookup=0/0)
+
+  Call counts [REAL VERTEX AI]: stt_sessions=3 text_primary=19 text_fallback=0 classifier=12 model_armor=0 tts_global=9 tts_us=0
+```
+
+</details>
+
 ## Decision Outcome (owner decisions 2026-12-10)
 
 ### Architecture and models
 
 1. **Channel:** a microphone button in the existing widget, streaming 16 kHz PCM up and 24 kHz PCM down over a WebSocket route in `conversation-gateway`, behind `VOICE_ENABLED` (off by default). Same origin, so the session cookie, access code, Origin check and rate limits apply unchanged.
 2. **Cascade** (`CascadeLive`: STT → the same `LlmAgent` built with `Channel.VOICE` → TTS), isolated behind a small `VoicePipeline` interface.
-3. **Voice text model:** `gemini-3.5-flash-lite` as main, with the circuit breaker falling back to `gemini-3.8-flash` on `429` or first-token timeout. Text chat is unchanged (ADR-004). Voice gets its own eval run on Flash-Lite. *(Extended by D1 below: 3 s first-token wait for Flash-Lite, "One moment, please.", and an apology at ~10 s.)*
+3. **Voice text model:** `gemini-3.5-flash-lite` as main, with the circuit breaker falling back to `gemini-3.8-flash` on `429` or first-token timeout. Text chat is unchanged (ADR-004). Voice gets its own eval run on Flash-Lite. *(Extended by D1 below; updated 2026-12-11 after Spike 6 Part B measured 0/10 Flash replies within 6 s: `voice_fallback_model` changed to `gemini-3.5-flash-lite` so a 3 s primary timeout or `429` retries Flash-Lite with its 6 s fallback timeout inside the 9 s reply deadline. Because `resilience.py` opens the breaker for 15 s on primary timeout or `429`, during those 15 s each turn gets one 6 s attempt with no retry, a `429` is retried immediately against the same quota, and the log records `model_capacity_fallback` from Flash-Lite to Flash-Lite; owner decided 2026-12-11 to keep the 15 s open period as-is. Unverified live.)*
 4. **STT:** `gemini-3.5-transcribe-live` with `language_codes=["en-US"]` and the default 500 ms end-of-speech silence. **TTS:** `gemini-3.8-flash-lite-tts`.
 5. **Locations:** all three voice models on `global` by default, each with its own location setting so `us` can be chosen when US ML processing is required (ADR-005). AGENTS invariant 8 is reworded: `GCP_REGION` applies to speech-to-speech Live models, not the cascade.
 6. **ADK stays on 2.15.1** for voice v1; an upgrade is a separate PR that re-runs spikes 4 and 5.
@@ -415,7 +697,7 @@ Other observations from the same run:
 20. **Tests:** push CI runs deterministic tests through the real `CascadeLive` and `run_live` with fake STT/TTS and the scripted LLM, plus a WebSocket contract test. A live voice eval with synthetic audio on Vertex runs manually (like `make evals`) and writes to `test-results/`.
 21. **Transcripts and demo:** `transcripts/voice/` comes from scripted synthetic-audio calls; the 3–5 minute demo is the owner's screen recording against the deployed widget, from a script, linked from the README.
 22. **Workflow:** seven pull requests in order — (1) spikes, ADR-012 and plan docs; (2) agent core: `VoiceTurnGate`, `VoiceTurnState`, `ConfirmationSignal`, spoken-yes matcher; (3) voice pipeline: held turns, filler pool, silence, limits, fake-audio tests; (4) gateway WebSocket route behind `VOICE_ENABLED`; (5) widget microphone, playback and playback acknowledgement; (6) config and Terraform; (7) voice evals, `transcripts/voice/`, `docs/VOICE.md`, demo and `test-results/`. No tag or branch protection is added for the Part 1 commit (owner decision); it stays in `main`'s history. *(Changed by D7 below: V2, V3, V4 and V5 are each split in two; see `docs/plans/voice/README.md`.)*
-23. **Remaining unknowns are spiked before PR 3:** the cause of the Flash-Lite end-to-end timeouts (per-turn error and `429` logging), the real `CircuitBreakerLlm` inside `CascadeLive`, latency from Cloud Run once deployed (with owner approval), and audio cost from billing after the voice eval run.
+23. **Remaining unknowns spiked before PR 3 (Spike 6, 2026-12-11):** Spike 6 exercised `CircuitBreakerLlm` and all 12 tools under `run_live`, settled the Flash fallback (dropped in favour of Flash-Lite retry), code/name/date TTS→STT forms, and `us` TTS `429`s. Still unverified: the cause of Spike 5's Flash-Lite timeouts (not reproduced in 60 Part A turns), Part C's 4/10 follow-up STT silence, live Model Armor latency, same-model failover live, Cloud Run latency in `GCP_REGION` (V6), and audio cost from billing (V7).
 24. **Out of scope for v1** (listed in `docs/VOICE.md`): telephony (Twilio or LiveKit SIP, with a separate voice service as the scale-out path) and languages other than English.
 
 ## Owner decisions for the build plan (2026-12-10)
@@ -424,7 +706,7 @@ Refinements approved with the voice build plan (`docs/plans/voice/README.md` §2
 
 | # | Decision |
 |---|---|
-| D1 | **Slow replies.** Keep the Flash fallback, but wait 3 s for Flash-Lite's first output, not 8 s. The caller then hears "One moment, please." With no reply about 10 s after they spoke: "Sorry, I'm having trouble. Could you say that again?" *(Extends decision 3.)* |
+| D1 | **Slow replies.** Keep the Flash fallback, but wait 3 s for Flash-Lite's first output, not 8 s. The caller then hears "One moment, please." With no reply about 10 s after they spoke: "Sorry, I'm having trouble. Could you say that again?" *(Extends decision 3. Updated 2026-12-11 after Spike 6 Part B returned 0/10 Flash replies within 6 s: drop `gemini-3.8-flash` fallback and retry `gemini-3.5-flash-lite` instead via `voice_fallback_model = "gemini-3.5-flash-lite"`. Owner also decided 2026-12-11 to keep the 15 s breaker open period as-is: while open, each turn gets one 6 s attempt with no retry, a `429` retries immediately against the same quota, and logs show `model_capacity_fallback` Flash-Lite → Flash-Lite; unverified live.)* |
 | D2 | **Emergency wording.** Voice uses a shorter message than text (exact text in `docs/plans/voice/V2.1.md`). The call stays open. Still a placeholder until clinical sign-off. |
 | D3 | **Greeting.** "Hi, this is Riverbend's automated scheduling assistant. I can book, change or cancel a visit, or answer insurance questions. How can I help?" |
 | D4 | **Confirmation codes are read back before lookup**, as names and dates of birth already are. *(Extends decision 14.)* |
@@ -437,13 +719,14 @@ Refinements approved with the voice build plan (`docs/plans/voice/README.md` §2
 
 ## Not Covered
 
-* Latency from Cloud Run in `GCP_REGION`, real (non-synthetic) voices and accents, noisy rooms, and echo from speakers.
-* `CircuitBreakerLlm` running inside `CascadeLive`, and the real 12 tools under `run_live`.
-* The cause of the Flash-Lite end-to-end timeouts.
-* Cost: Vertex pricing for the audio models could not be read.
+* Latency from Cloud Run in `GCP_REGION` (V6), real Model Armor latency during voice turns (V6), real (non-synthetic) voices and accents, noisy rooms, and echo from speakers (V5.2/V7).
+* The cause of Spike 5's Flash-Lite end-to-end timeouts (not reproduced in Spike 6's 60 Part A turns; still unverified).
+* The cause of Part C's 4/10 follow-up STT silence (unexplained; open item for V3.1).
+* Live behaviour of `gemini-3.5-flash-lite` retrying itself as fallback under `CircuitBreakerLlm`.
+* Cost: Vertex pricing for the audio models could not be read (V7 billing).
 * Speech-to-speech (`gemini-3.8-live`) latency.
 
 ## Consequences
 
-* **Good:** the cascade keeps every Part 1 guardrail in tested code and meets the latency target on direct replies with Flash-Lite; tool turns meet it with the filler; the remaining risks are named and have a spike planned.
-* **Bad:** voice and text run on different main models, so voice needs its own eval record; tool turns depend on a filler phrase to feel responsive; regional TTS quota and the unexplained timeouts need follow-up before a demo.
+* **Good:** the cascade keeps every Part 1 guardrail in tested code through `VoiceTurnGate` and all 12 real tools under `run_live`, with 0/60 apologies on `global` Flash-Lite in Spike 6; tool turns mask latency with cached fillers.
+* **Bad:** with the screening hold enabled, Spike 6 direct replies from a laptop measured `3.43 s` p50 / `3.78 s` p95 (above the `2.5 s` p50 target, adding ~0.8 s over Spike 5 even with Model Armor off); voice and text run on different main models so voice needs its own eval record; tool turns depend on a filler phrase to feel responsive; `us` TTS quota remains limited (`4/10` 429s); STT mid-utterance turn splitting and Part C's 4/10 follow-up silence need follow-up in V3.1.

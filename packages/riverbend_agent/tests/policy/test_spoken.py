@@ -442,3 +442,93 @@ def test_identity_texts_rejects_invented_incomplete_phone_and_time_inputs(
         patient_texts=prepared,
     )
     assert decision.allowed is False, f"Falsely accepted {name} / {dob} from {turns} -> {prepared}"
+
+
+@pytest.mark.parametrize(
+    ("dob", "turns"),
+    [
+        # All 10 real STT transcripts from Spike 6 Part E2
+        ("1988-04-05", ["My name is Jordan Ellis.", "My date of birth is April 5th, 1988."]),
+        ("1988-04-05", ["My name is Jordan Ellis.", "My date of birth is the fifth of April '88."]),
+        ("1988-04-05", ["My name is Jordan Ellis.", "My date of birth is 4/5/88."]),
+        (
+            "1988-04-05",
+            ["My name is Jordan Ellis.", "My date of birth is April 5th.", "nineteen eighty-eight"],
+        ),
+        (
+            "1946-10-22",
+            ["My name is Jordan Ellis.", "My date of birth is October the 22nd, 1946."],
+        ),
+        ("2000-01-01", ["My name is Jordan Ellis.", "My date of birth is January 1st, 2000."]),
+        ("1999-12-31", ["My name is Jordan Ellis.", "My date of birth is 12/31/1999."]),
+        ("1975-07-14", ["My name is Jordan Ellis.", "My date of birth is July 14th, 1975."]),
+        (
+            "1962-11-03",
+            ["My name is Jordan Ellis.", "My date of birth is the third of November 1962."],
+        ),
+        ("1991-02-09", ["My name is Jordan Ellis.", "My date of birth is 02/09/1991."]),
+        # Additional apostrophe-year and spoken-year variants
+        ("2005-03-10", ["My name is Jordan Ellis.", "March 10th, '05."]),
+        ("2000-01-01", ["My name is Jordan Ellis.", "January 1st.", "two thousand"]),
+        ("2008-06-15", ["My name is Jordan Ellis.", "June 15th.", "twenty oh-eight"]),
+        ("1909-07-04", ["My name is Jordan Ellis.", "July 4th.", "nineteen oh-nine"]),
+    ],
+)
+def test_identity_texts_accepts_spike6_real_stt_dates(dob: str, turns: list[str]) -> None:
+    prepared = identity_texts(turns)
+    decision = check_identity_from_patient(
+        patient_name="Jordan Ellis",
+        patient_dob=dob,
+        patient_texts=prepared,
+    )
+    assert decision.allowed is True, f"Rejected {dob} from {turns} -> {prepared}"
+
+
+@pytest.mark.parametrize(
+    ("dob", "turns"),
+    [
+        # Finding 6: apostrophe 2-digit years accept both 19yy and 20yy (e.g. born 1926-1930)
+        ("1928-03-02", ["My name is Jordan Ellis.", "March 2nd, '28."]),
+        ("2028-03-02", ["My name is Jordan Ellis.", "March 2nd, '28."]),
+        ("1988-04-05", ["My name is Jordan Ellis.", "April 5th, '88."]),
+        # Finding 7: spaced-number dates followed by sentence punctuation
+        ("1988-04-05", ["My name is Jordan Ellis.", "My date of birth is 4 5 88."]),
+        ("1999-12-31", ["My name is Jordan Ellis.", "My date of birth is 12 31 1999."]),
+        ("1988-04-05", ["My name is Jordan Ellis.", "Is it 4 5 88?"]),
+        ("1988-04-05", ["My name is Jordan Ellis.", "Born 4 5 88, yes."]),
+    ],
+)
+def test_identity_texts_accepts_century_ambiguous_and_punctuated_dates(
+    dob: str,
+    turns: list[str],
+) -> None:
+    prepared = identity_texts(turns)
+    decision = check_identity_from_patient(
+        patient_name="Jordan Ellis",
+        patient_dob=dob,
+        patient_texts=prepared,
+    )
+    assert decision.allowed is True, f"Rejected {dob} from {turns} -> {prepared}"
+
+
+@pytest.mark.parametrize(
+    ("dob", "turns"),
+    [
+        # Finding 6: wrong apostrophe year is still rejected
+        ("1988-04-05", ["My name is Jordan Ellis.", "April 5th, '87."]),
+        # Finding 7: decimals and times are not turned into dates
+        ("1988-04-05", ["My name is Jordan Ellis.", "Weight is 4 5 88.5"]),
+        ("2030-04-05", ["My name is Jordan Ellis.", "Meet at 4 5:30"]),
+    ],
+)
+def test_identity_texts_rejects_wrong_apostrophe_year_decimal_and_time(
+    dob: str,
+    turns: list[str],
+) -> None:
+    prepared = identity_texts(turns)
+    decision = check_identity_from_patient(
+        patient_name="Jordan Ellis",
+        patient_dob=dob,
+        patient_texts=prepared,
+    )
+    assert decision.allowed is False, f"Falsely accepted {dob} from {turns} -> {prepared}"

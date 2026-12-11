@@ -78,7 +78,7 @@ class AgentSettings(BaseSettings):
 
     # Part 2 voice cascade settings (ADR-012, README §5.6)
     voice_text_model: str = Field(default="gemini-3.5-flash-lite", min_length=1)
-    voice_fallback_model: str = Field(default="gemini-3.8-flash", min_length=1)
+    voice_fallback_model: str = Field(default="gemini-3.5-flash-lite", min_length=1)
     voice_stt_model: str = Field(default="gemini-3.5-transcribe-live", min_length=1)
     voice_tts_model: str = Field(default="gemini-3.8-flash-lite-tts", min_length=1)
     voice_text_location: str = Field(default="global", min_length=1)
