@@ -91,6 +91,8 @@ class AgentSettings(BaseSettings):
     voice_circuit_open_seconds: float = Field(default=15.0, gt=0.0, le=600.0)
     voice_max_turns: int = Field(default=80, ge=1, le=500)
     voice_resume_seconds: float = Field(default=2.5, gt=0.0, le=30.0)
+    voice_silence_prompt_seconds: float = Field(default=8.0, gt=0.0, le=60.0)
+    voice_silence_end_seconds: float = Field(default=8.0, gt=0.0, le=60.0)
 
     @field_validator(
         "k_service",

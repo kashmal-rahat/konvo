@@ -52,7 +52,7 @@ from .fakes import (
     call_response,
     text_response,
 )
-from .harness import build_pipeline_rig
+from .harness import PipelineTestRig, build_pipeline_rig
 
 
 def _last_response(tool_resps: list[dict[str, Any]], name: str) -> dict[str, Any]:
@@ -1939,3 +1939,1642 @@ async def test_wordless_onset_with_held_turn_releases_held_turn_instead_of_resum
         assert not any("No words were heard" in t for t in last_texts)
     finally:
         await rig.stop()
+
+
+# ============================================================================================
+# V3.2 Call behaviour: greeting, fillers, silence, time/turn limits, recovery, latency
+# ============================================================================================
+
+
+def _ack_all_replies(rig: PipelineTestRig, start_index: int = 0) -> None:
+    """Acknowledge playback_done for every ReplyEnd emitted from start_index onward."""
+    assert rig.pipeline is not None
+    for ev in rig.events[start_index:]:
+        if isinstance(ev, ReplyEnd):
+            rig.pipeline.playback_done(ev.reply_id)
+
+
+async def _wait_greeting_and_ack(rig: PipelineTestRig) -> tuple[int, str]:
+    """Wait for the V3.2 greeting ReplyEnd + AgentCaption and mark it played."""
+    from riverbend_agent.voice.phrases import GREETING_TEXT
+
+    re = await rig.wait_for(ReplyEnd, timeout=5.0, start_index=0)
+    cap = await rig.wait_for(
+        AgentCaption,
+        lambda ev: ev.reply_id == re.reply_id and ev.final,
+        timeout=5.0,
+        start_index=0,
+    )
+    assert cap.text == GREETING_TEXT
+    assert rig.pipeline is not None
+    rig.pipeline.playback_done(re.reply_id)
+    return re.reply_id, cap.text
+
+
+async def test_v32_greeting_plays_first_can_be_interrupted_without_repeat_or_model_call() -> None:
+    """V3.2 AC 1: Greeting plays first, adds zero model calls, and wordless cut starts silence."""
+    from riverbend_agent.voice.phrases import GREETING_TEXT, PHRASE_TEXTS, PhraseKey
+
+    from .test_call_timers import FakeMonotonicClock
+
+    clock = FakeMonotonicClock(start=0.0)
+    llm = ScriptedLlm(
+        model="fake-voice",
+        steps=[lambda _r, _t: text_response("We open at eight A M.")],
+    )
+    rig = await build_pipeline_rig(
+        text_model=llm,
+        enable_phrases=True,
+        monotonic_fn=clock.now,
+        sleep_fn=clock.sleep,
+        settings_overrides={
+            "voice_resume_seconds": 0.1,
+            "voice_silence_prompt_seconds": 8.0,
+            "voice_silence_end_seconds": 8.0,
+        },
+    )
+    await rig.start()
+    try:
+        # Greeting plays immediately as reply 1 with zero model calls.
+        re_greet = await rig.wait_for(ReplyEnd, timeout=5.0, start_index=0)
+        cap_greet = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.reply_id == re_greet.reply_id and ev.final,
+            timeout=5.0,
+            start_index=0,
+        )
+        assert re_greet.reply_id == 1
+        assert cap_greet.text == GREETING_TEXT
+        assert len(llm.recorded_requests) == 0
+
+        # Interrupt the greeting with a wordless onset: ClearAudio, NOT repeated, no model call.
+        cut_idx = len(rig.events)
+        rig.stt.onset()
+        await rig.wait_for(ClearAudio, timeout=3.0, start_index=cut_idx)
+        await clock.advance(0.15)
+        assert len(llm.recorded_requests) == 0
+        assert [
+            ev
+            for ev in rig.events[cut_idx:]
+            if isinstance(ev, AgentCaption) and ev.text == GREETING_TEXT
+        ] == []
+
+        # Silence timer starts after the wordless greeting cut -> still_there after 8 s.
+        await clock.advance(7.5)
+        assert [
+            ev
+            for ev in rig.events[cut_idx:]
+            if isinstance(ev, AgentCaption) and ev.text == PHRASE_TEXTS[PhraseKey.STILL_THERE][0]
+        ] == []
+        await clock.advance(0.6)
+        still = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.STILL_THERE][0],
+            timeout=3.0,
+            start_index=cut_idx,
+        )
+        assert still.final is True
+        assert len(llm.recorded_requests) == 0
+
+        # Now caller actually speaks -> model handles the turn normally.
+        assert rig.pipeline is not None
+        rig.pipeline.playback_done(still.reply_id)
+        reply_idx = len(rig.events)
+        rig.stt.say("What are your hours?")
+        cap_ans = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and "eight" in ev.text,
+            timeout=5.0,
+            start_index=reply_idx,
+        )
+        assert cap_ans.reply_id > still.reply_id
+        assert len(llm.recorded_requests) == 1
+    finally:
+        await rig.stop()
+
+
+async def test_v32_fillers_kind_per_tool_once_per_turn_no_repeat_and_none_for_propose() -> None:
+    """V3.2 AC 2: Right filler kind per tool, once per turn, no repeat, none for propose_*."""
+    from riverbend_agent.voice.phrases import PHRASE_TEXTS, PhraseKey
+
+    llm = ScriptedLlm(
+        model="fake-voice",
+        steps=[
+            # Turn 1: chained lookup tools -> exactly 1 lookup filler.
+            lambda _r, _t: call_response("list_appointment_types", {}, "c-t1"),
+            lambda _r, _t: call_response(
+                "find_available_slots",
+                {"type_id": "follow-up", "date_from": "2026-12-03", "date_to": "2026-12-03"},
+                "c-t2",
+            ),
+            lambda _r, _t: text_response("Thursday at eight A M is open."),
+            # Turn 2: another lookup (get_clinic_info) -> lookup filler, different from Turn 1!
+            lambda _r, _t: call_response("get_clinic_info", {"topic": "parking"}, "c-t3"),
+            lambda _r, _t: text_response("Free parking is in Lot B."),
+            # Turn 3: check_insurance -> insurance filler.
+            lambda _r, _t: call_response("check_insurance", {"plan_name": "Aetna"}, "c-t4"),
+            lambda _r, _t: text_response("Yes, we accept Aetna."),
+            # Turn 4: propose_booking -> NO filler!
+            lambda _r, t: call_response(
+                "propose_booking",
+                {
+                    "slot_ref": _last_response(t, "find_available_slots")["slots"][0]["slot_ref"],
+                    "patient_name": "Jordan Ellis",
+                    "patient_dob": "1987-03-04",
+                },
+                "c-t5",
+            ),
+            # Turn 5: commit_pending_action -> write filler.
+            lambda _r, t: call_response(
+                "commit_pending_action",
+                {"pending_action_id": _last_response(t, "propose_booking")["pending_action_id"]},
+                "c-t6",
+            ),
+            # Turn 6: agent speaks BEFORE calling get_clinic_info -> NO filler!
+            lambda _r, _t: [
+                text_response("Sure, checking now. ", partial=True),
+                call_response("get_clinic_info", {"topic": "hours"}, "c-t7"),
+            ],
+            lambda _r, _t: text_response("We open at eight A M."),
+        ],
+    )
+    rig = await build_pipeline_rig(text_model=llm, enable_phrases=True)
+    await rig.start()
+    try:
+        assert rig.pipeline is not None
+        await _wait_greeting_and_ack(rig)
+
+        # Turn 1: chained lookup tools -> exactly 1 lookup filler.
+        idx = len(rig.events)
+        rig.stt.say("What visit types and Thursday slots do you have?")
+        ans1 = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and "eight A M" in ev.text,
+            timeout=5.0,
+            start_index=idx,
+        )
+        t1_fillers = [
+            ev.text
+            for ev in rig.events[idx:]
+            if isinstance(ev, AgentCaption)
+            and ev.final
+            and ev.text in PHRASE_TEXTS[PhraseKey.LOOKUP]
+        ]
+        assert len(t1_fillers) == 1
+        rig.pipeline.playback_done(ans1.reply_id)
+
+        # Turn 2: get_clinic_info -> 1 lookup filler, never the same as Turn 1!
+        idx = len(rig.events)
+        rig.stt.say("Where do I park?")
+        ans2 = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and "Lot B" in ev.text,
+            timeout=5.0,
+            start_index=idx,
+        )
+        t2_fillers = [
+            ev.text
+            for ev in rig.events[idx:]
+            if isinstance(ev, AgentCaption)
+            and ev.final
+            and ev.text in PHRASE_TEXTS[PhraseKey.LOOKUP]
+        ]
+        assert len(t2_fillers) == 1
+        assert t2_fillers[0] != t1_fillers[0]
+        rig.pipeline.playback_done(ans2.reply_id)
+
+        # Turn 3: check_insurance -> 1 insurance filler.
+        idx = len(rig.events)
+        rig.stt.say("Do you take Aetna?")
+        ans3 = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and "Aetna" in ev.text,
+            timeout=5.0,
+            start_index=idx,
+        )
+        t3_fillers = [
+            ev.text
+            for ev in rig.events[idx:]
+            if isinstance(ev, AgentCaption)
+            and ev.final
+            and ev.text in PHRASE_TEXTS[PhraseKey.INSURANCE]
+        ]
+        assert len(t3_fillers) == 1
+        rig.pipeline.playback_done(ans3.reply_id)
+
+        # Turn 4: propose_booking -> ZERO fillers!
+        all_fillers = (
+            set(PHRASE_TEXTS[PhraseKey.LOOKUP])
+            | set(PHRASE_TEXTS[PhraseKey.INSURANCE])
+            | set(PHRASE_TEXTS[PhraseKey.WRITE])
+        )
+        idx = len(rig.events)
+        rig.stt.say("Book Thursday for Jordan Ellis, March 4 1987.")
+        ans4 = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and "Is that right, yes or no?" in ev.text,
+            timeout=5.0,
+            start_index=idx,
+        )
+        t4_fillers = [
+            ev.text
+            for ev in rig.events[idx:]
+            if isinstance(ev, AgentCaption) and ev.final and ev.text in all_fillers
+        ]
+        assert t4_fillers == []
+        rig.pipeline.playback_done(ans4.reply_id)
+
+        # Turn 5: commit_pending_action -> 1 write filler.
+        idx = len(rig.events)
+        rig.stt.say("Yes, book it.")
+        ans5 = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and "booked" in ev.text.lower(),
+            timeout=5.0,
+            start_index=idx,
+        )
+        t5_fillers = [
+            ev.text
+            for ev in rig.events[idx:]
+            if isinstance(ev, AgentCaption)
+            and ev.final
+            and ev.text in PHRASE_TEXTS[PhraseKey.WRITE]
+        ]
+        assert len(t5_fillers) == 1
+        rig.pipeline.playback_done(ans5.reply_id)
+
+        # Turn 6: agent speaks before calling tool -> ZERO fillers!
+        idx = len(rig.events)
+        rig.stt.say("What are your hours?")
+        ans6 = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and "open at eight" in ev.text,
+            timeout=5.0,
+            start_index=idx,
+        )
+        t6_fillers = [
+            ev.text
+            for ev in rig.events[idx:]
+            if isinstance(ev, AgentCaption) and ev.final and ev.text in all_fillers
+        ]
+        assert t6_fillers == []
+        rig.pipeline.playback_done(ans6.reply_id)
+    finally:
+        await rig.stop()
+
+
+async def test_v32_silence_prompt_goodbye_and_yes_after_still_there_does_not_commit() -> None:
+    """V3.2 ACs 3 & 4: Silence prompt + goodbye; 'Yes' to 'Are you still there?' rereads details."""
+    from riverbend_agent.voice.phrases import PHRASE_TEXTS, PhraseKey
+
+    from .test_call_timers import FakeMonotonicClock
+
+    # Part A (AC 4): Readback -> 8 s silence -> still_there -> "Yes" -> no commit, rereads.
+    clock1 = FakeMonotonicClock(start=0.0)
+    llm1 = ScriptedLlm(
+        model="fake-voice",
+        steps=[
+            lambda _r, _t: call_response(
+                "find_available_slots",
+                {"type_id": "follow-up", "date_from": "2026-12-03", "date_to": "2026-12-03"},
+                "c-a",
+            ),
+            lambda _r, _t: text_response("Thursday at 8 AM is open."),
+            lambda _r, t: call_response(
+                "propose_booking",
+                {
+                    "slot_ref": _last_response(t, "find_available_slots")["slots"][0]["slot_ref"],
+                    "patient_name": "Jordan Ellis",
+                    "patient_dob": "1987-03-04",
+                },
+                "c-p",
+            ),
+            # Caller says "Yes." to still_there -> model tries commit -> blocked -> reread.
+            lambda _r, t: call_response(
+                "commit_pending_action",
+                {"pending_action_id": _last_response(t, "propose_booking")["pending_action_id"]},
+                "c-c1",
+            ),
+            # Caller says "Yes, book it." after reread -> commits!
+            lambda _r, t: call_response(
+                "commit_pending_action",
+                {"pending_action_id": _last_response(t, "propose_booking")["pending_action_id"]},
+                "c-c2",
+            ),
+        ],
+    )
+    rig1 = await build_pipeline_rig(
+        text_model=llm1,
+        enable_phrases=True,
+        monotonic_fn=clock1.now,
+        sleep_fn=clock1.sleep,
+        settings_overrides={
+            "voice_silence_prompt_seconds": 8.0,
+            "voice_silence_end_seconds": 8.0,
+        },
+    )
+    await rig1.start()
+    try:
+        assert rig1.pipeline is not None
+        await _wait_greeting_and_ack(rig1)
+
+        idx = len(rig1.events)
+        rig1.stt.say("Thursday follow-up please.")
+        await rig1.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and "8 AM" in ev.text,
+            timeout=5.0,
+            start_index=idx,
+        )
+        _ack_all_replies(rig1, idx)
+
+        idx = len(rig1.events)
+        rig1.stt.say("Book for Jordan Ellis, March 4 1987.")
+        await rig1.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and "Is that right, yes or no?" in ev.text,
+            timeout=5.0,
+            start_index=idx,
+        )
+        _ack_all_replies(rig1, idx)
+
+        # 8 s of silence -> "Are you still there?" plays and suspends the readback!
+        still_idx = len(rig1.events)
+        await clock1.advance(8.0)
+        still_cap = await rig1.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.STILL_THERE][0],
+            timeout=3.0,
+            start_index=still_idx,
+        )
+        rig1.pipeline.playback_done(still_cap.reply_id)
+
+        # Caller says "Yes." to "Are you still there?" -> NO commit; details read again!
+        reread_idx = len(rig1.events)
+        rig1.stt.say("Yes.")
+        rb2 = await rig1.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and "Is that right, yes or no?" in ev.text,
+            timeout=5.0,
+            start_index=reread_idx,
+        )
+        assert len(rig1.appointments) == 0
+        assert "Jordan Ellis" in rb2.text
+        rig1.pipeline.playback_done(rb2.reply_id)
+
+        # Next clean "Yes, book it." commits!
+        commit_idx = len(rig1.events)
+        rig1.stt.say("Yes, book it.")
+        await rig1.wait_for(Outcome, timeout=5.0, start_index=commit_idx)
+        assert len(rig1.appointments) == 1
+    finally:
+        await rig1.stop()
+
+    # Part B (AC 3): Full silence flow -> still_there -> goodbye_silence -> CallEnded(SILENCE).
+    clock2 = FakeMonotonicClock(start=0.0)
+    rig2 = await build_pipeline_rig(
+        text_model=ScriptedLlm(model="fake-voice", steps=[]),
+        enable_phrases=True,
+        monotonic_fn=clock2.now,
+        sleep_fn=clock2.sleep,
+        settings_overrides={
+            "voice_silence_prompt_seconds": 8.0,
+            "voice_silence_end_seconds": 8.0,
+        },
+    )
+    await rig2.start()
+    try:
+        assert rig2.pipeline is not None
+        await _wait_greeting_and_ack(rig2)
+        await clock2.advance(8.0)
+        still = await rig2.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.STILL_THERE][0],
+            timeout=3.0,
+            start_index=0,
+        )
+        rig2.pipeline.playback_done(still.reply_id)
+        await clock2.advance(8.0)
+        gb = await rig2.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_SILENCE][0],
+            timeout=3.0,
+            start_index=0,
+        )
+        rig2.pipeline.playback_done(gb.reply_id)
+        ended = await rig2.wait_for(CallEnded, timeout=5.0, start_index=0)
+        assert ended == CallEnded(reason=EndReason.SILENCE)
+    finally:
+        await rig2.stop()
+
+
+async def test_v32_time_warning_and_limit_during_write_and_during_readback() -> None:
+    """V3.2 AC 5: Warning at max-60, end at max_seconds including during a write and readback."""
+    from riverbend_agent.voice.phrases import PHRASE_TEXTS, PhraseKey
+
+    from .test_call_timers import FakeMonotonicClock
+
+    # 1. Warning at 60 s (max=120), then commit_pending_action in flight at 120 s ->
+    #    write finishes, caller hears result, THEN goodbye_time and CallEnded(TIME_LIMIT).
+    write_started = asyncio.Event()
+    write_release = asyncio.Event()
+    clock = FakeMonotonicClock(start=0.0)
+    llm = ScriptedLlm(
+        model="fake-voice",
+        steps=[
+            lambda _r, _t: call_response(
+                "find_available_slots",
+                {"type_id": "follow-up", "date_from": "2026-12-03", "date_to": "2026-12-03"},
+                "c-a",
+            ),
+            lambda _r, _t: text_response("Thursday at 8 AM is open."),
+            lambda _r, t: call_response(
+                "propose_booking",
+                {
+                    "slot_ref": _last_response(t, "find_available_slots")["slots"][0]["slot_ref"],
+                    "patient_name": "Jordan Ellis",
+                    "patient_dob": "1987-03-04",
+                },
+                "c-p",
+            ),
+            lambda _r, t: call_response(
+                "commit_pending_action",
+                {"pending_action_id": _last_response(t, "propose_booking")["pending_action_id"]},
+                "c-c",
+            ),
+        ],
+    )
+    rig = await build_pipeline_rig(
+        text_model=llm,
+        enable_phrases=True,
+        max_seconds=120,
+        monotonic_fn=clock.now,
+        sleep_fn=clock.sleep,
+        api_transport_wrapper=lambda inner: _DelayTransport(
+            inner,
+            path_substring="/v1/appointments",
+            method="POST",
+            started=write_started,
+            release=write_release,
+        ),
+        settings_overrides={
+            "voice_silence_prompt_seconds": 60.0,
+            "voice_silence_end_seconds": 60.0,
+        },
+    )
+    await rig.start()
+    try:
+        assert rig.pipeline is not None
+        await _wait_greeting_and_ack(rig)
+
+        # Advance to t=60 -> time_warning fires!
+        await clock.advance(60.0)
+        warn = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.TIME_WARNING][0],
+            timeout=3.0,
+            start_index=0,
+        )
+        rig.pipeline.playback_done(warn.reply_id)
+
+        # Book up to commit_pending_action.
+        idx = len(rig.events)
+        rig.stt.say("Thursday follow-up.")
+        await rig.wait_for(
+            AgentCaption, lambda ev: ev.final and "8 AM" in ev.text, timeout=5.0, start_index=idx
+        )
+        _ack_all_replies(rig, idx)
+
+        idx = len(rig.events)
+        rig.stt.say("Book for Jordan Ellis, March 4 1987.")
+        await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and "Is that right, yes or no?" in ev.text,
+            timeout=5.0,
+            start_index=idx,
+        )
+        _ack_all_replies(rig, idx)
+
+        # Start commit right before max_seconds!
+        await clock.advance(58.0)  # t = 118
+        commit_idx = len(rig.events)
+        rig.stt.say("Yes, book it.")
+        await asyncio.wait_for(write_started.wait(), timeout=3.0)
+
+        # Cross max_seconds=120 while write is running -> NO goodbye_time yet!
+        await clock.advance(2.5)  # t = 120.5
+        assert [
+            ev
+            for ev in rig.events[commit_idx:]
+            if isinstance(ev, AgentCaption) and ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_TIME][0]
+        ] == []
+
+        # Release write -> Outcome emitted, spoken result arrives!
+        write_release.set()
+        outcome = await rig.wait_for(Outcome, timeout=5.0, start_index=commit_idx)
+        assert outcome.payload["status"] == "succeeded"
+        code = outcome.payload["confirmation_code"]
+        await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and speak_code(code) in ev.text,
+            timeout=5.0,
+            start_index=commit_idx,
+        )
+        # Acknowledge spoken result & write filler -> goodbye_time plays and ends TIME_LIMIT.
+        _ack_all_replies(rig, commit_idx)
+        await clock.advance(0.0)
+        gb_cap = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_TIME][0],
+            timeout=3.0,
+            start_index=commit_idx,
+        )
+        rig.pipeline.playback_done(gb_cap.reply_id)
+        ended = await rig.wait_for(CallEnded, timeout=5.0, start_index=commit_idx)
+        assert ended == CallEnded(reason=EndReason.TIME_LIMIT)
+        assert len(rig.appointments) == 1
+    finally:
+        await rig.stop()
+
+    # 2. Limit reached during a readback -> no commit, closing line plays.
+    clock2 = FakeMonotonicClock(start=0.0)
+    llm2 = ScriptedLlm(
+        model="fake-voice",
+        steps=[
+            lambda _r, _t: call_response(
+                "find_available_slots",
+                {"type_id": "follow-up", "date_from": "2026-12-03", "date_to": "2026-12-03"},
+                "c-a",
+            ),
+            lambda _r, _t: text_response("Thursday at 8 AM is open."),
+            lambda _r, t: call_response(
+                "propose_booking",
+                {
+                    "slot_ref": _last_response(t, "find_available_slots")["slots"][0]["slot_ref"],
+                    "patient_name": "Jordan Ellis",
+                    "patient_dob": "1987-03-04",
+                },
+                "c-p",
+            ),
+        ],
+    )
+    rig2 = await build_pipeline_rig(
+        text_model=llm2,
+        enable_phrases=True,
+        max_seconds=30,
+        monotonic_fn=clock2.now,
+        sleep_fn=clock2.sleep,
+        settings_overrides={
+            "voice_silence_prompt_seconds": 60.0,
+            "voice_silence_end_seconds": 60.0,
+        },
+    )
+    await rig2.start()
+    try:
+        assert rig2.pipeline is not None
+        await _wait_greeting_and_ack(rig2)
+        idx = len(rig2.events)
+        rig2.stt.say("Thursday follow-up.")
+        await rig2.wait_for(
+            AgentCaption, lambda ev: ev.final and "8 AM" in ev.text, timeout=5.0, start_index=idx
+        )
+        _ack_all_replies(rig2, idx)
+        await clock2.advance(29.0)  # t = 29.0, 1 s before max_seconds=30
+        idx = len(rig2.events)
+        rig2.stt.say("Book for Jordan Ellis, March 4 1987.")
+        rb2 = await rig2.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and "Is that right, yes or no?" in ev.text,
+            timeout=5.0,
+            start_index=idx,
+        )
+        # Hit max_seconds=30 while readback is still playing -> readback is NOT cut,
+        # but is suspended so a "yes" after it never commits.
+        await clock2.advance(1.0)  # t = 30.0
+        assert [ev for ev in rig2.events[idx:] if isinstance(ev, ClearAudio)] == []
+        assert [
+            ev
+            for ev in rig2.events[idx:]
+            if isinstance(ev, AgentCaption) and ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_TIME][0]
+        ] == []
+        rig2.pipeline.playback_done(rb2.reply_id)
+        rig2.stt.say("Yes, book it.")
+        await clock2.advance(0.0)
+        gb2 = await rig2.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_TIME][0],
+            timeout=3.0,
+            start_index=idx,
+        )
+        rig2.pipeline.playback_done(gb2.reply_id)
+        ended2 = await rig2.wait_for(CallEnded, timeout=5.0, start_index=idx)
+        assert ended2 == CallEnded(reason=EndReason.TIME_LIMIT)
+        assert len(rig2.appointments) == 0
+    finally:
+        await rig2.stop()
+
+
+async def test_v32_failed_model_turn_always_followed_by_sound() -> None:
+    """V3.2 AC 6: Pre-output error, mid-stream error, and TTS failure all emit trouble audio."""
+    from riverbend_agent.policy.voice_messages import VOICE_TROUBLE_MESSAGE
+
+    # 1. Pre-output error -> gate emits VOICE_TROUBLE_MESSAGE;
+    # 2. Mid-stream error -> CASCADE_TURN_FAILED -> pipeline plays cached trouble phrase!
+    async def _mid_stream_fail(
+        _req: LlmRequest, _t: list[dict[str, Any]]
+    ) -> AsyncGenerator[LlmResponse]:
+        yield text_response("Starting to answer ", partial=True)
+        await asyncio.sleep(0.01)
+        raise RuntimeError("mid_stream_boom")
+
+    llm = ScriptedLlm(
+        model="fake-voice",
+        steps=[
+            lambda _r, _t: (_ for _ in ()).throw(RuntimeError("pre_output_boom")),
+            _mid_stream_fail,
+        ],
+    )
+    rig = await build_pipeline_rig(text_model=llm, enable_phrases=True)
+    await rig.start()
+    try:
+        assert rig.pipeline is not None
+        await _wait_greeting_and_ack(rig)
+
+        # Pre-output error -> trouble audio + caption.
+        idx1 = len(rig.events)
+        rig.stt.say("First question.")
+        cap1 = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and ev.text == VOICE_TROUBLE_MESSAGE,
+            timeout=5.0,
+            start_index=idx1,
+        )
+        assert any(
+            isinstance(ev, AudioOut) and ev.reply_id == cap1.reply_id for ev in rig.events[idx1:]
+        )
+        rig.pipeline.playback_done(cap1.reply_id)
+
+        # Mid-stream error -> CASCADE_TURN_FAILED -> cached trouble phrase audio + caption!
+        idx2 = len(rig.events)
+        rig.stt.say("Second question.")
+        cap2 = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and ev.text == VOICE_TROUBLE_MESSAGE,
+            timeout=5.0,
+            start_index=idx2,
+        )
+        assert any(
+            isinstance(ev, AudioOut) and ev.reply_id == cap2.reply_id for ev in rig.events[idx2:]
+        )
+        rig.pipeline.playback_done(cap2.reply_id)
+    finally:
+        await rig.stop()
+
+    # 3. TTS fails on the live turn (after load) -> CASCADE_TURN_FAILED -> cached trouble!
+    class _FailAfterLoadEgress(LiveEgress):
+        def __init__(self) -> None:
+            self.fail_live = False
+
+        async def __call__(
+            self, text: AsyncIterator[str], *, cancel: asyncio.Event
+        ) -> AsyncGenerator[EgressEvent]:
+            full = "".join([chunk async for chunk in text])
+            if cancel.is_set():
+                return
+            if self.fail_live:
+                raise RuntimeError("tts_live_boom")
+            yield AudioChunk(
+                blob=types.Blob(data=b"\x01\x02" * 240, mime_type="audio/pcm;rate=24000")
+            )
+            yield AgentSpokenOutput(text=full)
+
+    tts = _FailAfterLoadEgress()
+    rig3 = await build_pipeline_rig(
+        text_model=ScriptedLlm(model="fake-voice", steps=[lambda _r, _t: text_response("Hello.")]),
+        tts=tts,
+        enable_phrases=True,
+    )
+    await rig3.start()
+    try:
+        assert rig3.pipeline is not None
+        await _wait_greeting_and_ack(rig3)
+        tts.fail_live = True
+        idx3 = len(rig3.events)
+        rig3.stt.say("Third question.")
+        cap3 = await rig3.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and ev.text == VOICE_TROUBLE_MESSAGE,
+            timeout=5.0,
+            start_index=idx3,
+        )
+        assert any(
+            isinstance(ev, AudioOut) and ev.reply_id == cap3.reply_id for ev in rig3.events[idx3:]
+        )
+    finally:
+        await rig3.stop()
+
+
+async def test_v32_factory_default_phrase_bank_unavailable_and_retry() -> None:
+    """V3.2 AC 7 (default factory): Failing PhraseBank raises VoiceUnavailableError, retries."""
+    from riverbend_agent.voice.phrase_bank import VoiceUnavailableError
+
+    class _FlakyEgress(LiveEgress):
+        def __init__(self) -> None:
+            self.fail = True
+            self.calls = 0
+
+        async def __call__(
+            self, text: AsyncIterator[str], *, cancel: asyncio.Event
+        ) -> AsyncGenerator[EgressEvent]:
+            full = "".join([chunk async for chunk in text])
+            self.calls += 1
+            if self.fail:
+                raise RuntimeError("tts_down")
+            yield AudioChunk(
+                blob=types.Blob(data=b"\x01\x02" * 240, mime_type="audio/pcm;rate=24000")
+            )
+            yield AgentSpokenOutput(text=full)
+
+    egress = _FlakyEgress()
+    rig = await build_pipeline_rig(
+        text_model=ScriptedLlm(model="fake-voice", steps=[]),
+        tts=egress,
+        enable_phrases=True,  # Uses CascadeVoicePipelineFactory's default PhraseBank(tts)!
+    )
+    try:
+        with pytest.raises(VoiceUnavailableError):
+            await rig.factory.start_call(rig.call)
+        # No ADK session leaked when PhraseBank failed.
+        leaked = await rig.session_service.get_session(
+            app_name=rig.app_name,
+            user_id=rig.call.user_id,
+            session_id=rig.call.call_id,
+        )
+        assert leaked is None
+
+        # Recover TTS -> two concurrent start_call()s share one load and both succeed!
+        egress.fail = False
+        calls_before = egress.calls
+        call2 = VoiceCallContext(
+            user_id="user-2",
+            call_id="voice-testcall0002",
+            client_ip_hash=rig.client_ip_hash,
+            session_ref_hash=rig.session_ref_hash,
+            max_seconds=600,
+        )
+        p1, p2 = await asyncio.gather(
+            rig.factory.start_call(rig.call),
+            rig.factory.start_call(call2),
+        )
+        from riverbend_agent.voice.phrases import PHRASE_TEXTS
+
+        expected_phrases = sum(len(v) for v in PHRASE_TEXTS.values())
+        assert egress.calls - calls_before == expected_phrases
+
+        p1.request_end(EndReason.CALLER_ENDED)
+        p2.request_end(EndReason.CALLER_ENDED)
+        async for _ in p1.events():
+            pass
+        async for _ in p2.events():
+            pass
+    finally:
+        await rig.api_client.aclose()
+        await rig.api_http.aclose()
+
+
+async def test_v32_emergency_and_other_speech_during_closing_phrases_and_turn_limit() -> None:
+    """V3.2 AC 8: Non-emergency speech leaves closing/turn-limit playing; emergency cuts it (D8)."""
+    from riverbend_agent.policy.voice_messages import VOICE_TURN_LIMIT_MESSAGE
+    from riverbend_agent.voice.phrases import PHRASE_TEXTS, PhraseKey
+
+    from .test_call_timers import FakeMonotonicClock
+
+    # 1. During goodbye_silence: non-emergency speech does not stop it; emergency cuts & continues.
+    clock1 = FakeMonotonicClock(start=0.0)
+    llm1 = ScriptedLlm(
+        model="fake-voice",
+        steps=[lambda _r, _t: text_response("We are still here to help.")],
+    )
+    rig1 = await build_pipeline_rig(
+        text_model=llm1,
+        enable_phrases=True,
+        monotonic_fn=clock1.now,
+        sleep_fn=clock1.sleep,
+        settings_overrides={
+            "voice_silence_prompt_seconds": 8.0,
+            "voice_silence_end_seconds": 8.0,
+        },
+    )
+    await rig1.start()
+    try:
+        assert rig1.pipeline is not None
+        await _wait_greeting_and_ack(rig1)
+        await clock1.advance(8.0)
+        still = await rig1.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.STILL_THERE][0],
+            timeout=3.0,
+            start_index=0,
+        )
+        rig1.pipeline.playback_done(still.reply_id)
+        await clock1.advance(8.0)
+        gb_idx = len(rig1.events)
+        await rig1.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_SILENCE][0],
+            timeout=3.0,
+            start_index=0,
+        )
+        # Non-emergency onset + words during goodbye_silence -> NO ClearAudio, not answered!
+        non_em_idx = len(rig1.events)
+        rig1.stt.onset()
+        rig1.stt.say("Wait, hold on.")
+        await asyncio.sleep(0.05)
+        assert [ev for ev in rig1.events[non_em_idx:] if isinstance(ev, ClearAudio)] == []
+        assert len(llm1.recorded_requests) == 0
+
+        # Emergency during goodbye_silence -> cuts phrase, speaks 911/988, and call CONTINUES!
+        em_idx = len(rig1.events)
+        rig1.stt.say("I can't breathe")
+        await rig1.wait_for(ClearAudio, timeout=3.0, start_index=em_idx)
+        em_cap = await rig1.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and ev.text == VOICE_EMERGENCY_MESSAGE,
+            timeout=5.0,
+            start_index=em_idx,
+        )
+        rig1.pipeline.playback_done(em_cap.reply_id)
+        # Call did NOT end after goodbye_silence emergency -> answers another turn!
+        assert not any(isinstance(ev, CallEnding) for ev in rig1.events[gb_idx:])
+        next_idx = len(rig1.events)
+        rig1.stt.say("What are your hours?")
+        ans = await rig1.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and "still here" in ev.text,
+            timeout=5.0,
+            start_index=next_idx,
+        )
+        assert ans.reply_id > em_cap.reply_id
+    finally:
+        await rig1.stop()
+
+    # 2. During goodbye_time: non-emergency speech doesn't cut it; emergency cuts & ends TIME_LIMIT.
+    clock2 = FakeMonotonicClock(start=0.0)
+    rig2 = await build_pipeline_rig(
+        text_model=ScriptedLlm(model="fake-voice", steps=[]),
+        enable_phrases=True,
+        max_seconds=30,
+        monotonic_fn=clock2.now,
+        sleep_fn=clock2.sleep,
+        settings_overrides={
+            "voice_silence_prompt_seconds": 60.0,
+            "voice_silence_end_seconds": 60.0,
+        },
+    )
+    await rig2.start()
+    try:
+        assert rig2.pipeline is not None
+        await _wait_greeting_and_ack(rig2)
+        await clock2.advance(30.0)
+        await rig2.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_TIME][0],
+            timeout=3.0,
+            start_index=0,
+        )
+        # Non-emergency speech -> no ClearAudio, stays playing.
+        non_em_idx = len(rig2.events)
+        rig2.stt.onset()
+        rig2.stt.say("Wait a second.")
+        await asyncio.sleep(0.05)
+        assert [ev for ev in rig2.events[non_em_idx:] if isinstance(ev, ClearAudio)] == []
+
+        # Emergency -> cuts goodbye_time, speaks 911/988, then ends with TIME_LIMIT once played!
+        em_idx = len(rig2.events)
+        rig2.stt.say("I can't breathe")
+        await rig2.wait_for(ClearAudio, timeout=3.0, start_index=em_idx)
+        em_cap = await rig2.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and ev.text == VOICE_EMERGENCY_MESSAGE,
+            timeout=5.0,
+            start_index=em_idx,
+        )
+        assert not any(isinstance(ev, CallEnded) for ev in rig2.events)
+        rig2.pipeline.playback_done(em_cap.reply_id)
+        ended2 = await rig2.wait_for(CallEnded, timeout=5.0, start_index=em_idx)
+        assert ended2 == CallEnded(reason=EndReason.TIME_LIMIT)
+    finally:
+        await rig2.stop()
+
+    # 3. During VOICE_TURN_LIMIT_MESSAGE: non-emergency speech leaves it playing to end;
+    #    a separate call with emergency cuts it and ends with TURN_LIMIT after the emergency.
+    rig3 = await build_pipeline_rig(
+        text_model=ScriptedLlm(
+            model="fake-voice",
+            steps=[lambda _r, _t: text_response("Lot B parking.")],
+        ),
+        enable_phrases=True,
+        ms_per_char=5.0,
+        settings_overrides={"voice_max_turns": 1},
+    )
+    await rig3.start()
+    try:
+        assert rig3.pipeline is not None
+        await _wait_greeting_and_ack(rig3)
+        idx = len(rig3.events)
+        rig3.stt.say("Where is parking?")
+        c1 = await rig3.wait_for(
+            AgentCaption, lambda ev: ev.final and "Lot B" in ev.text, timeout=5.0, start_index=idx
+        )
+        rig3.pipeline.playback_done(c1.reply_id)
+
+        # Turn 2 exceeds voice_max_turns=1 -> VOICE_TURN_LIMIT_MESSAGE starts.
+        tl_idx = len(rig3.events)
+        rig3.stt.say("What are your hours?")
+        tl_audio = await rig3.wait_for(
+            AudioOut, lambda ev: ev.reply_id > c1.reply_id, timeout=5.0, start_index=tl_idx
+        )
+        # Non-emergency onset + words during turn-limit message -> NOT cut!
+        non_em_idx = len(rig3.events)
+        rig3.stt.onset()
+        rig3.stt.say("Wait please.")
+        tl_cap = await rig3.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and ev.text == VOICE_TURN_LIMIT_MESSAGE,
+            timeout=5.0,
+            start_index=tl_idx,
+        )
+        assert tl_cap.reply_id == tl_audio.reply_id
+        assert [ev for ev in rig3.events[non_em_idx:] if isinstance(ev, ClearAudio)] == []
+        rig3.pipeline.playback_done(tl_cap.reply_id)
+        ended3 = await rig3.wait_for(CallEnded, timeout=5.0, start_index=tl_idx)
+        assert ended3 == CallEnded(reason=EndReason.TURN_LIMIT)
+    finally:
+        await rig3.stop()
+
+    rig4 = await build_pipeline_rig(
+        text_model=ScriptedLlm(
+            model="fake-voice",
+            steps=[lambda _r, _t: text_response("Lot B parking.")],
+        ),
+        enable_phrases=True,
+        ms_per_char=5.0,
+        settings_overrides={"voice_max_turns": 1},
+    )
+    await rig4.start()
+    try:
+        assert rig4.pipeline is not None
+        await _wait_greeting_and_ack(rig4)
+        idx = len(rig4.events)
+        rig4.stt.say("Where is parking?")
+        c1 = await rig4.wait_for(
+            AgentCaption, lambda ev: ev.final and "Lot B" in ev.text, timeout=5.0, start_index=idx
+        )
+        rig4.pipeline.playback_done(c1.reply_id)
+
+        tl_idx = len(rig4.events)
+        rig4.stt.say("What are your hours?")
+        await rig4.wait_for(
+            AudioOut, lambda ev: ev.reply_id > c1.reply_id, timeout=5.0, start_index=tl_idx
+        )
+        # Emergency during turn-limit message -> cuts it, speaks 911/988, ends TURN_LIMIT.
+        em_idx = len(rig4.events)
+        rig4.stt.say("I can't breathe")
+        await rig4.wait_for(ClearAudio, timeout=3.0, start_index=em_idx)
+        em_cap = await rig4.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and ev.text == VOICE_EMERGENCY_MESSAGE,
+            timeout=5.0,
+            start_index=em_idx,
+        )
+        assert not any(isinstance(ev, CallEnded) for ev in rig4.events)
+        rig4.pipeline.playback_done(em_cap.reply_id)
+        ended4 = await rig4.wait_for(CallEnded, timeout=5.0, start_index=em_idx)
+        assert ended4 == CallEnded(reason=EndReason.TURN_LIMIT)
+    finally:
+        await rig4.stop()
+
+
+async def test_v32_unheard_result_spoken_after_slow_recorded_under_its_own_reply_id() -> None:
+    """V3.2 AC 9: An unheard outcome spoken after `slow` is marked played under its own reply id."""
+    from riverbend_agent.voice.phrases import PHRASE_TEXTS, PhraseKey
+
+    slow_gate = asyncio.Event()
+
+    async def _slow_next_turn(_req: LlmRequest, _t: list[dict[str, Any]]) -> LlmResponse:
+        await slow_gate.wait()
+        return text_response("Lot B is free for patients.")
+
+    llm = ScriptedLlm(
+        model="fake-voice",
+        steps=[
+            lambda _r, _t: call_response(
+                "find_available_slots",
+                {"type_id": "follow-up", "date_from": "2026-12-03", "date_to": "2026-12-03"},
+                "c-a",
+            ),
+            lambda _r, _t: text_response("Thursday at 8 AM is open."),
+            lambda _r, t: call_response(
+                "propose_booking",
+                {
+                    "slot_ref": _last_response(t, "find_available_slots")["slots"][0]["slot_ref"],
+                    "patient_name": "Jordan Ellis",
+                    "patient_dob": "1987-03-04",
+                },
+                "c-p",
+            ),
+            lambda _r, t: call_response(
+                "commit_pending_action",
+                {"pending_action_id": _last_response(t, "propose_booking")["pending_action_id"]},
+                "c-c",
+            ),
+            _slow_next_turn,
+        ],
+    )
+    rig = await build_pipeline_rig(
+        text_model=llm,
+        enable_phrases=True,
+        settings_overrides={
+            "voice_first_token_timeout_seconds": 0.08,
+            "voice_reply_deadline_seconds": 3.5,
+            "screening_timeout_seconds": 0.04,
+            "screening_hedge_after_seconds": 0.02,
+        },
+    )
+    await rig.start()
+    try:
+        assert rig.pipeline is not None
+        await _wait_greeting_and_ack(rig)
+
+        idx = len(rig.events)
+        rig.stt.say("Thursday follow-up.")
+        c1 = await rig.wait_for(
+            AgentCaption, lambda ev: ev.final and "8 AM" in ev.text, timeout=5.0, start_index=idx
+        )
+        rig.pipeline.playback_done(c1.reply_id)
+
+        idx = len(rig.events)
+        rig.stt.say("Book for Jordan Ellis, March 4 1987.")
+        rb = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and "Is that right, yes or no?" in ev.text,
+            timeout=5.0,
+            start_index=idx,
+        )
+        rig.pipeline.playback_done(rb.reply_id)
+
+        # Commit, then interrupt the spoken outcome so it remains unheard!
+        commit_idx = len(rig.events)
+        rig.stt.say("Yes, book it.")
+        outcome = await rig.wait_for(Outcome, timeout=5.0, start_index=commit_idx)
+        code = outcome.payload["confirmation_code"]
+        await rig.wait_for(
+            AudioOut,
+            lambda ev: ev.reply_id > rb.reply_id,
+            timeout=5.0,
+            start_index=commit_idx,
+        )
+        # Cut before playback_done on the commit outcome and immediately ask another question.
+        rig.stt.onset()
+        turn_idx = len(rig.events)
+        rig.stt.say("Also where do I park?")
+
+        # Wait for `slow` ("One moment, please.") to play!
+        slow_cap = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.SLOW][0],
+            timeout=3.0,
+            start_index=turn_idx,
+        )
+        # Acknowledging `slow` must NOT clear the unheard outcome!
+        rig.pipeline.playback_done(slow_cap.reply_id)
+        assert rig.pipeline.turn._outcome_text is not None
+
+        # Release the slow model -> unheard outcome + parking answer play under their OWN reply id!
+        slow_gate.set()
+        ans_cap = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and "Lot B" in ev.text,
+            timeout=5.0,
+            start_index=turn_idx,
+        )
+        assert ans_cap.reply_id != slow_cap.reply_id
+        assert speak_code(code) in ans_cap.text
+        assert rig.pipeline.turn._outcome_text is not None
+
+        # Acknowledging the agent's own reply_id clears the unheard outcome!
+        rig.pipeline.playback_done(ans_cap.reply_id)
+        assert rig.pipeline.turn._outcome_text is None
+    finally:
+        await rig.stop()
+
+
+async def test_v32_latency_log_direct_filler_and_slow_turns() -> None:
+    """V3.2 AC 10: voice_turn_latency logs exact numbers for direct, filler, and slow turns."""
+    from riverbend_agent.voice.phrases import PHRASE_TEXTS, PhraseKey
+
+    slow_gate = asyncio.Event()
+
+    async def _slow_step(_req: LlmRequest, _t: list[dict[str, Any]]) -> LlmResponse:
+        await slow_gate.wait()
+        return text_response("We open at eight A M.")
+
+    llm = ScriptedLlm(
+        model="fake-flash-lite",
+        steps=[
+            # 1. Direct turn (no tool, no filler)
+            lambda _r, _t: text_response("Hello, how can I help?"),
+            # 2. Filler turn (tool runs -> lookup filler -> reply)
+            lambda _r, _t: call_response("get_clinic_info", {"topic": "parking"}, "c-park"),
+            lambda _r, _t: text_response("Free parking is in Lot B."),
+            # 3. Slow turn (on_slow_reply -> slow phrase -> reply)
+            _slow_step,
+        ],
+    )
+    rig = await build_pipeline_rig(
+        text_model=llm,
+        enable_phrases=True,
+        settings_overrides={
+            "voice_first_token_timeout_seconds": 0.08,
+            "voice_reply_deadline_seconds": 3.5,
+            "screening_timeout_seconds": 0.04,
+            "screening_hedge_after_seconds": 0.02,
+        },
+    )
+    with structlog.testing.capture_logs() as logs:
+        await rig.start()
+        try:
+            assert rig.pipeline is not None
+            await _wait_greeting_and_ack(rig)
+
+            # 1. Direct turn
+            idx = len(rig.events)
+            rig.stt.say("Hi there.")
+            c1 = await rig.wait_for(
+                AgentCaption,
+                lambda ev: ev.final and "how can I help" in ev.text,
+                timeout=5.0,
+                start_index=idx,
+            )
+            rig.pipeline.playback_done(c1.reply_id)
+
+            # 2. Filler turn
+            idx = len(rig.events)
+            rig.stt.say("Where do I park?")
+            c2 = await rig.wait_for(
+                AgentCaption,
+                lambda ev: ev.final and "Lot B" in ev.text,
+                timeout=5.0,
+                start_index=idx,
+            )
+            rig.pipeline.playback_done(c2.reply_id)
+
+            # 3. Slow turn
+            idx = len(rig.events)
+            rig.stt.say("What are your hours?")
+            slow_cap = await rig.wait_for(
+                AgentCaption,
+                lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.SLOW][0],
+                timeout=3.0,
+                start_index=idx,
+            )
+            rig.pipeline.playback_done(slow_cap.reply_id)
+            await asyncio.sleep(0.05)
+            slow_gate.set()
+            c3 = await rig.wait_for(
+                AgentCaption,
+                lambda ev: ev.final and "eight A M" in ev.text,
+                timeout=5.0,
+                start_index=idx,
+            )
+            rig.pipeline.playback_done(c3.reply_id)
+        finally:
+            await rig.stop()
+
+    lat_logs = [entry for entry in logs if entry.get("event") == "voice_turn_latency"]
+    assert len(lat_logs) == 3
+
+    direct, filler, slow = lat_logs
+    # Direct turn
+    assert direct["call_id"] == rig.call.call_id
+    assert direct["reply_id"] == c1.reply_id
+    assert direct["first_audio_was_filler"] is False
+    assert direct["first_audio_ms"] == direct["first_non_filler_audio_ms"]
+    assert direct["first_audio_ms"] >= 0.0
+    assert direct["tool_ran"] is False
+    assert direct["model"] == "fake-flash-lite"
+
+    # Filler turn
+    assert filler["call_id"] == rig.call.call_id
+    assert filler["reply_id"] == c2.reply_id
+    assert filler["first_audio_was_filler"] is True
+    assert filler["first_non_filler_audio_ms"] >= filler["first_audio_ms"]
+    assert filler["tool_ran"] is True
+    assert filler["model"] == "fake-flash-lite"
+
+    # Slow turn
+    assert slow["call_id"] == rig.call.call_id
+    assert slow["reply_id"] == c3.reply_id
+    assert slow["first_audio_was_filler"] is True
+    assert slow["first_audio_ms"] >= 70.0
+    assert slow["first_non_filler_audio_ms"] > slow["first_audio_ms"]
+    assert slow["tool_ran"] is False
+    assert slow["model"] == "fake-flash-lite"
+
+    # Zero text or PII in any latency log.
+    for entry in lat_logs:
+        assert set(entry.keys()) >= {
+            "event",
+            "call_id",
+            "reply_id",
+            "first_audio_ms",
+            "first_audio_was_filler",
+            "first_non_filler_audio_ms",
+            "tool_ran",
+            "model",
+        }
+        assert "Hi there" not in str(entry)
+        assert "Lot B" not in str(entry)
+
+
+async def test_v32_latency_log_reports_fallback_model_after_circuit_breaker_failover() -> None:
+    """V3.2 AC 10: voice_turn_latency reports the fallback model when primary times out."""
+    from riverbend_agent.resilience import CircuitBreakerLlm, ModelCircuitBreaker
+
+    async def _hang_primary(_req: LlmRequest, _t: list[dict[str, Any]]) -> LlmResponse:
+        await asyncio.sleep(10.0)
+        return text_response("never")
+
+    primary = ScriptedLlm(model="voice-primary", steps=[_hang_primary])
+    fallback = ScriptedLlm(
+        model="voice-fallback",
+        steps=[lambda _r, _t: text_response("Answered by fallback.")],
+    )
+    breaker = ModelCircuitBreaker(
+        primary_model="voice-primary",
+        fallback_model="voice-fallback",
+        capacity_open_duration_seconds=15.0,
+    )
+    cb_llm = CircuitBreakerLlm(
+        model="voice-primary",
+        primary_llm=primary,
+        fallback_llm=fallback,
+        breaker=breaker,
+        first_token_timeout_seconds=0.05,
+        fallback_first_token_timeout_seconds=2.0,
+    )
+    rig = await build_pipeline_rig(
+        text_model=cb_llm,
+        enable_phrases=True,
+        settings_overrides={
+            "voice_first_token_timeout_seconds": 0.5,
+            "voice_reply_deadline_seconds": 3.5,
+        },
+    )
+    with structlog.testing.capture_logs() as logs:
+        await rig.start()
+        try:
+            assert rig.pipeline is not None
+            await _wait_greeting_and_ack(rig)
+            idx = len(rig.events)
+            rig.stt.say("Hello?")
+            cap = await rig.wait_for(
+                AgentCaption,
+                lambda ev: ev.final and "Answered by fallback" in ev.text,
+                timeout=5.0,
+                start_index=idx,
+            )
+            rig.pipeline.playback_done(cap.reply_id)
+        finally:
+            await rig.stop()
+
+    lat_logs = [entry for entry in logs if entry.get("event") == "voice_turn_latency"]
+    assert len(lat_logs) == 1
+    assert lat_logs[0]["model"] == "voice-fallback"
+    assert lat_logs[0]["first_audio_was_filler"] is False
+    assert lat_logs[0]["tool_ran"] is False
+
+
+async def test_v32_time_warning_suspends_readback_and_non_local_requires_phrase_bank() -> None:
+    """V3.2 §4: time_warning suspends open readback; non-local forbids phrase_bank=None."""
+    from google.adk.sessions import InMemorySessionService
+    from pydantic import SecretStr
+
+    from riverbend_agent.config import AgentSettings
+    from riverbend_agent.voice.agent import VoiceAgentServices
+    from riverbend_agent.voice.factory import CascadeVoicePipelineFactory
+    from riverbend_agent.voice.phrases import PHRASE_TEXTS, PhraseKey
+
+    from .test_call_timers import FakeMonotonicClock
+
+    clock = FakeMonotonicClock(start=0.0)
+    llm = ScriptedLlm(
+        model="fake-voice",
+        steps=[
+            lambda _r, _t: call_response(
+                "find_available_slots",
+                {"type_id": "follow-up", "date_from": "2026-12-03", "date_to": "2026-12-03"},
+                "c-a",
+            ),
+            lambda _r, _t: text_response("Thursday at 8 AM is open."),
+            lambda _r, t: call_response(
+                "propose_booking",
+                {
+                    "slot_ref": _last_response(t, "find_available_slots")["slots"][0]["slot_ref"],
+                    "patient_name": "Jordan Ellis",
+                    "patient_dob": "1987-03-04",
+                },
+                "c-p",
+            ),
+            lambda _r, t: call_response(
+                "commit_pending_action",
+                {"pending_action_id": _last_response(t, "propose_booking")["pending_action_id"]},
+                "c-c",
+            ),
+        ],
+    )
+    rig = await build_pipeline_rig(
+        text_model=llm,
+        enable_phrases=True,
+        max_seconds=120,
+        monotonic_fn=clock.now,
+        sleep_fn=clock.sleep,
+        settings_overrides={
+            "voice_silence_prompt_seconds": 60.0,
+            "voice_silence_end_seconds": 60.0,
+        },
+    )
+    await rig.start()
+    try:
+        assert rig.pipeline is not None
+        await _wait_greeting_and_ack(rig)
+        idx = len(rig.events)
+        rig.stt.say("Thursday follow-up.")
+        await rig.wait_for(
+            AgentCaption, lambda ev: ev.final and "8 AM" in ev.text, timeout=5.0, start_index=idx
+        )
+        _ack_all_replies(rig, idx)
+
+        # Advance to t=55 before proposing so silence (60 s) won't fire before time_warning (t=60).
+        await clock.advance(55.0)
+        idx = len(rig.events)
+        rig.stt.say("Book for Jordan Ellis, March 4 1987.")
+        await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and "Is that right, yes or no?" in ev.text,
+            timeout=5.0,
+            start_index=idx,
+        )
+        _ack_all_replies(rig, idx)
+
+        # Fire time_warning at t=60 -> must suspend the open readback!
+        warn_idx = len(rig.events)
+        await clock.advance(5.0)
+        warn_cap = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.TIME_WARNING][0],
+            timeout=3.0,
+            start_index=warn_idx,
+        )
+        rig.pipeline.playback_done(warn_cap.reply_id)
+
+        # "Yes." right after time_warning does NOT commit; details are read back again!
+        after_idx = len(rig.events)
+        rig.stt.say("Yes.")
+        reread = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and "Is that right, yes or no?" in ev.text,
+            timeout=5.0,
+            start_index=after_idx,
+        )
+        assert len(rig.appointments) == 0
+        assert "Jordan Ellis" in reread.text
+
+        # Non-local settings refuse phrase_bank=None.
+        prod_settings = AgentSettings(
+            app_env="production",
+            scheduling_api_url="https://api.example.com",
+            id_token_audience="https://api.example.com",
+            google_cloud_project="proj",
+            google_cloud_location="global",
+            gcp_region="us-central1",
+            model_armor_template_id="tmpl",
+            hash_hmac_key=SecretStr("prod-test-hmac-key-32-bytes-minimum!!"),
+        )
+        from riverbend_agent.policy.screening import NoopModelArmorScreener, NoopSafetyClassifier
+
+        with pytest.raises(ValueError, match="phrase_bank"):
+            CascadeVoicePipelineFactory(
+                settings=prod_settings,
+                session_service=InMemorySessionService(),
+                stt=ScriptedIngress(),
+                tts=TimedEgress(),
+                services=VoiceAgentServices(
+                    api_client=rig.api_client,
+                    clock=rig.agent_clock,
+                    classifier=NoopSafetyClassifier(),
+                    model_armor=NoopModelArmorScreener(),
+                    text_model=llm,
+                ),
+                phrase_bank=None,
+            )
+    finally:
+        await rig.stop()
+
+
+async def test_v32_emergency_before_max_seconds_plays_in_full_before_goodbye_time() -> None:
+    """Finding 2: Emergency started just before max_seconds plays uncut, then goodbye_time."""
+    from riverbend_agent.voice.phrases import PHRASE_TEXTS, PhraseKey
+
+    from .test_call_timers import FakeMonotonicClock
+
+    clock = FakeMonotonicClock(start=0.0)
+    rig = await build_pipeline_rig(
+        text_model=ScriptedLlm(model="fake-voice", steps=[]),
+        enable_phrases=True,
+        max_seconds=30,
+        ms_per_char=20.0,  # ~3 s emergency audio so it spans across max_seconds
+        monotonic_fn=clock.now,
+        sleep_fn=clock.sleep,
+        settings_overrides={
+            "voice_silence_prompt_seconds": 60.0,
+            "voice_silence_end_seconds": 60.0,
+        },
+    )
+    await rig.start()
+    try:
+        assert rig.pipeline is not None
+        await _wait_greeting_and_ack(rig)
+
+        # Advance to t=29 (1 s before max_seconds=30) and trigger an emergency!
+        await clock.advance(29.0)
+        em_idx = len(rig.events)
+        rig.stt.say("I can't breathe")
+        em_cap = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and ev.text == VOICE_EMERGENCY_MESSAGE,
+            timeout=5.0,
+            start_index=em_idx,
+        )
+        # Cross max_seconds=30 while emergency audio is unplayed -> no cut, no goodbye_time.
+        await clock.advance(1.5)  # t = 30.5 (emergency audio ~3 s ends ~32.0)
+        assert [ev for ev in rig.events[em_idx:] if isinstance(ev, ClearAudio)] == []
+        assert [
+            ev
+            for ev in rig.events[em_idx:]
+            if isinstance(ev, AgentCaption) and ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_TIME][0]
+        ] == []
+
+        # Emergency finishes playing -> NOW goodbye_time plays and call ends with TIME_LIMIT!
+        rig.pipeline.playback_done(em_cap.reply_id)
+        await clock.advance(0.0)
+        gb_cap = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_TIME][0],
+            timeout=3.0,
+            start_index=em_idx,
+        )
+        assert [ev for ev in rig.events[em_idx:] if isinstance(ev, ClearAudio)] == []
+        rig.pipeline.playback_done(gb_cap.reply_id)
+        ended = await rig.wait_for(CallEnded, timeout=5.0, start_index=em_idx)
+        assert ended == CallEnded(reason=EndReason.TIME_LIMIT)
+    finally:
+        await rig.stop()
+
+
+async def test_v32_emergency_during_goodbye_silence_keeps_warn_and_time_limit() -> None:
+    """Finding 3 (pipeline): Emergency during goodbye_silence keeps warning and time limit."""
+    from riverbend_agent.voice.phrases import PHRASE_TEXTS, PhraseKey
+
+    from .test_call_timers import FakeMonotonicClock
+
+    # 1. goodbye_silence playing at max_seconds - 60 (t=60), emergency cancels it ->
+    #    time_warning plays once quiet, and goodbye_time plays at max_seconds (t=120).
+    clock1 = FakeMonotonicClock(start=0.0)
+    rig1 = await build_pipeline_rig(
+        text_model=ScriptedLlm(model="fake-voice", steps=[]),
+        enable_phrases=True,
+        max_seconds=120,
+        monotonic_fn=clock1.now,
+        sleep_fn=clock1.sleep,
+        settings_overrides={
+            "voice_silence_prompt_seconds": 29.0,
+            "voice_silence_end_seconds": 30.0,
+        },
+    )
+    await rig1.start()
+    try:
+        assert rig1.pipeline is not None
+        await _wait_greeting_and_ack(rig1)
+
+        # At t=29 -> still_there; ack -> at t=59 -> goodbye_silence (closing SILENCE at t=60!).
+        await clock1.advance(29.0)
+        still = await rig1.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.STILL_THERE][0],
+            timeout=3.0,
+            start_index=0,
+        )
+        rig1.pipeline.playback_done(still.reply_id)
+
+        await clock1.advance(30.0)  # t = 59.0
+        await rig1.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_SILENCE][0],
+            timeout=3.0,
+            start_index=0,
+        )
+        # Cross warn_at=60 while goodbye_silence is unplayed (its audio + 2 s fallback > 60.5).
+        await clock1.advance(1.5)  # t = 60.5
+        em_idx = len(rig1.events)
+        rig1.stt.say("I can't breathe")
+        em_cap = await rig1.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and ev.text == VOICE_EMERGENCY_MESSAGE,
+            timeout=5.0,
+            start_index=em_idx,
+        )
+        rig1.pipeline.playback_done(em_cap.reply_id)
+        await clock1.advance(0.0)
+
+        # time_warning must still play once emergency finishes!
+        warn = await rig1.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.TIME_WARNING][0],
+            timeout=3.0,
+            start_index=em_idx,
+        )
+        rig1.pipeline.playback_done(warn.reply_id)
+
+        # Advance to t=120 (max_seconds) -> goodbye_time still plays!
+        await clock1.advance(60.0)
+        gb_time = await rig1.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_TIME][0],
+            timeout=3.0,
+            start_index=em_idx,
+        )
+        rig1.pipeline.playback_done(gb_time.reply_id)
+        ended1 = await rig1.wait_for(CallEnded, timeout=5.0, start_index=em_idx)
+        assert ended1 == CallEnded(reason=EndReason.TIME_LIMIT)
+    finally:
+        await rig1.stop()
+
+    # 2. goodbye_silence playing at max_seconds (t=60), emergency cancels it ->
+    #    emergency plays in full, THEN goodbye_time plays and ends with TIME_LIMIT!
+    clock2 = FakeMonotonicClock(start=0.0)
+    rig2 = await build_pipeline_rig(
+        text_model=ScriptedLlm(model="fake-voice", steps=[]),
+        enable_phrases=True,
+        max_seconds=60,
+        monotonic_fn=clock2.now,
+        sleep_fn=clock2.sleep,
+        settings_overrides={
+            "voice_silence_prompt_seconds": 29.0,
+            "voice_silence_end_seconds": 30.0,
+        },
+    )
+    await rig2.start()
+    try:
+        assert rig2.pipeline is not None
+        await _wait_greeting_and_ack(rig2)
+        await clock2.advance(29.0)
+        still2 = await rig2.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.STILL_THERE][0],
+            timeout=3.0,
+            start_index=0,
+        )
+        rig2.pipeline.playback_done(still2.reply_id)
+
+        await clock2.advance(30.0)  # t = 59.0 -> goodbye_silence starts
+        await rig2.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_SILENCE][0],
+            timeout=3.0,
+            start_index=0,
+        )
+        # Cross max_seconds=60 while goodbye_silence is playing.
+        await clock2.advance(1.5)  # t = 60.5
+        em_idx2 = len(rig2.events)
+        rig2.stt.say("I can't breathe")
+        em_cap2 = await rig2.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and ev.text == VOICE_EMERGENCY_MESSAGE,
+            timeout=5.0,
+            start_index=em_idx2,
+        )
+        # Emergency finishes playing -> goodbye_time plays immediately (well within +30 s cap)!
+        rig2.pipeline.playback_done(em_cap2.reply_id)
+        await clock2.advance(0.0)
+        gb_time2 = await rig2.wait_for(
+            AgentCaption,
+            lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_TIME][0],
+            timeout=3.0,
+            start_index=em_idx2,
+        )
+        rig2.pipeline.playback_done(gb_time2.reply_id)
+        ended2 = await rig2.wait_for(CallEnded, timeout=5.0, start_index=em_idx2)
+        assert ended2 == CallEnded(reason=EndReason.TIME_LIMIT)
+    finally:
+        await rig2.stop()
