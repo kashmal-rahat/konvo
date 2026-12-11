@@ -430,6 +430,14 @@ def increment_turn_count(state: WritableState) -> int:
     return updated
 
 
+def set_turn_count(state: WritableState, count: int) -> None:
+    """Persist the session's user-turn count directly (used by VoiceTurnSource)."""
+    if count < 0:
+        msg = "turn_count must be non-negative."
+        raise ValueError(msg)
+    state[_KEY_TURN_COUNT] = count
+
+
 def mark_handoff_requested(state: WritableState) -> None:
     """Record that a staff handoff was requested during this session."""
     state[_KEY_HANDOFF_REQUESTED] = True

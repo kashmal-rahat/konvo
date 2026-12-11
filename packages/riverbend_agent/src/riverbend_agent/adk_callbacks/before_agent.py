@@ -6,8 +6,8 @@ import structlog
 from google.adk.agents.base_agent import BeforeAgentCallback
 from google.adk.agents.callback_context import CallbackContext
 from google.genai import types
-from opentelemetry import metrics
 
+from riverbend_agent.adk_callbacks.metrics import record_screening_metrics, turn_limit_counter
 from riverbend_agent.config import AgentSettings
 from riverbend_agent.policy.guards import check_turn_limit
 from riverbend_agent.policy.messages import format_session_limit_message
@@ -28,35 +28,6 @@ from riverbend_agent.state import (
 )
 
 logger = structlog.get_logger(__name__)
-_meter = metrics.get_meter("riverbend_agent.callbacks")
-_screening_counter = _meter.create_counter(
-    "riverbend.agent.screening_runs",
-    description="Once-per-turn user input screening decisions.",
-)
-_screening_fail_open_counter = _meter.create_counter(
-    "riverbend.agent.screening_fail_open",
-    description="Screening timeouts/errors that failed open.",
-)
-_emergency_counter = _meter.create_counter(
-    "riverbend.agent.emergency_short_circuits",
-    description="Emergency 911/988 short-circuit triggers.",
-)
-_injection_counter = _meter.create_counter(
-    "riverbend.agent.injection_blocks",
-    description="Prompt-injection / jailbreak blocks from Model Armor.",
-)
-_non_blocking_armor_counter = _meter.create_counter(
-    "riverbend.agent.model_armor_non_blocking_matches",
-    description="Non-blocking Model Armor filter matches (e.g. SDP/RAI) for telemetry.",
-)
-_medical_refusal_counter = _meter.create_counter(
-    "riverbend.agent.medical_advice_refusals",
-    description="Medical-advice refusal directives injected.",
-)
-_turn_limit_counter = _meter.create_counter(
-    "riverbend.agent.turn_limit_blocks",
-    description="Turns short-circuited due to per-session turn abuse cap.",
-)
 
 
 def _extract_user_text(callback_context: CallbackContext) -> str:
@@ -87,7 +58,7 @@ def make_before_agent_callback(
             max_turns=settings.max_turns_per_session,
         )
         if not turn_decision.allowed:
-            _turn_limit_counter.add(1)
+            turn_limit_counter.add(1)
             # This branch returns before the turn is counted, so the end-of-turn stale check
             # would keep an earlier proposal. The patient typed instead of confirming: clear it
             # so its Confirm card can no longer commit (F-04).
@@ -112,29 +83,9 @@ def make_before_agent_callback(
             budget_seconds=settings.screening_timeout_seconds,
         )
 
-        _screening_counter.add(
-            1,
-            {
-                "action": result.action.value,
-                "tier": result.tier,
-                "fail_closed": str(result.fail_closed).lower(),
-            },
-        )
-        if result.model_armor_failed_open:
-            _screening_fail_open_counter.add(1, {"component": "model_armor"})
-        if result.classifier_failed_open:
-            _screening_fail_open_counter.add(1, {"component": "classifier"})
+        record_screening_metrics(result)
 
         if result.action == ScreeningAction.SHORT_CIRCUIT_EMERGENCY:
-            _emergency_counter.add(
-                1,
-                {"tier": result.tier, "fail_closed": str(result.fail_closed).lower()},
-            )
-            logger.warning(
-                "agent_emergency_short_circuit",
-                tier=result.tier,
-                fail_closed=result.fail_closed,
-            )
             emergency_msg = result.short_circuit_message or ""
             return types.Content(
                 role="model",
@@ -142,24 +93,13 @@ def make_before_agent_callback(
             )
 
         if result.action == ScreeningAction.BLOCK_INJECTION:
-            _injection_counter.add(1)
-            logger.warning(
-                "agent_prompt_injection_blocked",
-                matched_filters=list(result.model_armor_matched_filters),
-            )
             block_msg = result.short_circuit_message or ""
             return types.Content(
                 role="model",
                 parts=[types.Part.from_text(text=block_msg)],
             )
 
-        if result.model_armor_matched_filters:
-            for filter_name in result.model_armor_matched_filters:
-                _non_blocking_armor_counter.add(1, {"filter": filter_name})
-
         if result.action == ScreeningAction.REFUSE_MEDICAL_ADVICE:
-            _medical_refusal_counter.add(1)
-            logger.info("agent_medical_advice_directive_set", tier=result.tier)
             set_temp_medical_advice_refusal(callback_context.state, result.medical_advice_directive)
 
         return None

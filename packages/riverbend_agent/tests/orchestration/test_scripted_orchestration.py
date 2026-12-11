@@ -5,7 +5,7 @@ Proves every brief business rule and safety guardrail deterministically with zer
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -15,7 +15,6 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from google.adk.agents.llm_agent import BeforeToolCallback
-from google.adk.models.base_llm import BaseLlm
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
 from google.adk.runners import Runner
@@ -23,7 +22,8 @@ from google.adk.sessions import InMemorySessionService
 from google.adk.tools.base_tool import BaseTool
 from google.adk.tools.tool_context import ToolContext
 from google.genai import types
-from pydantic import ConfigDict, Field, SecretStr
+from packages.riverbend_agent.tests.voice.fakes import ScriptedLlm
+from pydantic import SecretStr
 
 from riverbend_agent.agent import build_agent
 from riverbend_agent.client import NoopIdTokenProvider, SchedulingApiClient
@@ -66,23 +66,6 @@ TEST_HASH_KEY = "orchestration-test-hash-hmac-key-32bytes!!"
 StepFactory = Callable[[LlmRequest, list[dict[str, Any]]], LlmResponse]
 
 
-def _extract_tool_responses(llm_request: LlmRequest) -> list[dict[str, Any]]:
-    """Extract all FunctionResponse dicts in chronological order from an ADK LlmRequest."""
-    responses: list[dict[str, Any]] = []
-    for content in llm_request.contents or []:
-        for part in content.parts or []:
-            if part.function_response is not None and isinstance(
-                part.function_response.response, dict
-            ):
-                responses.append(
-                    {
-                        "name": part.function_response.name,
-                        "response": dict(part.function_response.response),
-                    }
-                )
-    return responses
-
-
 def _call_response(name: str, args: dict[str, Any], call_id: str) -> LlmResponse:
     return LlmResponse(
         content=types.Content(
@@ -98,30 +81,6 @@ def _call_response(name: str, args: dict[str, Any], call_id: str) -> LlmResponse
 
 def _text_response(text: str) -> LlmResponse:
     return LlmResponse(content=types.Content(role="model", parts=[types.Part.from_text(text=text)]))
-
-
-class ScriptedLlm(BaseLlm):
-    """Deterministic ADK BaseLlm emitting scripted tool calls and final text without network."""
-
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    steps: list[StepFactory] = Field(default_factory=list)
-    recorded_requests: list[LlmRequest] = Field(default_factory=list)
-    recorded_tool_responses: list[dict[str, Any]] = Field(default_factory=list)
-
-    async def generate_content_async(
-        self,
-        llm_request: LlmRequest,
-        stream: bool = False,
-    ) -> AsyncGenerator[LlmResponse]:
-        _ = stream
-        self.recorded_requests.append(llm_request)
-        tool_resps = _extract_tool_responses(llm_request)
-        self.recorded_tool_responses = tool_resps
-        if not self.steps:
-            raise AssertionError("ScriptedLlm ran out of scripted steps.")
-        step_fn = self.steps.pop(0)
-        yield step_fn(llm_request, tool_resps)
 
 
 class CountingClassifier:

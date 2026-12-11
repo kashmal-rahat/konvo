@@ -11,10 +11,13 @@ from google.adk.tools.base_tool import BaseTool
 from google.adk.tools.tool_context import ToolContext
 from opentelemetry import metrics
 
+from riverbend_agent.adk_callbacks.turn_source import (
+    DEFAULT_WEB_TURN_SOURCE,
+    TurnSource,
+)
 from riverbend_agent.clock import Clock
 from riverbend_agent.pending import PendingActionSealer
 from riverbend_agent.policy.guards import (
-    ConfirmationSignal,
     check_commit_allowed,
     check_identity_from_patient,
     check_slot_offered,
@@ -22,8 +25,6 @@ from riverbend_agent.policy.guards import (
 )
 from riverbend_agent.state import (
     clear_verification_token,
-    get_channel,
-    get_temp_user_message_text,
     resolve_slot_ref,
     set_pending_action,
 )
@@ -36,17 +37,30 @@ _verification_gate_counter = _meter.create_counter(
     "riverbend.agent.verification_gate_blocks",
     description="Tool calls blocked by the deterministic verification gate.",
 )
+_lookup_gate_counter = _meter.create_counter(
+    "riverbend.agent.lookup_gate_blocks",
+    description="verify_patient calls blocked by the deterministic voice lookup readback gate.",
+)
 _slot_gate_counter = _meter.create_counter(
     "riverbend.agent.slot_gate_blocks",
     description="Tool calls blocked by the deterministic offered/scoped slot gate.",
 )
 _identity_gate_counter = _meter.create_counter(
     "riverbend.agent.identity_gate_blocks",
-    description="propose_booking calls blocked because the identity was not typed by the patient.",
+    description=(
+        "propose_booking calls blocked because the identity was not provided by the patient."
+    ),
 )
 _commit_gate_counter = _meter.create_counter(
     "riverbend.agent.commit_gate_blocks",
     description="commit_pending_action calls blocked by the deterministic commit gate.",
+)
+
+_BLOCKED_COMMIT_REASONS: frozenset[str] = frozenset(
+    {
+        "awaiting_explicit_confirmation",
+        "readback_required",
+    }
 )
 
 _VERIFICATION_REQUIRED_TOOLS: frozenset[str] = frozenset(
@@ -70,6 +84,7 @@ def make_before_tool_callback(
     *,
     clock: Clock,
     sealer: PendingActionSealer,
+    turn_source: TurnSource = DEFAULT_WEB_TURN_SOURCE,
 ) -> BeforeToolCallback:
     """Create the deterministic ADK before_tool_callback delegating to riverbend_agent.policy."""
 
@@ -78,19 +93,30 @@ def make_before_tool_callback(
         args: dict[str, Any],
         tool_context: ToolContext,
     ) -> dict[str, Any] | None:
+        turn_source.prepare(tool_context.state)
         now = clock.now()
         tool_name = tool.name
         # Gates run in order; the first one that blocks returns its payload to the model.
         blocked = _verification_gate(tool_name, args, tool_context, now=now)
         if blocked is not None:
             return blocked
+        blocked = _lookup_gate(tool_name, args, turn_source)
+        if blocked is not None:
+            return blocked
         blocked = _slot_gate(tool_name, args, tool_context)
         if blocked is not None:
             return blocked
-        blocked = _identity_gate(tool_name, args, tool_context)
+        blocked = _identity_gate(tool_name, args, tool_context, turn_source)
         if blocked is not None:
             return blocked
-        return _commit_gate(tool_name, args, tool_context, now=now, sealer=sealer)
+        return _commit_gate(
+            tool_name,
+            args,
+            tool_context,
+            now=now,
+            sealer=sealer,
+            turn_source=turn_source,
+        )
 
     return before_tool_callback
 
@@ -200,20 +226,37 @@ def _slot_gate(
     }
 
 
-def _patient_texts(tool_context: ToolContext) -> list[str]:
-    """Everything the patient typed in this conversation (user-authored session events)."""
-    texts: list[str] = []
-    for event in tool_context.session.events:
-        if event.author != "user" or event.content is None:
-            continue
-        texts.extend(part.text for part in event.content.parts or [] if part.text)
-    return texts
+def _lookup_gate(
+    tool_name: str,
+    args: dict[str, Any],
+    turn_source: TurnSource,
+) -> dict[str, Any] | None:
+    """Voice pre-lookup readback gate (runs for verify_patient only; web always allows)."""
+    if tool_name != "verify_patient":
+        return None
+    decision = turn_source.check_lookup(args)
+    if decision.allowed:
+        return None
+    _lookup_gate_counter.add(1, {"reason": decision.reason or "unknown"})
+    logger.info(
+        "agent_lookup_gate_blocked",
+        tool_name=tool_name,
+        reason=decision.reason,
+    )
+    return {
+        "status": "blocked",
+        "reason": decision.reason,
+        "message": decision.message,
+    }
 
 
 def _identity_gate(
-    tool_name: str, args: dict[str, Any], tool_context: ToolContext
+    tool_name: str,
+    args: dict[str, Any],
+    tool_context: ToolContext,
+    turn_source: TurnSource,
 ) -> dict[str, Any] | None:
-    """3. Booking identity gate: name and date of birth must be what the patient typed."""
+    """3. Booking identity gate: name and date of birth must come from the patient."""
     if tool_name != "propose_booking":
         return None
     name = args.get("patient_name")
@@ -221,7 +264,7 @@ def _identity_gate(
     decision = check_identity_from_patient(
         patient_name=name if isinstance(name, str) else "",
         patient_dob=dob if isinstance(dob, str) else "",
-        patient_texts=_patient_texts(tool_context),
+        patient_texts=turn_source.patient_texts(tool_context),
     )
     if decision.allowed:
         return None
@@ -242,16 +285,23 @@ def _commit_gate(
     *,
     now: datetime,
     sealer: PendingActionSealer,
+    turn_source: TurnSource,
 ) -> dict[str, Any] | None:
-    """4. Two-phase commit gate (pending presence, TTL, hash, next-turn, strict affirmation)."""
+    """4. Two-phase commit gate (speaking check, pending presence, TTL, hash, confirmation)."""
     if tool_name != "commit_pending_action":
         return None
+    speaking_decision = turn_source.check_still_speaking()
+    if not speaking_decision.allowed:
+        _commit_gate_counter.add(1, {"reason": speaking_decision.reason or "unknown"})
+        logger.info("agent_commit_gate_blocked", reason=speaking_decision.reason)
+        return {
+            "status": "blocked",
+            "reason": speaking_decision.reason,
+            "message": speaking_decision.message,
+        }
     raw_pending_id = args.get("pending_action_id")
     pending_action_id = raw_pending_id if isinstance(raw_pending_id, str) else ""
-    signal = ConfirmationSignal.from_text(
-        get_temp_user_message_text(tool_context.state),
-        channel=get_channel(tool_context.state),
-    )
+    signal = turn_source.confirmation(tool_context.state, pending_action_id)
     commit_decision = check_commit_allowed(
         tool_context.state,
         pending_action_id=pending_action_id,
@@ -260,6 +310,7 @@ def _commit_gate(
         sealer=sealer,
     )
     if commit_decision.allowed:
+        turn_source.on_commit_allowed()
         return None
     if commit_decision.clear_pending:
         set_pending_action(tool_context.state, None)
@@ -269,10 +320,10 @@ def _commit_gate(
         reason=commit_decision.reason,
         error_code=commit_decision.code,
     )
-    if commit_decision.reason == "awaiting_explicit_confirmation":
+    if commit_decision.reason in _BLOCKED_COMMIT_REASONS:
         return {
             "status": "blocked",
-            "reason": "awaiting_explicit_confirmation",
+            "reason": commit_decision.reason,
             "message": commit_decision.message,
         }
     return {
