@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from google.adk.agents import LlmAgent, RunConfig
 from google.adk.events import Event
-from google.adk.live import LiveRequest, LiveRequestQueue
+from google.adk.live import LiveEgress, LiveIngress, LiveRequest, LiveRequestQueue
 from google.adk.models.base_llm import BaseLlm
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
@@ -33,6 +33,9 @@ from riverbend_agent.policy.screening import (
 from riverbend_agent.policy.voice_turns import VoiceTurnState
 from riverbend_agent.state import build_temp_request_context_delta
 from riverbend_agent.voice.agent import VoiceAgentServices, build_voice_agent
+from riverbend_agent.voice.events import EndReason, VoiceCallContext, VoiceEvent
+from riverbend_agent.voice.factory import CascadeVoicePipelineFactory
+from riverbend_agent.voice.pipeline import CascadeVoicePipeline
 from riverbend_agent.voice.screening import VoiceTurnScreener
 from scheduling_api.adapters.clock import FixedClock as ApiFixedClock
 from scheduling_api.adapters.code_generator import CrockfordCodeGenerator
@@ -73,8 +76,8 @@ class VoiceAgentHarness:
     turn: VoiceTurnState
     hooks: RecordingVoiceHooks
     screener: VoiceTurnScreener
-    stt: ScriptedIngress
-    tts: TimedEgress
+    stt: Any
+    tts: Any
     session_ref_hash: str
     client_ip_hash: str
     auto_mark_played: bool = True
@@ -340,4 +343,312 @@ async def build_voice_harness(
         session_ref_hash=session_ref_hash,
         client_ip_hash=client_ip_hash,
         auto_mark_played=auto_mark_played,
+    )
+
+
+@dataclass
+class PipelineTestRig:
+    """Runs CascadeVoicePipelineFactory with fake audio against the real in-memory API."""
+
+    factory: CascadeVoicePipelineFactory
+    pipeline: CascadeVoicePipeline | None
+    call: VoiceCallContext
+    session_service: InMemorySessionService
+    app_name: str
+    api_clock: ApiFixedClock
+    agent_clock: AgentFixedClock
+    repo: InMemoryAppointmentRepository
+    lockout_store: InMemoryVerificationLockoutStore
+    api_http: httpx.AsyncClient
+    api_client: SchedulingApiClient
+    stt: Any
+    tts: Any
+    session_ref_hash: str
+    client_ip_hash: str
+    events: list[VoiceEvent] = field(default_factory=list)
+    _reader_task: asyncio.Task[None] | None = None
+    _waiters: list[tuple[Callable[[VoiceEvent], bool], asyncio.Future[VoiceEvent]]] = field(
+        default_factory=list
+    )
+
+    @property
+    def appointments(self) -> list[Any]:
+        """Return all stored appointments from the in-memory repository."""
+        return list(self.repo._appointments.values())
+
+    async def start(self, *, send_initial_audio: bool = True) -> None:
+        """Start the call via CascadeVoicePipelineFactory and begin collecting VoiceEvents."""
+        pipeline = await self.factory.start_call(self.call)
+        self.pipeline = pipeline
+
+        async def _read() -> None:
+            async for ev in pipeline.events():
+                self.events.append(ev)
+                self._notify_waiters(ev)
+
+        self._reader_task = asyncio.create_task(_read())
+        if send_initial_audio:
+            pipeline.send_audio(b"\x01\x02" * 1024)
+        await asyncio.sleep(0.05)
+
+    def _notify_waiters(self, ev: VoiceEvent) -> None:
+        remaining: list[tuple[Callable[[VoiceEvent], bool], asyncio.Future[VoiceEvent]]] = []
+        for predicate, fut in self._waiters:
+            if fut.done():
+                continue
+            if predicate(ev):
+                fut.set_result(ev)
+            else:
+                remaining.append((predicate, fut))
+        self._waiters = remaining
+
+    async def wait_for_event(
+        self,
+        predicate: Callable[[VoiceEvent], bool],
+        *,
+        timeout: float = 5.0,
+        start_index: int | None = None,
+    ) -> VoiceEvent:
+        """Wait for a VoiceEvent matching ``predicate`` (optionally scanning from start_index)."""
+        if start_index is not None:
+            for existing in self.events[start_index:]:
+                if predicate(existing):
+                    return existing
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[VoiceEvent] = loop.create_future()
+        self._waiters.append((predicate, fut))
+        try:
+            async with asyncio.timeout(timeout):
+                return await fut
+        finally:
+            self._waiters = [(p, f) for p, f in self._waiters if f is not fut]
+
+    async def wait_for[T](
+        self,
+        event_type: type[T],
+        predicate: Callable[[T], bool] | None = None,
+        *,
+        timeout: float = 5.0,
+        start_index: int | None = None,
+    ) -> T:
+        """Wait for a VoiceEvent of ``event_type`` matching optional ``predicate``."""
+
+        def _matches(ev: VoiceEvent) -> bool:
+            return isinstance(ev, event_type) and (predicate is None or predicate(ev))
+
+        found = await self.wait_for_event(_matches, timeout=timeout, start_index=start_index)
+        assert isinstance(found, event_type)
+        return found
+
+    async def say_and_wait_reply(
+        self,
+        text: str,
+        *,
+        mark_played: bool = True,
+        timeout: float = 5.0,
+    ) -> tuple[int, str]:
+        """Emit one spoken turn, wait for ReplyEnd + final AgentCaption, optionally mark played."""
+        from riverbend_agent.voice.events import AgentCaption, ReplyEnd
+
+        start_idx = len(self.events)
+        end_waiter = asyncio.create_task(
+            self.wait_for_event(lambda ev: isinstance(ev, ReplyEnd), timeout=timeout)
+        )
+        await asyncio.sleep(0)
+        self.stt.say(text)
+        reply_end = await end_waiter
+        assert isinstance(reply_end, ReplyEnd)
+        reply_id: int = reply_end.reply_id
+        # Wait for the final AgentCaption for this reply so history is updated before next turn.
+        cap = await self.wait_for_event(
+            lambda ev: isinstance(ev, AgentCaption) and ev.reply_id == reply_id and ev.final,
+            timeout=timeout,
+            start_index=start_idx,
+        )
+        assert isinstance(cap, AgentCaption)
+        if mark_played:
+            assert self.pipeline is not None
+            self.pipeline.playback_done(reply_id)
+        return reply_id, cap.text
+
+    async def seed_appointment(
+        self,
+        *,
+        type_id: str = "follow-up",
+        date_str: str = "2026-12-03",
+        patient_name: str = "Jordan Ellis",
+        patient_dob: str = "1987-03-04",
+        slot_index: int = 0,
+    ) -> dict[str, Any]:
+        """Book an existing appointment directly through scheduling-api for mutation call tests."""
+        avail = await self.api_http.get(
+            "/v1/availability",
+            params={"type": type_id, "from": date_str, "to": date_str},
+        )
+        assert avail.status_code == 200, avail.text
+        slot = avail.json()["slots"][slot_index]
+        booked = await self.api_http.post(
+            "/v1/appointments",
+            headers={"Idempotency-Key": f"seed-{type_id}-{date_str}-{slot_index}"},
+            json={
+                "slot_id": slot["slot_id"],
+                "patient": {"name": patient_name, "dob": patient_dob},
+            },
+        )
+        assert booked.status_code == 201, booked.text
+        data: dict[str, Any] = booked.json()["appointment"]
+        return data
+
+    async def get_state(self) -> dict[str, Any]:
+        """Return a snapshot of the call's persisted ADK session state."""
+        session = await self.session_service.get_session(
+            app_name=self.app_name,
+            user_id=self.call.user_id,
+            session_id=self.call.call_id,
+        )
+        assert session is not None
+        return dict(session.state)
+
+    async def stop(self, reason: EndReason | None = None) -> None:
+        """End the call cleanly and close HTTP clients."""
+        try:
+            if self.pipeline is not None:
+                self.pipeline.request_end(reason or EndReason.CALLER_ENDED)
+            if self._reader_task is not None:
+                try:
+                    async with asyncio.timeout(5.0):
+                        await self._reader_task
+                except TimeoutError:
+                    self._reader_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await self._reader_task
+        finally:
+            await self.api_client.aclose()
+            await self.api_http.aclose()
+
+
+async def build_pipeline_rig(
+    *,
+    text_model: BaseLlm,
+    classifier: SafetyClassifier | None = None,
+    model_armor: ModelArmorScreener | None = None,
+    ms_per_char: float = 1.0,
+    settings_overrides: dict[str, Any] | None = None,
+    api_transport_wrapper: Callable[[httpx.AsyncBaseTransport], httpx.AsyncBaseTransport]
+    | None = None,
+    end_drain_timeout_seconds: float = 12.0,
+    call_id: str = "voice-testcall0001",
+    user_id: str = "browser-session-1",
+    max_seconds: int = 600,
+    stt: LiveIngress | None = None,
+    tts: LiveEgress | None = None,
+) -> PipelineTestRig:
+    """Create a PipelineTestRig backed by CascadeVoicePipelineFactory and in-memory API."""
+    from riverbend_agent.voice.events import VoiceCallContext
+    from riverbend_agent.voice.factory import CascadeVoicePipelineFactory
+
+    api_clock = ApiFixedClock(FROZEN_START)
+    agent_clock = AgentFixedClock(FROZEN_START.astimezone(UTC))
+
+    api_settings = SchedulingApiSettings(
+        app_env="local",
+        seed_data_path=SEED_PATH,
+        slot_token_hmac_key=SecretStr("voice-slot-hmac-key-32-bytes-minimum!!"),
+        appointment_token_hmac_key=SecretStr("voice-appt-hmac-key-32-bytes-minimum!!"),
+        hash_hmac_key=SecretStr(TEST_HASH_KEY),
+        trust_local_gateway_headers=True,
+        otel_exporter="none",
+    )
+    container = build_in_memory_container(
+        settings=api_settings,
+        clock=api_clock,
+        code_generator=CrockfordCodeGenerator(),
+    )
+    app = create_app(settings=api_settings, container=container)
+    assert isinstance(container.repo, InMemoryAppointmentRepository)
+    assert isinstance(container.lockout_store, InMemoryVerificationLockoutStore)
+
+    session_ref_hash = container.hasher.hash_session_ref(user_id)
+    client_ip_hash = container.hasher.hash_client_ip_prefix("198.51.100.0/24")
+
+    base_transport: httpx.AsyncBaseTransport = httpx.ASGITransport(
+        app=app, raise_app_exceptions=False
+    )
+    transport = (
+        api_transport_wrapper(base_transport)
+        if api_transport_wrapper is not None
+        else base_transport
+    )
+    raw_http = httpx.AsyncClient(
+        transport=transport,
+        base_url="http://scheduling-api.local",
+        headers={
+            "X-Session-Ref-Hash": session_ref_hash,
+            "X-Client-Ip-Hash": client_ip_hash,
+        },
+    )
+    api_client = SchedulingApiClient(
+        base_url="http://scheduling-api.local",
+        id_token_provider=NoopIdTokenProvider(),
+        http_client=raw_http,
+        read_max_retries=0,
+        mutation_max_retries=0,
+    )
+
+    cfg_kwargs: dict[str, Any] = {
+        "app_env": "local",
+        "google_cloud_project": None,
+        "scheduling_api_url": "http://scheduling-api.local",
+        "hash_hmac_key": SecretStr(TEST_HASH_KEY),
+        "commit_grace_timeout_seconds": 0.3,
+        "commit_reconcile_poll_seconds": 0.02,
+        "voice_resume_seconds": 0.15,
+    }
+    if settings_overrides:
+        cfg_kwargs.update(settings_overrides)
+    settings = AgentSettings(**cfg_kwargs)
+
+    resolved_classifier = classifier or NoopSafetyClassifier()
+    resolved_armor = model_armor or NoopModelArmorScreener()
+    resolved_stt = stt or ScriptedIngress()
+    resolved_tts = tts or TimedEgress(ms_per_char=ms_per_char)
+    session_service = InMemorySessionService()
+    services = VoiceAgentServices(
+        api_client=api_client,
+        clock=agent_clock,
+        classifier=resolved_classifier,
+        model_armor=resolved_armor,
+        text_model=text_model,
+    )
+    factory = CascadeVoicePipelineFactory(
+        settings=settings,
+        session_service=session_service,
+        stt=resolved_stt,
+        tts=resolved_tts,
+        services=services,
+        end_drain_timeout_seconds=end_drain_timeout_seconds,
+    )
+    call = VoiceCallContext(
+        user_id=user_id,
+        call_id=call_id,
+        client_ip_hash=client_ip_hash,
+        session_ref_hash=session_ref_hash,
+        max_seconds=max_seconds,
+    )
+    return PipelineTestRig(
+        factory=factory,
+        pipeline=None,
+        call=call,
+        session_service=session_service,
+        app_name=factory.app_name,
+        api_clock=api_clock,
+        agent_clock=agent_clock,
+        repo=container.repo,
+        lockout_store=container.lockout_store,
+        api_http=raw_http,
+        api_client=api_client,
+        stt=resolved_stt,
+        tts=resolved_tts,
+        session_ref_hash=session_ref_hash,
+        client_ip_hash=client_ip_hash,
     )

@@ -23,6 +23,11 @@ from riverbend_agent.policy.messages import (
     PROMPT_INJECTION_BLOCK_MESSAGE,
     format_session_limit_message,
 )
+from riverbend_agent.policy.outcomes import (
+    build_outcome_payload,
+    format_commit_outcome,
+    resolve_commit_action_type,
+)
 from riverbend_agent.policy.redaction import (
     StreamingOutputRedactor,
     redact_output,
@@ -106,6 +111,7 @@ __all__ = [
     "TurnVerdict",
     "VoiceTurnState",
     "action_readback",
+    "build_outcome_payload",
     "check_commit_allowed",
     "check_identity_from_patient",
     "check_llm_call_limit",
@@ -115,6 +121,7 @@ __all__ = [
     "check_verified",
     "classify_spoken_reply",
     "detect_unoffered_times",
+    "format_commit_outcome",
     "format_session_limit_message",
     "identity_texts",
     "is_strict_affirmation",
@@ -126,6 +133,7 @@ __all__ = [
     "parse_iso_date",
     "redact_output",
     "redact_pii_for_logs",
+    "resolve_commit_action_type",
     "screen_user_input",
     "should_clear_stale_pending_action",
     "speak_code",
