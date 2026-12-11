@@ -21,7 +21,8 @@ Update this file at the end of every milestone session before committing.
 | V1 | Part 2: voice spikes, ADR-012 & plan docs | Complete | `9ef1ff4` | 2026-12-10 |
 | V2.1 | Part 2: spoken-turn rules, readbacks & spoken wording | Complete | `ae69a78` | 2026-12-11 |
 | V2.2 | Part 2: voice agent, `TurnSource` & `VoiceTurnGate` | Complete | `d790e7e` | 2026-12-11 |
-| V2.5 | Part 2: Spike 6 on real Vertex AI | Complete (Level 2 local; CI pending PR) | `pending` | 2026-12-11 |
+| V2.5 | Part 2: Spike 6 on real Vertex AI | Complete | `5cccb5d` | 2026-12-11 |
+| V3.1 | Part 2: `VoicePipeline` — complete call with fake audio | Complete (Level 2 local; CI pending PR) | `ba15a0d` | 2026-12-11 |
 
 ## Decisions Made During Build
 
@@ -473,6 +474,22 @@ Update this file at the end of every milestone session before committing.
     * Part E (`TTS → STT`): **4/4 codes (32/32 Crockford chars)** clear; **10/10 spelled names** matched `spelled_words`; **8/10 dates** passed initially. Added apostrophe 2-digit years (emitting both `19yy` and `20yy` readings so 1926–1930 DOBs work without a clock), spoken English years, and punctuated spaced-number dates (`4 5 88.`, `12 31 1999.`) to `identity_texts` in `policy/spoken.py` with tests in `test_spoken.py` (`6140fa8`; `10/10` real STT dates and `10/10` dry-run dates pass).
     * Part `US_TTS` (`10` calls on `us`): **4/10 `HTTP 429` (`RESOURCE_EXHAUSTED`)** on `us` vs `0/132` on `global` in run 1 (`0/141` across both runs) → stay on `global`.
   * **Verification (Level 2 local; Python-only, Vitest and Playwright skipped per `AGENTS.md` §5):** `uv run python -I docs/adr/spikes/spike6_voice_gate_live.py --dry-run` (exited 0, `dates_identity=10/10`), `uv run pytest -m "not integration and not eval"` (**1054 passed, 20 deselected**), `make typecheck` (`Success: no issues found in 210 source files`), `make lint` (`uv lock --check`, `ruff check .`, `ruff format --check .`, `lint-imports` 7/7 kept, `actionlint`, `eslint .` — all passed). Full CI run pending PR push.
+* **2026-12-11 (V3.1 complete at Level 2 local — branch `feat/voice-v3-1-pipeline`, not pushed):**
+  * **Outcome formatting & setting (`policy/outcomes.py`, `config.py`, `conversation_gateway/chat/service.py`):**
+    * Moved `_format_button_outcome_message` and `_resolve_action_type` to pure ADK-free `policy/outcomes.py` as `format_commit_outcome` and `resolve_commit_action_type`, plus `build_outcome_payload` (SSE `done.outcome` shape + redacted `message`), preserving exact Part 1 behavior and keeping `_format_button_outcome_message = format_commit_outcome` in `service.py` so all gateway tests pass unchanged.
+    * Added `voice_resume_seconds` (default `2.5`) to `AgentSettings`.
+  * **Voice pipeline (`riverbend_agent/voice/`):**
+    * Added `events.py` (`VoiceCallState`, `EndReason`, `VoiceCallContext`, all 10 frozen `VoiceEvent` dataclasses, `VoicePipeline` and `VoicePipelineFactory` protocols matching `docs/plans/voice/README.md` §5.3).
+    * Added `tagged_speech.py` (`ReplyCounter`, `tag_audio_mime`, `parse_audio_mime`, `TaggedEgress` taking the next reply number before reading text, tagging `;reply=N`, appending 20 ms silence `;last=1` for uncut replies with audio, and closing inner TTS generators on teardown).
+    * Added `speech.py` (`build_voice_stt` configuring `GeminiSTT` with `en-US`, deduplicated `custom_vocabulary` capped strictly under 100 terms, and `vertex_client_kwargs`; `build_voice_tts` configuring `GeminiTTS` with `voice_tts_voice` and `vertex_client_kwargs`).
+    * Added `held_turns.py` (`HeldTurnIngress` running separate reader and releaser tasks over queues so `UserSpeechStarted`/`PartialTranscript` pass through immediately, holding turns from `on_tool_requested` until `turn_complete`/`interrupted`/error with zero open function calls, joining waiting turns into one `UserTurnFinished`, calling `turn.suspend_readback()` before releasing waited words, screening waiting text in the background via `VoiceTurnScreener` for immediate D8 emergency interruption, and emitting non-PII `voice_stt_lifecycle` debug logs).
+    * Added `pipeline.py` (`CascadeVoicePipeline` implementing `VoicePipeline` + `VoiceTurnHooks`, `_VoiceEventQueue` dropping unread audio on `ClearAudio`, `playback_done` gating on `ReplyEnd` and non-cut replies, wordless-onset & `on_reply_deferred` resume timer, 10 s queued-audio drop limit with logging, graceful `request_end` draining up to 12 s via `queue.close()` before cancel, captured-commit `Outcome` emission after cancellation, full generator/task cleanup, and PII-free `voice_call_ended` log) and `factory.py` (`CascadeVoicePipelineFactory` sharing `stt`, `tts`, and `VoiceAgentServices` across isolated per-call sessions with `RunConfig(response_modalities=[AUDIO], save_live_blob=False)` and `build_temp_request_context_delta`).
+    * Added 39 deterministic tests across `test_tagged_speech.py` (9), `test_held_turns.py` (4), `test_call_flows.py` (7), and `test_pipeline.py` (19) (plus additive `PipelineTestRig` in `harness.py`) proving all 18 V3.1 acceptance criteria and edge cases with fake audio and zero GCP calls.
+  * **Verification (Level 2 local; Python-only, Vitest and Playwright skipped per `AGENTS.md` §5):**
+    * `uv run pytest -m "not integration and not eval"`: **1093 passed, 20 deselected** (`1092` passed in sandbox + `1` passed outside sandbox for `test_client_hard_timeout_on_slow_drip_server`, which binds a local TCP socket); `riverbend_agent` branch coverage **95%** (`100%` on `voice/events.py`, `voice/factory.py`, `voice/speech.py`; `95%` on `voice/held_turns.py`; `94%` on `voice/tagged_speech.py`; `93%` on `voice/pipeline.py`).
+    * `make typecheck`: `Success: no issues found in 221 source files`.
+    * `make lint`: `uv lock --check` (`Resolved 140 packages`), `ruff check .` (`All checks passed!`), `ruff format --check .` (`283 files already formatted`), `lint-imports` (`Contracts: 7 kept, 0 broken.`), `actionlint`, `eslint .` (all passed).
+    * Full CI integration/coverage/security run pending PR push.
 
 ## Known Issues & Open Blockers
 
@@ -493,4 +510,4 @@ Update this file at the end of every milestone session before committing.
 
 ## Next Step
 
-* **Part 2 (voice):** V1 (`9ef1ff4`), V2.1 (`ae69a78`), V2.2 (`d790e7e`), and V2.5 (verified locally at Level 2 on `feat/voice-v2-5-spike6`, pending PR and CI) are complete. Next: **V3.1** ([docs/plans/voice/V3.1.md](plans/voice/V3.1.md)), `VoicePipeline`: a complete call with fake audio.
+* **Part 2 (voice):** V1 (`9ef1ff4`), V2.1 (`ae69a78`), V2.2 (`d790e7e`), V2.5 (`5cccb5d`), and V3.1 (verified locally at Level 2 on `feat/voice-v3-1-pipeline`, pending PR and CI) are complete. Next: **V3.2** ([docs/plans/voice/V3.2.md](plans/voice/V3.2.md)), greeting, filler, silence, time limits, and latency logging.
