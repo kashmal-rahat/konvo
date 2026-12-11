@@ -329,6 +329,7 @@ In `AgentSettings`, created in V2.2, unless another milestone is named. The gate
 | `voice_circuit_open_seconds` | 15.0 |
 | `voice_max_turns` | 80 |
 | `voice_resume_seconds` (V3.1) | 2.5 |
+| `voice_turn_merge_seconds` (V3.1) | 1.0 |
 | `voice_silence_prompt_seconds`, `voice_silence_end_seconds` (V3.2) | 8.0, 8.0 |
 | Gateway, V4.2: `voice_enabled` | `false` |
 | `voice_max_call_seconds` | 600 |
