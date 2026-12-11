@@ -28,6 +28,11 @@ from conversation_gateway.persistence.session_store import (
     InMemoryChatSessionStore,
     PostgresChatSessionStore,
 )
+from conversation_gateway.persistence.voice_calls import (
+    InMemoryVoiceCallStore,
+    PostgresVoiceCallStore,
+    VoiceCallStore,
+)
 from conversation_gateway.security.access_code import (
     AccessCodeVerifier,
     InMemoryAccessCodeLockout,
@@ -57,6 +62,7 @@ class GatewayContainer:
     session_service: BaseSessionService
     session_store: ChatSessionStore
     lock_store: SessionLockStore
+    voice_call_store: VoiceCallStore
     api_client: SchedulingApiClient
     owns_api_client: bool
     chat_service: ChatService
@@ -92,6 +98,7 @@ def _wire_container(
     session_service: BaseSessionService,
     session_store: ChatSessionStore,
     lock_store: SessionLockStore,
+    voice_call_store: VoiceCallStore,
     db_health_check: Callable[[], Awaitable[bool]],
     api_client: SchedulingApiClient | None = None,
     model: str | BaseLlm | None = None,
@@ -157,6 +164,7 @@ def _wire_container(
         session_service=session_service,
         session_store=session_store,
         lock_store=lock_store,
+        voice_call_store=voice_call_store,
         api_client=resolved_client,
         owns_api_client=owns_client,
         chat_service=chat_service,
@@ -185,6 +193,7 @@ def build_in_memory_container(
     session_service: BaseSessionService | None = None,
     session_store: ChatSessionStore | None = None,
     lock_store: SessionLockStore | None = None,
+    voice_call_store: VoiceCallStore | None = None,
     classifier: SafetyClassifier | None = None,
     model_armor: ModelArmorScreener | None = None,
     access_code_monotonic_fn: Callable[[], float] | None = None,
@@ -203,6 +212,7 @@ def build_in_memory_container(
         session_service=session_service or InMemorySessionService(),
         session_store=session_store or InMemoryChatSessionStore(),
         lock_store=lock_store or InMemorySessionLockStore(),
+        voice_call_store=voice_call_store or InMemoryVoiceCallStore(),
         db_health_check=db_health_check or _default_healthy,
         api_client=api_client,
         model=model,
@@ -253,6 +263,7 @@ async def build_postgres_container(
             session_service=session_service,
             session_store=PostgresChatSessionStore(db_handle.engine),
             lock_store=PostgresSessionLockStore(db_handle.engine),
+            voice_call_store=PostgresVoiceCallStore(db_handle.engine),
             db_health_check=_pg_health,
             api_client=api_client,
             model=model,

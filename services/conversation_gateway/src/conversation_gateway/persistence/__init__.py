@@ -5,7 +5,12 @@ from conversation_gateway.persistence.engine import (
     DatabaseEngineHandle,
     create_database_engine,
 )
-from conversation_gateway.persistence.models import Base, ChatSessionRow, SessionLockRow
+from conversation_gateway.persistence.models import (
+    Base,
+    ChatSessionRow,
+    SessionLockRow,
+    VoiceCallRow,
+)
 from conversation_gateway.persistence.purge import purge_expired_sessions
 from conversation_gateway.persistence.session_lock import (
     InMemorySessionLockStore,
@@ -20,6 +25,14 @@ from conversation_gateway.persistence.session_store import (
     InMemoryChatSessionStore,
     PostgresChatSessionStore,
 )
+from conversation_gateway.persistence.voice_calls import (
+    InMemoryVoiceCallStore,
+    PostgresVoiceCallStore,
+    VoiceCallStore,
+    VoiceLimitReached,
+    VoiceLimits,
+    VoiceLimitScope,
+)
 
 __all__ = [
     "Base",
@@ -30,12 +43,19 @@ __all__ = [
     "DatabaseEngineHandle",
     "InMemoryChatSessionStore",
     "InMemorySessionLockStore",
+    "InMemoryVoiceCallStore",
     "PostgresChatSessionStore",
     "PostgresSessionLockStore",
+    "PostgresVoiceCallStore",
     "SessionLease",
     "SessionLockRow",
     "SessionLockStore",
     "TurnInProgressError",
+    "VoiceCallRow",
+    "VoiceCallStore",
+    "VoiceLimitReached",
+    "VoiceLimitScope",
+    "VoiceLimits",
     "create_database_engine",
     "purge_expired_sessions",
 ]

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import DateTime, Index, String, Text
+from sqlalchemy import CheckConstraint, DateTime, Index, Integer, String, Text, func
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -38,3 +38,30 @@ class ChatSessionRow(Base):
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (Index("ix_chat_sessions_last_active_at", "last_active_at"),)
+
+
+class VoiceCallRow(Base):
+    """Non-PII voice call usage and reservation ledger (no audio, text, or identity)."""
+
+    __tablename__ = "voice_calls"
+
+    call_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    session_id: Mapped[str] = mapped_column(Text, nullable=False)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    reserved_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    used_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("reserved_seconds > 0", name="ck_voice_calls_reserved_seconds_positive"),
+        Index("ix_voice_calls_session_id", "session_id"),
+        Index("ix_voice_calls_started_at", "started_at"),
+    )

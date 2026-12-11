@@ -9,7 +9,7 @@ from google.adk.sessions import BaseSessionService
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from conversation_gateway.persistence.models import ChatSessionRow, SessionLockRow
+from conversation_gateway.persistence.models import ChatSessionRow, SessionLockRow, VoiceCallRow
 
 logger = structlog.get_logger(__name__)
 
@@ -33,12 +33,18 @@ async def purge_expired_sessions(
 
     purged = 0
     for session_id in expired_ids:
-        await session_service.delete_session(
+        listed = await session_service.list_sessions(
             app_name=app_name,
             user_id=session_id,
-            session_id=session_id,
         )
+        for adk_session in listed.sessions:
+            await session_service.delete_session(
+                app_name=app_name,
+                user_id=session_id,
+                session_id=adk_session.id,
+            )
         async with engine.begin() as conn:
+            await conn.execute(delete(VoiceCallRow).where(VoiceCallRow.session_id == session_id))
             await conn.execute(
                 delete(SessionLockRow).where(SessionLockRow.session_id == session_id)
             )

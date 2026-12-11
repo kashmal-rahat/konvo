@@ -567,8 +567,8 @@ async def test_gateway_bootstrap_grants_statements(
     stmts = gw_bg.build_session_grant_statements(db_name="agent_sessions", app_iam_user=role)
     assert any(f'GRANT USAGE, CREATE ON SCHEMA public TO "{role}"' in s for s in stmts)
     assert any(
-        f'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE chat_sessions, session_locks TO "{role}"'
-        in s
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "
+        f'chat_sessions, session_locks, voice_calls TO "{role}"' in s
         for s in stmts
     )
     assert not any("ALL TABLES" in s for s in stmts)
