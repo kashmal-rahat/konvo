@@ -34,6 +34,7 @@ from riverbend_agent.policy.guards import (
     check_commit_allowed,
     should_clear_stale_pending_action,
 )
+from riverbend_agent.policy.outcomes import format_commit_outcome, resolve_commit_action_type
 from riverbend_agent.policy.redaction import StreamingOutputRedactor, redact_output
 from riverbend_agent.resilience import (
     CapturedCommitOutcome,
@@ -85,117 +86,7 @@ class TurnRequestContext:
     client_ip_hash: str
 
 
-def _format_button_outcome_message(
-    action_type: PendingActionType,
-    result: dict[str, Any],
-) -> tuple[str, dict[str, Any]]:
-    """Build a deterministic patient-facing message and structured outcome metadata."""
-    status = str(result.get("status", "error"))
-    if status == "ok":
-        if action_type == PendingActionType.BOOK:
-            appt = result.get("appointment") or {}
-            code = str(result.get("confirmation_code") or appt.get("confirmation_code") or "")
-            type_name = str(appt.get("type_name") or "Appointment")
-            display_time = str(appt.get("display_time") or "")
-            msg = f"Booked: {type_name}, {display_time}. Confirmation code {code}."
-            return msg, {
-                "status": "succeeded",
-                "action_type": action_type.value,
-                "confirmation_code": code,
-                "appointment_id": appt.get("id"),
-            }
-        if action_type == PendingActionType.RESCHEDULE:
-            appt = result.get("appointment") or {}
-            code = str(result.get("confirmation_code") or appt.get("confirmation_code") or "")
-            type_name = str(appt.get("type_name") or "Appointment")
-            display_time = str(appt.get("display_time") or "")
-            msg = (
-                f"Rescheduled: {type_name} to {display_time}. "
-                f"Your confirmation code remains {code}."
-            )
-            return msg, {
-                "status": "succeeded",
-                "action_type": action_type.value,
-                "confirmation_code": code,
-                "appointment_id": appt.get("id"),
-            }
-        if action_type == PendingActionType.CANCEL:
-            appt = result.get("appointment") or {}
-            type_name = str(appt.get("type_name") or "Appointment")
-            display_time = str(appt.get("display_time") or "")
-            msg = f"Cancelled: {type_name} on {display_time}."
-            return msg, {
-                "status": "succeeded",
-                "action_type": action_type.value,
-                "appointment_id": appt.get("id"),
-            }
-        if action_type == PendingActionType.CONFIRM:
-            appt = result.get("appointment") or {}
-            type_name = str(appt.get("type_name") or "Appointment")
-            display_time = str(appt.get("display_time") or "")
-            msg = f"Confirmed attendance: {type_name} on {display_time}."
-            return msg, {
-                "status": "succeeded",
-                "action_type": action_type.value,
-                "appointment_id": appt.get("id"),
-            }
-        # REPLACE
-        new_appt = result.get("new_appointment") or {}
-        code = str(result.get("confirmation_code") or new_appt.get("confirmation_code") or "")
-        type_name = str(new_appt.get("type_name") or "Appointment")
-        display_time = str(new_appt.get("display_time") or "")
-        msg = (
-            f"Replaced: cancelled your previous appointment and booked {type_name}, "
-            f"{display_time}. New confirmation code {code}."
-        )
-        return msg, {
-            "status": "succeeded",
-            "action_type": action_type.value,
-            "confirmation_code": code,
-            "appointment_id": new_appt.get("id"),
-        }
-
-    if status == "unknown":
-        msg = (
-            "Your scheduling request was submitted, but its final confirmation could not be "
-            "verified right away. Please wait a moment and check your appointment status, "
-            "or try confirming again—we will not double-book your request."
-        )
-        return msg, {
-            "status": "unknown",
-            "action_type": action_type.value,
-            "code": str(result.get("code", "outcome_unknown")),
-        }
-
-    err_code = str(result.get("code", "error"))
-    if err_code == ErrorCode.VERIFICATION_EXPIRED.value:
-        msg = (
-            "Your appointment verification has expired after 15 minutes. "
-            "Please share your confirmation code (or full name and date of birth) "
-            "to verify again and complete this change."
-        )
-    elif err_code in (ErrorCode.SLOT_EXPIRED.value, ErrorCode.SLOT_UNAVAILABLE.value):
-        msg = (
-            "That time slot is no longer available or has expired. "
-            "Let me know what day or time works for you so we can pick a fresh open slot."
-        )
-    elif err_code == ErrorCode.PRECONDITION_FAILED.value:
-        msg = (
-            "Your appointment was updated since this change was prepared. "
-            "Please ask me to look it up again so we can prepare a fresh confirmation."
-        )
-    else:
-        msg = str(
-            result.get(
-                "message",
-                "We could not complete that request. Please review the details and try again.",
-            )
-        )
-    return msg, {
-        "status": "failed",
-        "action_type": action_type.value,
-        "code": err_code,
-    }
+_format_button_outcome_message = format_commit_outcome
 
 
 TurnOutcomeResult = Literal["ok", "timeout", "error", "cancelled", "session_expired"]
@@ -350,22 +241,7 @@ def _extract_session_confirmation_codes(events: list[Event]) -> set[str]:
     return codes
 
 
-def _resolve_action_type(
-    result: dict[str, Any],
-    state_delta: dict[str, Any] | None = None,
-    fallback: PendingActionType = PendingActionType.BOOK,
-) -> PendingActionType:
-    valid_values = {t.value for t in PendingActionType}
-    raw = result.get("action_type")
-    if isinstance(raw, str) and raw in valid_values:
-        return PendingActionType(raw)
-    if state_delta is not None:
-        last_out = state_delta.get("last_action_outcome")
-        if isinstance(last_out, dict):
-            raw_out = last_out.get("action_type")
-            if isinstance(raw_out, str) and raw_out in valid_values:
-                return PendingActionType(raw_out)
-    return fallback
+_resolve_action_type = resolve_commit_action_type
 
 
 class ChatService:
