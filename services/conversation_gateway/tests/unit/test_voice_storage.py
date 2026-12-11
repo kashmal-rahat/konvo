@@ -13,6 +13,7 @@ import httpx
 import pytest
 from google.adk.sessions import InMemorySessionService
 from pydantic import SecretStr
+from sqlalchemy.exc import IntegrityError
 
 from conversation_gateway.config import ClientIpMode, GatewaySettings, LlmMode
 from conversation_gateway.http.app import create_app
@@ -508,6 +509,31 @@ async def test_voice_call_store_edge_cases_and_db_failure_propagation() -> None:
     pg_store = PostgresVoiceCallStore(_FailingEngine())  # type: ignore[arg-type]
     with pytest.raises(RuntimeError, match="database connection lost"):
         await pg_store.reserve(call_id="db-err", session_id="s1", limits=limits)
+
+
+@pytest.mark.unit
+async def test_in_memory_voice_call_store_rejects_duplicate_call_id() -> None:
+    """Duplicate call_id raises IntegrityError, stores nothing, and preserves used_seconds."""
+    clock = FixedClock(FROZEN_NOW)
+    store = InMemoryVoiceCallStore(clock=clock)
+    limits = VoiceLimits(
+        max_call_seconds=300,
+        calls_per_session=5,
+        seconds_per_session=300,
+        seconds_total=1200,
+    )
+
+    assert await store.reserve(call_id="dup-1", session_id="s1", limits=limits) == 300
+    clock.advance(timedelta(seconds=120))
+    await store.finish("dup-1", connected=True)
+    assert store._calls["dup-1"].used_seconds == 120
+
+    with pytest.raises(IntegrityError):
+        await store.reserve(call_id="dup-1", session_id="s1", limits=limits)
+
+    assert store._calls["dup-1"].used_seconds == 120
+    # Behavioral check: s1 still has 300 - 120 = 180 s left (not overwritten with a fresh 300 s row)
+    assert await store.reserve(call_id="dup-2", session_id="s1", limits=limits) == 180
 
 
 @pytest.mark.unit

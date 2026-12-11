@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from typing import Literal, Protocol
 
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from riverbend_agent.clock import Clock, SystemClock
@@ -255,6 +256,8 @@ class InMemoryVoiceCallStore:
             total_seconds=total_seconds,
             limits=limits,
         )
+        if call_id in self._calls:
+            raise IntegrityError(None, None, ValueError("duplicate call_id"))
         self._calls[call_id] = _InMemoryVoiceCallRecord(
             call_id=call_id,
             session_id=session_id,
