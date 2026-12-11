@@ -538,6 +538,14 @@ Update this file at the end of every milestone session before committing.
     * `make lint`: `uv lock --check` (`Resolved 140 packages`), `ruff check .` (`All checks passed!`), `ruff format --check .` (`293 files already formatted`), `lint-imports` (`Contracts: 7 kept, 0 broken.`), `actionlint`, `eslint .` (all passed).
     * Offline Alembic DDL verified (`alembic upgrade head --sql`, `alembic downgrade head:0001_initial_gateway_schema --sql`, and `CreateTable(VoiceCallRow.__table__)` byte-identical to migration `0002`).
     * **Not run locally:** the 5 Testcontainers PostgreSQL 17 integration tests in `test_postgres_voice_storage.py` (and existing Postgres integration suites) were not executed locally because Docker/Colima was not running on this host; full Postgres 17 integration execution and coverage gates run in CI on the PR.
+  * **Review fixes (2026-12-12, on `feat/voice-v4-1-gateway-storage`, `c6f4944`, CI pending PR):**
+    * **Duplicate `call_id` rejection (`persistence/voice_calls.py`, `c6f4944`):** `InMemoryVoiceCallStore.reserve` now raises `sqlalchemy.exc.IntegrityError` (matching `PostgresVoiceCallStore` primary-key failures) without modifying or storing any record when `call_id` already exists; proved by `test_voice_storage.py::test_in_memory_voice_call_store_rejects_duplicate_call_id` (reserve → finish → duplicate reserve raises and preserves `used_seconds`). `VoiceCallStore` protocol and `PostgresVoiceCallStore` unchanged.
+    * **Plan notes (owner-approved):** documented `VoiceLimits` seconds-from-minutes conversion from gateway settings in `docs/plans/voice/V4.2.md` §3 row 7, and updated `docs/plans/voice/README.md` §5.5 to show `renew(lease, *, ttl_seconds=45.0)`.
+    * **Level 2 verification after review fixes (Python-only; Vitest and Playwright skipped per `AGENTS.md` §5; CI pending PR):**
+      * `uv run pytest -m "not integration and not eval" --cov --cov-report=term-missing`: **1134 passed, 25 deselected** (`1133` passed in sandbox + `1` passed outside sandbox for `test_client_hard_timeout_on_slow_drip_server`); `conversation_gateway` unit-only branch coverage **93%** (`91%` on `voice_calls.py`).
+      * `make typecheck`: `Success: no issues found in 231 source files`.
+      * `make lint`: `uv lock --check` (`Resolved 140 packages`), `ruff check .` (`All checks passed!`), `ruff format --check .` (`293 files already formatted`), `lint-imports` (`Contracts: 7 kept, 0 broken.`), `actionlint`, `eslint .` (all passed).
+      * **Postgres integration tests not run locally:** Docker/Colima was not running on this host (`unix:///Users/kashmalrahat/.colima/default/docker.sock` absent), so `test_postgres_voice_storage.py` was not executed locally and remains for CI.
 
 ## Known Issues & Open Blockers
 
