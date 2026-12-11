@@ -1543,6 +1543,7 @@ async def run_part_d(
     dry_run: bool,
     lead_s: float,
     only: str | None = None,
+    book_variant: Literal["period", "comma"] = "period",
 ) -> PartDSummary:
     print(
         f"\n=== Part D: {reps} booking + {reps} code lookup + {reps} name lookup ===",
@@ -1551,11 +1552,12 @@ async def run_part_d(
     summary = PartDSummary()
 
     book_t1 = "I'd like to book a follow-up visit tomorrow morning."
+    sep = ". My" if book_variant == "period" else ", my"
     book_t2 = (
-        "Let's take the first one, my name is Jordan Ellis, "
+        f"Let's take the first one{sep} name is Jordan Ellis, "
         "and my date of birth is March 4th, 1987."
         if dry_run
-        else "Let's take the first one, my name is Jordan Ellis, "
+        else f"Let's take the first one{sep} name is Jordan Ellis, "
         "and my date of birth is March fourth, nineteen eighty-seven."
     )
     book_t3 = "Yes, please book it."
@@ -2194,6 +2196,12 @@ async def main() -> None:
         default=None,
         help="Optionally restrict Part D to one flow.",
     )
+    parser.add_argument(
+        "--d-book-variant",
+        choices=("period", "comma"),
+        default="period",
+        help="Booking turn-2 prompt punctuation: 'period' (planned run 1) or 'comma' (re-run).",
+    )
     parser.add_argument("--us-tts-runs", type=int, default=10)
     parser.add_argument("--lead-s", type=float, default=None)
     args = parser.parse_args()
@@ -2238,6 +2246,10 @@ async def main() -> None:
                 *PART_C_PROMPTS,
                 PART_C_FOLLOWUP,
                 "I'd like to book a follow-up visit tomorrow morning.",
+                (
+                    "Let's take the first one. My name is Jordan Ellis, "
+                    "and my date of birth is March fourth, nineteen eighty-seven."
+                ),
                 (
                     "Let's take the first one, my name is Jordan Ellis, "
                     "and my date of birth is March fourth, nineteen eighty-seven."
@@ -2307,6 +2319,7 @@ async def main() -> None:
                 dry_run=args.dry_run,
                 lead_s=lead_s,
                 only=args.d_only,
+                book_variant=args.d_book_variant,
             )
             if "D" in parts
             else None
