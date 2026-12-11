@@ -91,6 +91,7 @@ class HeldTurnIngress(LiveIngress):
         self._call_id = call_id
 
         self._holding: bool = False
+        self._closing: bool = False
         self._waiting: list[str] = []
         self._out: asyncio.Queue[object] | None = None
         self._hold_wake: asyncio.Event = asyncio.Event()
@@ -108,7 +109,19 @@ class HeldTurnIngress(LiveIngress):
     def open(self) -> None:
         """Allow held turns to be released once the caller is no longer speaking."""
         self._holding = False
-        self._hold_wake.set()
+        if not self._closing:
+            self._hold_wake.set()
+
+    def set_closing(self, enabled: bool) -> None:
+        """Suppress non-emergency onsets and hold all finished turns during closing (V3.2 §4)."""
+        self._closing = enabled
+        if not enabled and not self._holding:
+            self._hold_wake.set()
+
+    def cancel_cascade_turn(self) -> None:
+        """Inject an internal onset into CascadeLive to cancel an in-flight non-write turn."""
+        if self._out is not None and not self._stt_ended:
+            self._out.put_nowait(UserSpeechStarted())
 
     def notify_caller_stopped(self) -> None:
         """Wake the releaser when the caller stops speaking (e.g., resume wait expired)."""
@@ -176,6 +189,14 @@ class HeldTurnIngress(LiveIngress):
         out.put_nowait(UserTurnFinished(text=joined))
 
     def _handle_finished_turn(self, text: str, out: asyncio.Queue[object]) -> None:
+        if self._closing:
+            cleaned = text.strip()
+            if not cleaned:
+                return
+            self._waiting.append(cleaned)
+            self._log_lifecycle("turn_held_closing")
+            self._start_background_screen(out)
+            return
         self._callbacks.on_turn_finished()
         cleaned = text.strip()
         if not cleaned:
@@ -210,11 +231,15 @@ class HeldTurnIngress(LiveIngress):
             async with contextlib.aclosing(stream) as events:
                 async for event in events:
                     if isinstance(event, UserSpeechStarted):
+                        if self._closing:
+                            self._log_lifecycle("speech_started_closing_ignored")
+                            continue
                         self._callbacks.on_speech_started()
                         self._log_lifecycle("speech_started")
                         out.put_nowait(event)
                     elif isinstance(event, PartialTranscript):
-                        self._callbacks.on_partial_transcript()
+                        if not self._closing:
+                            self._callbacks.on_partial_transcript()
                         out.put_nowait(event)
                     else:
                         self._handle_finished_turn(event.text, out)
@@ -242,7 +267,12 @@ class HeldTurnIngress(LiveIngress):
             self._hold_wake.clear()
             if self._stt_ended:
                 return
-            if not self._holding and self._waiting and not self._callbacks.caller_is_speaking():
+            if (
+                not self._holding
+                and not self._closing
+                and self._waiting
+                and not self._callbacks.caller_is_speaking()
+            ):
                 self._release_waiting_now(out)
 
     async def __call__(self, audio: AsyncIterator[types.Blob]) -> AsyncGenerator[IngressEvent]:

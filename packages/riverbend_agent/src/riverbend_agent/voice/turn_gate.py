@@ -51,6 +51,7 @@ from riverbend_agent.policy.voice_turns import (
     VoiceTurnState,
     lookup_key,
 )
+from riverbend_agent.resilience import CircuitBreakerLlm, record_answering_model
 from riverbend_agent.state import get_pending_action
 from riverbend_agent.voice.history import (
     ClassifiedRequest,
@@ -185,12 +186,16 @@ async def _pump_model(
 ) -> None:
     """Read inner LLM stream into ``queue``, skipping thoughts and trimming parallel tool calls."""
     saw_partial_text = False
+    recorded_model = isinstance(inner, CircuitBreakerLlm)
     try:
         async with contextlib.aclosing(inner.generate_content_async(request, stream=True)) as gen:
             async for response in gen:
                 if response.error_code:
                     await queue.put(_ErrorEvent(RuntimeError(f"model_error:{response.error_code}")))
                     return
+                if not recorded_model:
+                    record_answering_model(response.model_version or inner.model)
+                    recorded_model = True
                 parts = response.content.parts if response.content else None
                 if not parts:
                     continue

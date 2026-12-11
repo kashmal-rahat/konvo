@@ -111,6 +111,27 @@ class CapturedCommitOutcome:
 _RECONCILED_COMMIT_CAPTURE: contextvars.ContextVar[list[CapturedCommitOutcome] | None] = (
     contextvars.ContextVar("riverbend_reconciled_commit_capture", default=None)
 )
+_ACTIVE_MODEL_SINK: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
+    "riverbend_active_model_sink", default=None
+)
+
+
+@contextlib.contextmanager
+def capture_answering_model() -> Iterator[list[str]]:
+    """Capture which model actually produced output inside an async call context."""
+    models: list[str] = []
+    token = _ACTIVE_MODEL_SINK.set(models)
+    try:
+        yield models
+    finally:
+        _ACTIVE_MODEL_SINK.reset(token)
+
+
+def record_answering_model(model_name: str) -> None:
+    """Append ``model_name`` to the active call's answering-model sink, if present."""
+    sink = _ACTIVE_MODEL_SINK.get()
+    if sink is not None and model_name:
+        sink.append(model_name)
 
 
 @contextlib.contextmanager
@@ -352,6 +373,7 @@ class CircuitBreakerLlm(BaseLlm):
             except StopAsyncIteration:
                 return
 
+            record_answering_model(model_name)
             last_traffic_type = _extract_traffic_type(first_response) or last_traffic_type
             yield first_response
 

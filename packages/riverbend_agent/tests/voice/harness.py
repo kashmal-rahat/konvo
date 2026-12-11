@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Callable
+import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -35,6 +36,7 @@ from riverbend_agent.state import build_temp_request_context_delta
 from riverbend_agent.voice.agent import VoiceAgentServices, build_voice_agent
 from riverbend_agent.voice.events import EndReason, VoiceCallContext, VoiceEvent
 from riverbend_agent.voice.factory import CascadeVoicePipelineFactory
+from riverbend_agent.voice.phrase_bank import DEFAULT_PHRASE_WAIT_TIMEOUT_SECONDS, PhraseBank
 from riverbend_agent.voice.pipeline import CascadeVoicePipeline
 from riverbend_agent.voice.screening import VoiceTurnScreener
 from scheduling_api.adapters.clock import FixedClock as ApiFixedClock
@@ -542,6 +544,11 @@ async def build_pipeline_rig(
     max_seconds: int = 600,
     stt: LiveIngress | None = None,
     tts: LiveEgress | None = None,
+    enable_phrases: bool = False,
+    phrase_bank: PhraseBank | None = None,
+    phrase_wait_timeout_seconds: float = DEFAULT_PHRASE_WAIT_TIMEOUT_SECONDS,
+    monotonic_fn: Callable[[], float] = time.monotonic,
+    sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> PipelineTestRig:
     """Create a PipelineTestRig backed by CascadeVoicePipelineFactory and in-memory API."""
     from riverbend_agent.voice.events import VoiceCallContext
@@ -620,14 +627,22 @@ async def build_pipeline_rig(
         model_armor=resolved_armor,
         text_model=text_model,
     )
-    factory = CascadeVoicePipelineFactory(
-        settings=settings,
-        session_service=session_service,
-        stt=resolved_stt,
-        tts=resolved_tts,
-        services=services,
-        end_drain_timeout_seconds=end_drain_timeout_seconds,
-    )
+    factory_kwargs: dict[str, Any] = {
+        "settings": settings,
+        "session_service": session_service,
+        "stt": resolved_stt,
+        "tts": resolved_tts,
+        "services": services,
+        "phrase_wait_timeout_seconds": phrase_wait_timeout_seconds,
+        "monotonic_fn": monotonic_fn,
+        "sleep_fn": sleep_fn,
+        "end_drain_timeout_seconds": end_drain_timeout_seconds,
+    }
+    if phrase_bank is not None:
+        factory_kwargs["phrase_bank"] = phrase_bank
+    elif not enable_phrases:
+        factory_kwargs["phrase_bank"] = None
+    factory = CascadeVoicePipelineFactory(**factory_kwargs)
     call = VoiceCallContext(
         user_id=user_id,
         call_id=call_id,
