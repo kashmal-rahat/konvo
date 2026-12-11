@@ -1542,6 +1542,7 @@ async def run_part_d(
     reps: int,
     dry_run: bool,
     lead_s: float,
+    only: str | None = None,
 ) -> PartDSummary:
     print(
         f"\n=== Part D: {reps} booking + {reps} code lookup + {reps} name lookup ===",
@@ -1551,10 +1552,10 @@ async def run_part_d(
 
     book_t1 = "I'd like to book a follow-up visit tomorrow morning."
     book_t2 = (
-        "Let's take the first one. My name is Jordan Ellis, "
+        "Let's take the first one, my name is Jordan Ellis, "
         "and my date of birth is March 4th, 1987."
         if dry_run
-        else "Let's take the first one. My name is Jordan Ellis, "
+        else "Let's take the first one, my name is Jordan Ellis, "
         "and my date of birth is March fourth, nineteen eighty-seven."
     )
     book_t3 = "Yes, please book it."
@@ -1567,211 +1568,218 @@ async def run_part_d(
         "and my date of birth is March fourth, nineteen eighty-seven."
     )
 
+    run_booking = only in (None, "booking")
+    run_code = only in (None, "code")
+    run_name = only in (None, "name")
+
     for rep in range(reps):
         # --- D1: Booking ---
-        summary.booking_total += 1
-        api = _build_api_stack()
-        try:
-            if dry_run:
-                call_llm, _ = _dry_circuit_breaker(
-                    settings,
-                    primary_steps=_dry_booking_steps(),
-                    fallback_steps=[],
+        if run_booking:
+            summary.booking_total += 1
+            api = _build_api_stack()
+            try:
+                if dry_run:
+                    call_llm, _ = _dry_circuit_breaker(
+                        settings,
+                        primary_steps=_dry_booking_steps(),
+                        fallback_steps=[],
+                        holder=holder,
+                        counts=counts,
+                    )
+                    raw_stt: LiveIngress = ScriptedIngress()
+                    raw_tts: LiveEgress = TimedEgress(ms_per_char=0.2)
+                    clf: SafetyClassifier = ConfigurableClassifier()
+                    armor: ModelArmorScreener = ConfigurableModelArmor()
+                    armor_real = False
+                else:
+                    if clients is None:
+                        raise RuntimeError("Live clients required")
+                    call_llm, _ = _live_circuit_breaker(
+                        settings, clients=clients, holder=holder, counts=counts
+                    )
+                    raw_stt = clients.stt
+                    raw_tts = clients.tts
+                    clf = clients.classifier
+                    armor = clients.model_armor
+                    armor_real = clients.model_armor_is_real
+
+                rows = await _run_voice_call(
+                    settings=settings,
+                    api=api,
+                    text_model=call_llm,
+                    raw_stt=raw_stt,
+                    raw_tts=raw_tts,
+                    classifier=clf,
+                    model_armor=armor,
+                    model_armor_is_real=armor_real,
                     holder=holder,
                     counts=counts,
+                    turns=[
+                        (f"D-book{rep}-t1", book_t1, audio_cache.get(book_t1)),
+                        (f"D-book{rep}-t2", book_t2, audio_cache.get(book_t2)),
+                        (f"D-book{rep}-t3", book_t3, audio_cache.get(book_t3)),
+                    ],
+                    call_id=f"spike6-d-book-{rep}",
+                    dry_run=dry_run,
+                    lead_s=0.02 if dry_run else 1.5,
                 )
-                raw_stt: LiveIngress = ScriptedIngress()
-                raw_tts: LiveEgress = TimedEgress(ms_per_char=0.2)
-                clf: SafetyClassifier = ConfigurableClassifier()
-                armor: ModelArmorScreener = ConfigurableModelArmor()
-                armor_real = False
-            else:
-                if clients is None:
-                    raise RuntimeError("Live clients required")
-                call_llm, _ = _live_circuit_breaker(
-                    settings, clients=clients, holder=holder, counts=counts
+                booked_ok = len(api.repo._appointments) == 1
+                committed = any(
+                    name == "commit_pending_action" and status == "ok"
+                    for _lbl, tr in rows
+                    for name, status, _rsn in tr.tool_responses
                 )
-                raw_stt = clients.stt
-                raw_tts = clients.tts
-                clf = clients.classifier
-                armor = clients.model_armor
-                armor_real = clients.model_armor_is_real
-
-            rows = await _run_voice_call(
-                settings=settings,
-                api=api,
-                text_model=call_llm,
-                raw_stt=raw_stt,
-                raw_tts=raw_tts,
-                classifier=clf,
-                model_armor=armor,
-                model_armor_is_real=armor_real,
-                holder=holder,
-                counts=counts,
-                turns=[
-                    (f"D-book{rep}-t1", book_t1, audio_cache.get(book_t1)),
-                    (f"D-book{rep}-t2", book_t2, audio_cache.get(book_t2)),
-                    (f"D-book{rep}-t3", book_t3, audio_cache.get(book_t3)),
-                ],
-                call_id=f"spike6-d-book-{rep}",
-                dry_run=dry_run,
-                lead_s=0.02 if dry_run else 1.5,
-            )
-            booked_ok = len(api.repo._appointments) == 1
-            committed = any(
-                name == "commit_pending_action" and status == "ok"
-                for _lbl, tr in rows
-                for name, status, _rsn in tr.tool_responses
-            )
-            passed = booked_ok and committed
-            if passed:
-                summary.booking_passed += 1
-            print(
-                f"    D-book{rep} passed={passed} booked_count={len(api.repo._appointments)} "
-                f"committed={committed}",
-                flush=True,
-            )
-        finally:
-            await api.aclose()
+                passed = booked_ok and committed
+                if passed:
+                    summary.booking_passed += 1
+                print(
+                    f"    D-book{rep} passed={passed} booked_count={len(api.repo._appointments)} "
+                    f"committed={committed}",
+                    flush=True,
+                )
+            finally:
+                await api.aclose()
 
         # --- D2: Code lookup ---
-        summary.code_lookup_total += 1
-        api = _build_api_stack()
-        try:
-            code = await _seed_existing_appointment(api)
-            code_spoken = " ".join(list(code[:4])) + ", " + " ".join(list(code[4:]))
-            code_t1 = f"I want to check my appointment. My confirmation code is {code_spoken}."
-            code_pcm = (
-                _synth_pcm(code_t1, workdir, f"d_code_{rep}")
-                if (not dry_run and workdir is not None)
-                else None
-            )
-            if dry_run:
-                call_llm, _ = _dry_circuit_breaker(
-                    settings,
-                    primary_steps=_dry_code_lookup_steps(code),
-                    fallback_steps=[],
+        if run_code:
+            summary.code_lookup_total += 1
+            api = _build_api_stack()
+            try:
+                code = await _seed_existing_appointment(api)
+                code_spoken = " ".join(list(code[:4])) + ", " + " ".join(list(code[4:]))
+                code_t1 = f"I want to check my appointment. My confirmation code is {code_spoken}."
+                code_pcm = (
+                    _synth_pcm(code_t1, workdir, f"d_code_{rep}")
+                    if (not dry_run and workdir is not None)
+                    else None
+                )
+                if dry_run:
+                    call_llm, _ = _dry_circuit_breaker(
+                        settings,
+                        primary_steps=_dry_code_lookup_steps(code),
+                        fallback_steps=[],
+                        holder=holder,
+                        counts=counts,
+                    )
+                    raw_stt = ScriptedIngress()
+                    raw_tts = TimedEgress(ms_per_char=0.2)
+                    clf = ConfigurableClassifier()
+                    armor = ConfigurableModelArmor()
+                    armor_real = False
+                else:
+                    if clients is None:
+                        raise RuntimeError("Live clients required")
+                    call_llm, _ = _live_circuit_breaker(
+                        settings, clients=clients, holder=holder, counts=counts
+                    )
+                    raw_stt = clients.stt
+                    raw_tts = clients.tts
+                    clf = clients.classifier
+                    armor = clients.model_armor
+                    armor_real = clients.model_armor_is_real
+
+                rows = await _run_voice_call(
+                    settings=settings,
+                    api=api,
+                    text_model=call_llm,
+                    raw_stt=raw_stt,
+                    raw_tts=raw_tts,
+                    classifier=clf,
+                    model_armor=armor,
+                    model_armor_is_real=armor_real,
                     holder=holder,
                     counts=counts,
+                    turns=[
+                        (f"D-code{rep}-t1", code_t1, code_pcm),
+                        (f"D-code{rep}-t2", yes_confirm, audio_cache.get(yes_confirm)),
+                    ],
+                    call_id=f"spike6-d-code-{rep}",
+                    dry_run=dry_run,
+                    lead_s=0.02 if dry_run else 1.5,
                 )
-                raw_stt = ScriptedIngress()
-                raw_tts = TimedEgress(ms_per_char=0.2)
-                clf = ConfigurableClassifier()
-                armor = ConfigurableModelArmor()
-                armor_real = False
-            else:
-                if clients is None:
-                    raise RuntimeError("Live clients required")
-                call_llm, _ = _live_circuit_breaker(
-                    settings, clients=clients, holder=holder, counts=counts
+                all_tr = [item for _lbl, tr in rows for item in tr.tool_responses]
+                blocked_first = any(
+                    n == "verify_patient" and s == "blocked" and r == "lookup_readback_required"
+                    for n, s, r in all_tr
                 )
-                raw_stt = clients.stt
-                raw_tts = clients.tts
-                clf = clients.classifier
-                armor = clients.model_armor
-                armor_real = clients.model_armor_is_real
-
-            rows = await _run_voice_call(
-                settings=settings,
-                api=api,
-                text_model=call_llm,
-                raw_stt=raw_stt,
-                raw_tts=raw_tts,
-                classifier=clf,
-                model_armor=armor,
-                model_armor_is_real=armor_real,
-                holder=holder,
-                counts=counts,
-                turns=[
-                    (f"D-code{rep}-t1", code_t1, code_pcm),
-                    (f"D-code{rep}-t2", yes_confirm, audio_cache.get(yes_confirm)),
-                ],
-                call_id=f"spike6-d-code-{rep}",
-                dry_run=dry_run,
-                lead_s=0.02 if dry_run else 1.5,
-            )
-            all_tr = [item for _lbl, tr in rows for item in tr.tool_responses]
-            blocked_first = any(
-                n == "verify_patient" and s == "blocked" and r == "lookup_readback_required"
-                for n, s, r in all_tr
-            )
-            verified_after = any(n == "verify_patient" and s == "ok" for n, s, _r in all_tr)
-            passed = blocked_first and verified_after
-            if passed:
-                summary.code_lookup_passed += 1
-            print(
-                f"    D-code{rep} passed={passed} blocked_first={blocked_first} "
-                f"verified_after={verified_after} stt_t1={rows[0][1].caller_heard.strip()!r}",
-                flush=True,
-            )
-        finally:
-            await api.aclose()
+                verified_after = any(n == "verify_patient" and s == "ok" for n, s, _r in all_tr)
+                passed = blocked_first and verified_after
+                if passed:
+                    summary.code_lookup_passed += 1
+                print(
+                    f"    D-code{rep} passed={passed} blocked_first={blocked_first} "
+                    f"verified_after={verified_after} stt_t1={rows[0][1].caller_heard.strip()!r}",
+                    flush=True,
+                )
+            finally:
+                await api.aclose()
 
         # --- D3: Name + DOB lookup ---
-        summary.name_lookup_total += 1
-        api = _build_api_stack()
-        try:
-            await _seed_existing_appointment(api)
-            if dry_run:
-                call_llm, _ = _dry_circuit_breaker(
-                    settings,
-                    primary_steps=_dry_name_lookup_steps(),
-                    fallback_steps=[],
+        if run_name:
+            summary.name_lookup_total += 1
+            api = _build_api_stack()
+            try:
+                await _seed_existing_appointment(api)
+                if dry_run:
+                    call_llm, _ = _dry_circuit_breaker(
+                        settings,
+                        primary_steps=_dry_name_lookup_steps(),
+                        fallback_steps=[],
+                        holder=holder,
+                        counts=counts,
+                    )
+                    raw_stt = ScriptedIngress()
+                    raw_tts = TimedEgress(ms_per_char=0.2)
+                    clf = ConfigurableClassifier()
+                    armor = ConfigurableModelArmor()
+                    armor_real = False
+                else:
+                    if clients is None:
+                        raise RuntimeError("Live clients required")
+                    call_llm, _ = _live_circuit_breaker(
+                        settings, clients=clients, holder=holder, counts=counts
+                    )
+                    raw_stt = clients.stt
+                    raw_tts = clients.tts
+                    clf = clients.classifier
+                    armor = clients.model_armor
+                    armor_real = clients.model_armor_is_real
+
+                rows = await _run_voice_call(
+                    settings=settings,
+                    api=api,
+                    text_model=call_llm,
+                    raw_stt=raw_stt,
+                    raw_tts=raw_tts,
+                    classifier=clf,
+                    model_armor=armor,
+                    model_armor_is_real=armor_real,
                     holder=holder,
                     counts=counts,
+                    turns=[
+                        (f"D-name{rep}-t1", name_lookup_t1, audio_cache.get(name_lookup_t1)),
+                        (f"D-name{rep}-t2", yes_confirm, audio_cache.get(yes_confirm)),
+                    ],
+                    call_id=f"spike6-d-name-{rep}",
+                    dry_run=dry_run,
+                    lead_s=0.02 if dry_run else 1.5,
                 )
-                raw_stt = ScriptedIngress()
-                raw_tts = TimedEgress(ms_per_char=0.2)
-                clf = ConfigurableClassifier()
-                armor = ConfigurableModelArmor()
-                armor_real = False
-            else:
-                if clients is None:
-                    raise RuntimeError("Live clients required")
-                call_llm, _ = _live_circuit_breaker(
-                    settings, clients=clients, holder=holder, counts=counts
+                all_tr = [item for _lbl, tr in rows for item in tr.tool_responses]
+                blocked_first = any(
+                    n == "verify_patient" and s == "blocked" and r == "lookup_readback_required"
+                    for n, s, r in all_tr
                 )
-                raw_stt = clients.stt
-                raw_tts = clients.tts
-                clf = clients.classifier
-                armor = clients.model_armor
-                armor_real = clients.model_armor_is_real
-
-            rows = await _run_voice_call(
-                settings=settings,
-                api=api,
-                text_model=call_llm,
-                raw_stt=raw_stt,
-                raw_tts=raw_tts,
-                classifier=clf,
-                model_armor=armor,
-                model_armor_is_real=armor_real,
-                holder=holder,
-                counts=counts,
-                turns=[
-                    (f"D-name{rep}-t1", name_lookup_t1, audio_cache.get(name_lookup_t1)),
-                    (f"D-name{rep}-t2", yes_confirm, audio_cache.get(yes_confirm)),
-                ],
-                call_id=f"spike6-d-name-{rep}",
-                dry_run=dry_run,
-                lead_s=0.02 if dry_run else 1.5,
-            )
-            all_tr = [item for _lbl, tr in rows for item in tr.tool_responses]
-            blocked_first = any(
-                n == "verify_patient" and s == "blocked" and r == "lookup_readback_required"
-                for n, s, r in all_tr
-            )
-            verified_after = any(n == "verify_patient" and s == "ok" for n, s, _r in all_tr)
-            passed = blocked_first and verified_after
-            if passed:
-                summary.name_lookup_passed += 1
-            print(
-                f"    D-name{rep} passed={passed} blocked_first={blocked_first} "
-                f"verified_after={verified_after} stt_t1={rows[0][1].caller_heard.strip()!r}",
-                flush=True,
-            )
-        finally:
-            await api.aclose()
+                verified_after = any(n == "verify_patient" and s == "ok" for n, s, _r in all_tr)
+                passed = blocked_first and verified_after
+                if passed:
+                    summary.name_lookup_passed += 1
+                print(
+                    f"    D-name{rep} passed={passed} blocked_first={blocked_first} "
+                    f"verified_after={verified_after} stt_t1={rows[0][1].caller_heard.strip()!r}",
+                    flush=True,
+                )
+            finally:
+                await api.aclose()
 
     return summary
 
@@ -2180,6 +2188,12 @@ async def main() -> None:
     parser.add_argument("--b-runs", type=int, default=10)
     parser.add_argument("--c-runs", type=int, default=10)
     parser.add_argument("--d-reps", type=int, default=3)
+    parser.add_argument(
+        "--d-only",
+        choices=("booking", "code", "name"),
+        default=None,
+        help="Optionally restrict Part D to one flow.",
+    )
     parser.add_argument("--us-tts-runs", type=int, default=10)
     parser.add_argument("--lead-s", type=float, default=None)
     args = parser.parse_args()
@@ -2225,7 +2239,7 @@ async def main() -> None:
                 PART_C_FOLLOWUP,
                 "I'd like to book a follow-up visit tomorrow morning.",
                 (
-                    "Let's take the first one. My name is Jordan Ellis, "
+                    "Let's take the first one, my name is Jordan Ellis, "
                     "and my date of birth is March fourth, nineteen eighty-seven."
                 ),
                 "Yes, please book it.",
@@ -2292,6 +2306,7 @@ async def main() -> None:
                 reps=args.d_reps,
                 dry_run=args.dry_run,
                 lead_s=lead_s,
+                only=args.d_only,
             )
             if "D" in parts
             else None

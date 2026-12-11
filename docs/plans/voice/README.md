@@ -319,7 +319,7 @@ In `AgentSettings`, created in V2.2, unless another milestone is named. The gate
 
 | Setting | Default |
 |---|---|
-| `voice_text_model` / `voice_fallback_model` | `gemini-3.5-flash-lite` / `gemini-3.8-flash` |
+| `voice_text_model` / `voice_fallback_model` | `gemini-3.5-flash-lite` / `gemini-3.5-flash-lite` *(Spike 6, 2026-12-11: retry Flash-Lite instead of Flash)* |
 | `voice_stt_model` / `voice_tts_model` | `gemini-3.5-transcribe-live` / `gemini-3.8-flash-lite-tts` |
 | `voice_text_location`, `voice_stt_location`, `voice_tts_location` | `global` |
 | `voice_tts_voice` | `Kore` |

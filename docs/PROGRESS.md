@@ -20,7 +20,8 @@ Update this file at the end of every milestone session before committing.
 | M11 | Release docs, transcripts, test results & final CI | Complete (CI pending push) | `25cdfe7` | 2026-11-29 |
 | V1 | Part 2: voice spikes, ADR-012 & plan docs | Complete | `9ef1ff4` | 2026-12-10 |
 | V2.1 | Part 2: spoken-turn rules, readbacks & spoken wording | Complete | `ae69a78` | 2026-12-11 |
-| V2.2 | Part 2: voice agent, `TurnSource` & `VoiceTurnGate` | Complete (Level 2 local; CI pending PR) | `11fca40` | 2026-12-11 |
+| V2.2 | Part 2: voice agent, `TurnSource` & `VoiceTurnGate` | Complete | `d790e7e` | 2026-12-11 |
+| V2.5 | Part 2: Spike 6 on real Vertex AI | Complete (Level 2 local; CI pending PR) | `pending` | 2026-12-11 |
 
 ## Decisions Made During Build
 
@@ -462,6 +463,16 @@ Update this file at the end of every milestone session before committing.
       * `uv run pytest -m "not integration and not eval"`: **1030 passed, 20 deselected** (`1029` passed in sandbox + `1` passed outside sandbox for `test_client_hard_timeout_on_slow_drip_server`, which binds a local TCP socket); `riverbend_agent` branch coverage **95%** (`94.99%`; `100%` on `adk_callbacks/turn_source.py`, `voice/agent.py`, `voice/hooks.py`, `voice/screening.py`, `voice/vertex.py`; `99%` on `adk_callbacks/before_tool.py`; `98%` on `voice/callbacks.py`; `93%` on `voice/turn_gate.py`; `92%` on `voice/history.py`).
       * `make typecheck`: `Success: no issues found in 210 source files`.
       * `make lint`: `uv lock --check` (`Resolved 140 packages`), `ruff check .` (`All checks passed!`), `ruff format --check .` (`271 files already formatted`), `lint-imports` (`Contracts: 7 kept, 0 broken.`), `actionlint`, `eslint .` (all passed).
+* **2026-12-11 (V2.5 complete at Level 2 local — branch `feat/voice-v2-5-spike6`, not pushed):**
+  * **Spike 6 (`docs/adr/spikes/spike6_voice_gate_live.py`, `120e871`):** built and offline-dry-ran Spike 6 through real `build_voice_agent`, `VoiceTurnGate`, `CircuitBreakerLlm`, all 12 tools, screening, and the in-memory `scheduling-api` (using V2.2 fakes in `--dry-run`, zero GCP calls), then executed against real Vertex AI with owner approval (`uv run python -I docs/adr/spikes/spike6_voice_gate_live.py` + owner-approved `--parts D --d-only booking` re-run). Total real Vertex AI calls: `86` STT sessions, `210` `gemini-3.5-flash-lite` text calls, `10` `gemini-3.8-flash` fallback calls, `140` `FlashLiteSafetyClassifier` calls, `0` Model Armor calls (`MODEL_ARMOR_TEMPLATE_ID` unset in `.env`), `141` `global` TTS calls, `10` `us` TTS calls.
+  * **Open points settled & recorded in `docs/adr/ADR-012-voice-cascade-spikes.md` (with verbatim pasted outputs and unverified items):**
+    * Part A (`30` tool + `30` direct turns): **0/60 apologies (0.0%)**, **0/60 healthy turns > 3 s** (`llm_first` p50 `1082 ms`, p95 `2610 ms`, max `2642 ms`; tool e2e p50 `4078 ms`; direct e2e p50 `3427 ms`; screening p50 `1091 ms`; TTS p50 `842 ms`). Kept `voice_first_token_timeout_seconds = 3.0` and `voice_circuit_open_seconds = 15.0`.
+    * Part B (`10` forced primary timeouts → `gemini-3.8-flash`): **0/10 answered within 6 s** (all 10 ended in `VOICE_TROUBLE_MESSAGE`). **Owner decision (2026-12-11):** drop `gemini-3.8-flash` fallback and retry `gemini-3.5-flash-lite` instead (`voice_fallback_model = "gemini-3.5-flash-lite"` in `AgentSettings` and `docs/plans/voice/README.md` §5.6; updated `test_turn_gate.py` lines 169 & 203 with owner approval).
+    * Part C (`10` two-tool prompts): `voice.md` prevented parallel calls on `9/10`; on `C08` (`2` parallel calls), gate trimmed to 1 and Gemini accepted the trimmed history with **0 HTTP 400s** (`1/1` observed; small sample noted as unverified at scale; `4/10` single-call follow-ups timed out in STT with zero LLM errors).
+    * Part D (`9` calls): **8/9 passed** (`3/3` code lookup, `3/3` name lookup, `2/3` booking on the approved booking re-run after removing the period pause in the synthetic prompt; initial booking run was `1/3` due to STT splitting at `-3467 ms`). Kept `voice.md` unchanged.
+    * Part E (`TTS → STT`): **4/4 codes (32/32 Crockford chars)** clear; **10/10 spelled names** matched `spelled_words`; **8/10 dates** passed initially — added the 2 seen STT forms (apostrophe 2-digit years like `"the fifth of April '88"` and spoken English years like `"nineteen eighty-eight"`) to `identity_texts` in `policy/spoken.py` with 14 new parametrized tests in `test_spoken.py` (`10/10` real STT dates now pass).
+    * Part `US_TTS` (`10` calls on `us`): **4/10 `HTTP 429` (`RESOURCE_EXHAUSTED`)** vs `0/141` on `global` → stay on `global`.
+  * **Verification (Level 2 local; Python-only, Vitest and Playwright skipped per `AGENTS.md` §5):** `uv run python -I docs/adr/spikes/spike6_voice_gate_live.py --dry-run` (exited 0), `uv run pytest -m "not integration and not eval"` (**1044 passed, 20 deselected**), `make typecheck` (`Success: no issues found in 210 source files`), `make lint` (`uv lock --check`, `ruff check .`, `ruff format --check .`, `lint-imports` 7/7 kept, `actionlint`, `eslint .` — all passed). Full CI run pending PR push.
 
 ## Known Issues & Open Blockers
 
@@ -482,4 +493,4 @@ Update this file at the end of every milestone session before committing.
 
 ## Next Step
 
-* **Part 2 (voice):** V1, V2.1 (merged on `main` at `ae69a78`), and V2.2 (verified locally at Level 2 on `feat/voice-v2-2-turn-gate`, pending PR and CI) are complete. Next: **V2.5** ([docs/plans/voice/V2.5.md](plans/voice/V2.5.md)), Spike 6 on real Vertex AI (get owner approval before running paid calls).
+* **Part 2 (voice):** V1 (`9ef1ff4`), V2.1 (`ae69a78`), V2.2 (`d790e7e`), and V2.5 (verified locally at Level 2 on `feat/voice-v2-5-spike6`, pending PR and CI) are complete. Next: **V3.1** ([docs/plans/voice/V3.1.md](plans/voice/V3.1.md)), `VoicePipeline`: a complete call with fake audio.

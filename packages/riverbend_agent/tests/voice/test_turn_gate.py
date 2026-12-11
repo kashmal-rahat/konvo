@@ -166,7 +166,7 @@ def test_voice_settings_defaults_match_plan_spec(monkeypatch: pytest.MonkeyPatch
 
     cfg = AgentSettings(_env_file=None, app_env="local", hash_hmac_key=SecretStr(TEST_KEY))
     assert cfg.voice_text_model == "gemini-3.5-flash-lite"
-    assert cfg.voice_fallback_model == "gemini-3.8-flash"
+    assert cfg.voice_fallback_model == "gemini-3.5-flash-lite"
     assert cfg.voice_stt_model == "gemini-3.5-transcribe-live"
     assert cfg.voice_tts_model == "gemini-3.8-flash-lite-tts"
     assert cfg.voice_text_location == "global"
@@ -200,7 +200,7 @@ def test_build_voice_text_model_uses_vertex_without_google_env_vars(
     assert isinstance(wrapper.primary_llm, Gemini)
     assert isinstance(wrapper.fallback_llm, Gemini)
     assert wrapper.primary_llm.model == "gemini-3.5-flash-lite"
-    assert wrapper.fallback_llm.model == "gemini-3.8-flash"
+    assert wrapper.fallback_llm.model == "gemini-3.5-flash-lite"
     assert wrapper.first_token_timeout_seconds == 3.0
     assert wrapper.fallback_first_token_timeout_seconds == 6.0
     assert wrapper.breaker._capacity_open_duration_seconds == 15.0
