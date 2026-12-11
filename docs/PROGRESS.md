@@ -490,6 +490,14 @@ Update this file at the end of every milestone session before committing.
     * `make typecheck`: `Success: no issues found in 221 source files`.
     * `make lint`: `uv lock --check` (`Resolved 140 packages`), `ruff check .` (`All checks passed!`), `ruff format --check .` (`283 files already formatted`), `lint-imports` (`Contracts: 7 kept, 0 broken.`), `actionlint`, `eslint .` (all passed).
     * Full CI integration/coverage/security run pending PR push.
+  * **Review fixes (2026-12-11, on `feat/voice-v3-1-pipeline`, CI pending PR):**
+    * **Fix 1 (AC 11 test gap):** Strengthened `test_pipeline.py::test_emergency_during_lookup_write_and_readback_interrupts_once_without_resume` to record both `LlmRequest` and `LiveRequestQueue` contents and assert `turn.resume_marker` is never sent in any stage (lookup, write, readback), assert the first `AudioOut` in lookup and write belongs to the emergency reply, and assert both the first final `AgentCaption` and first `AudioOut` after `em_idx` in readback belong to the emergency reply. All new assertions passed with zero production changes.
+    * **Fix 2 (ending ignores further audio — V3.1 §7 step 1):** Added `_assert_no_audio_after_call_ending` across all stages of `test_pipeline.py::test_hangup_at_idle_thinking_readback_and_slow_write_leaves_no_tasks` plus Stage 5 (`_MultiChunkEgress(chunks_per_piece=10)`, hanging up mid-stream), confirmed Stage 5 failed before the fix, then updated `CascadeVoicePipeline._handle_audio_parts` (`pipeline.py`) to return early when `self._ending` is true (keeping captions and write `Outcome`s flowing after `CallEnding`).
+    * **V4.2 plan note:** Noted in `docs/plans/voice/V4.2.md` §2 (`VoiceRuntime`) to pass the gateway's `settings.adk_app_name` to `CascadeVoicePipelineFactory(app_name=...)` so the retention purge (F29, V4.1) finds voice sessions under the configured app name.
+    * **Level 2 verification after review fixes (Python-only; Vitest and Playwright skipped per `AGENTS.md` §5; CI pending PR):**
+      * `uv run pytest -m "not integration and not eval"`: **1093 passed, 20 deselected** (`1092` passed in sandbox + `1` passed outside sandbox for `test_client_hard_timeout_on_slow_drip_server`; total test count stays 1093 because both fixes strengthened existing tests).
+      * `make typecheck`: `Success: no issues found in 221 source files`.
+      * `make lint`: `uv lock --check` (`Resolved 140 packages`), `ruff check .` (`All checks passed!`), `ruff format --check .` (`283 files already formatted`), `lint-imports` (`Contracts: 7 kept, 0 broken.`), `actionlint`, `eslint .` (all passed).
 
 ## Known Issues & Open Blockers
 
