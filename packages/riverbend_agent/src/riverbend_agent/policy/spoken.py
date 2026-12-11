@@ -215,7 +215,7 @@ _MONTH_DAY_OF_YEAR_RE = re.compile(
     rf"\b({_MONTH_ALT})\.?\s+(\d{{1,2}}(?:st|nd|rd|th)?),?\s+of\s+(\d{{4}})\b",
     re.IGNORECASE,
 )
-_NUMBER_RUN_RE = re.compile(r"(?<![\d/:.-])\b\d+(?:\s+\d+)+\b(?![\d/:.-])")
+_NUMBER_RUN_RE = re.compile(r"(?<![\d/:.-])\b\d+(?:\s+\d+)+\b(?![\d/:-]|\.\d)")
 _APOSTROPHE_YEAR_RE = re.compile(
     rf"(\b(?:{_MONTH_ALT})\.?|\b\d{{1,2}}(?:st|nd|rd|th)?)(,?\s+)['\u2019](\d{{2}})\b",
     re.IGNORECASE,
@@ -370,11 +370,10 @@ def _parse_two_digit_word(raw: str) -> int | None:
     return None
 
 
-def _replace_apostrophe_year(match: re.Match[str]) -> str:
-    prefix, sep, yy_str = match.groups()
-    yy = int(yy_str)
-    full = 1900 + yy if yy > 30 else 2000 + yy
-    return f"{prefix}{sep}{full}"
+def _expand_apostrophe_years(text: str) -> list[str]:
+    if not _APOSTROPHE_YEAR_RE.search(text):
+        return [text]
+    return [_APOSTROPHE_YEAR_RE.sub(rf"\g<1>\g<2>{century}\g<3>", text) for century in ("19", "20")]
 
 
 def _replace_century_year(match: re.Match[str]) -> str:
@@ -394,7 +393,7 @@ def _replace_two_thousand_year(match: re.Match[str]) -> str:
     return str(2000 + remainder) if remainder is not None else match.group(0)
 
 
-def _rewrite_spoken_dates(text: str) -> str:
+def _rewrite_spoken_dates(text: str) -> list[str]:
     rewritten = _THE_ORDINAL_RE.sub(r"\1", text)
     rewritten = _MONTH_DAY_WORD_RE.sub(
         lambda m: f"{m.group(1)} {_DAY_WORDS[m.group(2).lower()]}",
@@ -409,18 +408,19 @@ def _rewrite_spoken_dates(text: str) -> str:
         rewritten,
     )
     rewritten = _MONTH_DAY_OF_YEAR_RE.sub(r"\1 \2 \3", rewritten)
-    rewritten = _APOSTROPHE_YEAR_RE.sub(_replace_apostrophe_year, rewritten)
     rewritten = _SPOKEN_CENTURY_YEAR_RE.sub(_replace_century_year, rewritten)
     rewritten = _SPOKEN_TWO_THOUSAND_RE.sub(_replace_two_thousand_year, rewritten)
-    return _NUMBER_RUN_RE.sub(_rewrite_three_spaced_numbers, rewritten)
+    rewritten = _NUMBER_RUN_RE.sub(_rewrite_three_spaced_numbers, rewritten)
+    return _expand_apostrophe_years(rewritten)
 
 
-def _prepare_identity_text(text: str) -> str:
-    rewritten = _rewrite_spoken_dates(text)
+def _prepare_identity_texts(text: str) -> list[str]:
+    variants = _rewrite_spoken_dates(text)
     spelled = spelled_words(text)
     if not spelled:
-        return rewritten
-    return f"{rewritten} {' '.join(sorted(spelled))}"
+        return variants
+    suffix = " ".join(sorted(spelled))
+    return [f"{variant} {suffix}" for variant in variants]
 
 
 def identity_texts(texts: Sequence[str]) -> list[str]:
@@ -430,7 +430,7 @@ def identity_texts(texts: Sequence[str]) -> list[str]:
         joined = f"{first.rstrip(' \t\r\n.,!?;:')} {second.lstrip()}".strip()
         if joined:
             candidates.append(joined)
-    return [_prepare_identity_text(candidate) for candidate in candidates]
+    return [item for candidate in candidates for item in _prepare_identity_texts(candidate)]
 
 
 def _speak_patient_readback(patient_readback: str) -> str:
