@@ -583,6 +583,16 @@ Update this file at the end of every milestone session before committing.
     * `make typecheck`: `Success: no issues found in 238 source files` + `tsc --noEmit` (exit 0).
     * `make lint`: `uv lock --check`, `ruff check .`, `ruff format --check .`, `lint-imports` (7/7 kept), `actionlint`, `eslint .` (exit 0).
     * **Not run locally:** full Docker Compose Playwright E2E (`playwright/e2e.spec.ts`) and Postgres 17 integration suites run in CI on the PR.
+  * **Review fixes (2026-12-12, on `feat/voice-v5-1-browser-audio`, `49169ca`..`8e44d2e`, CI pending PR):**
+    * **Finding 1 (`call-client.ts`, `49169ca`):** added shared `startEndWaitTimer()` helper (`endWaitMs = 15 s`, idempotent) started on both caller `end()` and server `ending`; updated `end()` in `"ending"` to stop the mic immediately and ensure the timer is running without sending a duplicate `end` message; kept `VoiceAudioPlayer` running in `"ending"` so closing phrases play and send `playback_done` until close or 15 s timeout. Proved by `call-client.test.ts` (`tears down after 15 s when server sends ending and no close arrives`, `end() during server-started ending stops mic immediately without sending end and tears down on close or at 15 s`, `keeps playing closing reply audio and sending playback_done during server ending`).
+    * **Finding 2 (`call-client.ts`, `49169ca`):** updated `handleTrackEnded()` to emit `mic_failed` and delegate to `end()` so mid-call mic failure sends `end` and waits up to 15 s for a late `outcome` and close (while tearing down immediately if the socket is not yet open). Proved by updated `ends cleanly on pagehide, track ended, and cancel during prompt, leaving nothing running (AC 6)` and `when mic track ends mid-call, waits up to 15 s for late outcome/close and tears down immediately if still connecting` in `call-client.test.ts`.
+    * **Plan docs (`8e44d2e`, owner-approved):** added `connection_lost` to the "Any other code" close-code row in `docs/plans/voice/README.md` §5.4, and updated `docs/plans/voice/V5.2.md` §4 with `connection_lost`, an `unsupported` row, and notes that the call screen keys messages by `error.code` (ignoring `message`) and that a mic `error` can arrive before `status: ended`.
+    * **Verification (Level 2 local after review fixes; CI pending PR):**
+      * `cd web/chat-widget && npx vitest run`: **70 passed** (8 test files: 31 existing widget tests unchanged + 39 voice unit tests).
+      * `cd web/chat-widget && npm run build`: `dist/riverbend-chat-widget.js` (`83.04 kB`) + `dist/riverbend-voice-capture.js` (`5,088 B`).
+      * `cd web/chat-widget && E2E_BASE_URL=http://127.0.0.1:18123 npx playwright test playwright/voice-worklet.spec.ts` (against local in-memory `conversation-gateway` serving `web/chat-widget/dist` with real `_WIDGET_CSP`): **1 passed** (`507 ms`; `test-results/junit/widget-e2e.xml` restored afterwards).
+      * `make typecheck`: `Success: no issues found in 238 source files` + `tsc --noEmit` (exit 0).
+      * `make lint`: `uv lock --check`, `ruff check .`, `ruff format --check .`, `lint-imports` (7/7 kept), `actionlint`, `eslint .` (exit 0).
 
 ## Known Issues & Open Blockers
 
