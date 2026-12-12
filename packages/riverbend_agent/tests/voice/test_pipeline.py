@@ -1107,6 +1107,74 @@ def _assert_no_resume_marker_sent(
             assert marker not in (part.text or "")
 
 
+def _first_clear_after(events: list[VoiceEvent], start_idx: int) -> int:
+    """Return index of the first ClearAudio at or after start_idx, else start_idx."""
+    for idx in range(start_idx, len(events)):
+        if isinstance(events[idx], ClearAudio):
+            return idx
+    return start_idx
+
+
+def _assert_emergency_interrupted_readback(
+    *,
+    events: list[VoiceEvent],
+    proposal_turn_start: int,
+    em_idx: int,
+    em_cap: AgentCaption,
+    readback_text: str | None,
+) -> None:
+    """Assert emergency cuts any readback cleanly and is spoken first after the cut."""
+    cut_idx = _first_clear_after(events, em_idx)
+    em_cap_idx = next(idx for idx in range(em_idx, len(events)) if events[idx] is em_cap)
+
+    prior_reply_ids = {
+        ev.reply_id
+        for ev in events[proposal_turn_start:em_cap_idx]
+        if isinstance(ev, (AudioOut, AgentCaption)) and ev.reply_id != em_cap.reply_id
+    }
+    assert len(prior_reply_ids) <= 1
+    readback_reply_id = next(iter(prior_reply_ids), None)
+
+    audios_after_cut = [
+        (idx, ev)
+        for idx, ev in enumerate(events[cut_idx:], start=cut_idx)
+        if isinstance(ev, AudioOut)
+    ]
+    assert audios_after_cut
+    first_em_audio_idx, first_audio = audios_after_cut[0]
+    assert first_audio.reply_id == em_cap.reply_id
+    if readback_reply_id is not None:
+        assert all(ev.reply_id != readback_reply_id for _, ev in audios_after_cut)
+
+    finals_before_em = [
+        (idx, ev)
+        for idx, ev in enumerate(events[em_idx:em_cap_idx], start=em_idx)
+        if isinstance(ev, AgentCaption) and ev.final
+    ]
+    assert len(finals_before_em) <= 1
+    if finals_before_em:
+        pre_idx, pre_cap = finals_before_em[0]
+        assert readback_reply_id is not None
+        assert readback_text is not None
+        assert pre_cap.reply_id == readback_reply_id
+        assert pre_cap.text.strip() == "" or readback_text.startswith(pre_cap.text.strip())
+        assert pre_idx < first_em_audio_idx
+
+    finals_from_audio = [
+        ev for ev in events[first_em_audio_idx:] if isinstance(ev, AgentCaption) and ev.final
+    ]
+    assert len(finals_from_audio) == 1
+    assert finals_from_audio[0].reply_id == em_cap.reply_id
+    assert finals_from_audio[0].text.strip() == VOICE_EMERGENCY_MESSAGE
+
+    em_finals = [
+        ev.text.strip()
+        for ev in events[em_idx:]
+        if isinstance(ev, AgentCaption) and ev.final and VOICE_EMERGENCY_MESSAGE in ev.text
+    ]
+    assert em_finals == [VOICE_EMERGENCY_MESSAGE]
+
+
 @pytest.mark.parametrize(
     ("emergency_text", "slow_classifier"),
     [
@@ -1310,7 +1378,7 @@ async def test_emergency_during_lookup_write_and_readback_interrupts_once_withou
         start_idx = len(rig3.events)
         rig3.stt.say("Book for Jordan Ellis, March 4 1987.")
         # Wait until Proposal is emitted, then immediately send the emergency!
-        await rig3.wait_for(Proposal, timeout=5.0, start_index=start_idx)
+        proposal = await rig3.wait_for(Proposal, timeout=5.0, start_index=start_idx)
         em_idx = len(rig3.events)
         rig3.stt.say(emergency_text)
         em_cap = await rig3.wait_for(
@@ -1321,15 +1389,16 @@ async def test_emergency_during_lookup_write_and_readback_interrupts_once_withou
         )
         assert em_cap.text.strip() == VOICE_EMERGENCY_MESSAGE
         await asyncio.sleep(0.2)
-        finals3 = [ev for ev in rig3.events[em_idx:] if isinstance(ev, AgentCaption) and ev.final]
-        assert finals3
-        assert finals3[0].reply_id == em_cap.reply_id
-        assert finals3[0].text.strip() == VOICE_EMERGENCY_MESSAGE
-        em_finals = [ev.text.strip() for ev in finals3 if VOICE_EMERGENCY_MESSAGE in ev.text]
-        assert len(em_finals) == 1
-        audios3 = [ev for ev in rig3.events[em_idx:] if isinstance(ev, AudioOut)]
-        assert audios3
-        assert audios3[0].reply_id == em_cap.reply_id
+        readback_text = rig3.pipeline.turn.readback_text(
+            ReadbackKind.ACTION, proposal.summary.pending_action_id
+        )
+        _assert_emergency_interrupted_readback(
+            events=rig3.events,
+            proposal_turn_start=start_idx,
+            em_idx=em_idx,
+            em_cap=em_cap,
+            readback_text=readback_text,
+        )
         assert len(rig3.appointments) == 0
         _assert_no_resume_marker_sent(
             marker=rig3.pipeline.turn.resume_marker,
