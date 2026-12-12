@@ -122,4 +122,8 @@ export interface ChatMessage {
   selectedSlotId?: string;
   handoff?: HandoffSsePayload;
   outcome?: ActionOutcomePayload;
+  /** Present on captions and outcomes from a voice call so they are marked "Voice". */
+  source?: "voice";
+  /** Present on call-ended divider notices placed in the chat log. */
+  kind?: "voice-notice";
 }

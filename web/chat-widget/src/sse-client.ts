@@ -248,6 +248,19 @@ export class ChatApiClient {
     return (await response.json()) as ChatHistoryResponse;
   }
 
+  async getVoiceConfig(signal?: AbortSignal): Promise<{ enabled: boolean }> {
+    const response = await this.fetchImpl(this.url("/v1/voice/config"), {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      signal,
+    });
+    if (!response.ok) {
+      throw await parseProblemError(response);
+    }
+    const data = (await response.json()) as { enabled?: unknown };
+    return { enabled: data.enabled === true };
+  }
+
   async endSession(signal?: AbortSignal): Promise<void> {
     const response = await this.fetchImpl(
       this.url("/v1/chat/sessions/current:end"),
