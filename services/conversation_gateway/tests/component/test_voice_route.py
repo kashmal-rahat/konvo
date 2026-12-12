@@ -801,11 +801,12 @@ async def test_websocket_forwards_every_protocol_message_type_matching_fixture()
     assert pipeline.playback_done_ids == [3]
     assert pipeline.end_reasons == [EndReason.CALLER_ENDED]
 
-    # Latency logged ONLY for values in [0, 60_000]
-    lat_logs = [e for e in logs if e.get("event") == "voice_turn_latency"]
+    # Latency logged ONLY for values in [0, 60_000] under voice_client_latency (no `source` field)
+    lat_logs = [e for e in logs if e.get("event") == "voice_client_latency"]
     assert len(lat_logs) == 1
     assert lat_logs[0]["ms"] == 2450
     assert lat_logs[0]["reply_id"] == 3
+    assert "source" not in lat_logs[0]
     await api_client.aclose()
 
 
@@ -1084,7 +1085,7 @@ async def test_disconnect_during_write_completes_write_then_releases_all() -> No
     assert container.voice_runtime is not None
     assert container.voice_runtime.open_calls == 0
     assert lock_store.active_lock_count() == 0
-    ended_logs = [e for e in logs if e.get("event") == "voice_call_ended"]
+    ended_logs = [e for e in logs if e.get("event") == "voice_call_result"]
     assert ended_logs
     assert ended_logs[-1]["result"] == "disconnected"
 
@@ -1407,8 +1408,19 @@ async def test_real_pipeline_booking_over_websocket_with_no_project_and_otel_pii
     for secret in ("Jordan", "Ellis", "1987-03-04", "March 4", confirmation_code, "December 8th"):
         assert secret not in voice_log_blob
 
-    # Voice call logged voice_call_ended (with result="ok") and voice_turn_latency
-    assert any(e.get("event") == "voice_call_ended" and e.get("result") == "ok" for e in voice_logs)
+    # Exactly one gateway voice_call_result and exactly one pipeline voice_call_ended per call
+    result_logs = [e for e in voice_logs if e.get("event") == "voice_call_result"]
+    assert len(result_logs) == 1
+    assert result_logs[0]["result"] == "ok"
+    assert set(result_logs[0].keys()) >= {
+        "call_id",
+        "session_ref_hash",
+        "result",
+        "reason",
+        "duration_ms",
+    }
+    pipeline_ended_logs = [e for e in voice_logs if e.get("event") == "voice_call_ended"]
+    assert len(pipeline_ended_logs) == 1
     assert any(e.get("event") == "voice_turn_latency" for e in voice_logs)
     await api_client.aclose()
 
@@ -1498,7 +1510,7 @@ async def test_voice_call_does_not_emit_text_slo_log_events() -> None:
         assert code == 1000
 
     event_names = {entry.get("event") for entry in logs}
-    assert "voice_call_ended" in event_names
+    assert "voice_call_result" in event_names
     assert "chat_turn_outcome" not in event_names
     assert "chat_turn_first_token" not in event_names
     await api_client.aclose()
@@ -1693,7 +1705,7 @@ async def test_drain_timeout_when_pipeline_never_emits_call_ended() -> None:
     assert container.voice_runtime is not None
     assert container.voice_runtime.open_calls == 0
     assert lock_store.active_lock_count() == 0
-    ended_logs = [e for e in logs if e.get("event") == "voice_call_ended"]
+    ended_logs = [e for e in logs if e.get("event") == "voice_call_result"]
     assert ended_logs
     assert ended_logs[-1]["result"] == "error"
     await api_client.aclose()

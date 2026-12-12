@@ -194,7 +194,7 @@ class VoiceCallSession:
                 await _cancel_task(send_task)
             await self._run_shielded_cleanup()
             logger.info(
-                "voice_call_ended",
+                "voice_call_result",
                 call_id=self._call_id,
                 session_ref_hash=self._session_ref_hash,
                 result=result,
@@ -262,8 +262,7 @@ class VoiceCallSession:
         if isinstance(msg, LatencyMessage):
             if is_loggable_latency_ms(msg.ms):
                 logger.info(
-                    "voice_turn_latency",
-                    source="client",
+                    "voice_client_latency",
                     call_id=self._call_id,
                     session_ref_hash=self._session_ref_hash,
                     reply_id=msg.reply_id,
