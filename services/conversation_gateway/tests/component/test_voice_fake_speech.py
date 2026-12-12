@@ -155,19 +155,53 @@ def test_fake_speech_mode_starts_with_no_gcp_project_and_completes_booking(
             ready_msgs = _recv_until(ws, lambda m: m.get("type") == "ready")
             assert any(m.get("type") == "ready" for m in ready_msgs)
 
-            # Wait for greeting reply_end (automatically acked with playback_done)
+            # Wait for greeting reply_end (auto-acked with playback_done) and Listening state
             _recv_until(ws, lambda m: m.get("type") == "reply_end")
+            _recv_until(ws, lambda m: m.get("type") == "state" and m.get("state") == "listening")
 
-            # Turn 1: "I'd like to book a follow-up" -> wait for slots reply_end
+            # Turn 1: "I'd like to book a follow-up" -> skip lookup filler, wait for slots reply
             _send_utterance(ws)
-            _recv_until(ws, lambda m: m.get("type") == "reply_end")
+            slots_msgs = _recv_until(
+                ws,
+                lambda m: (
+                    m.get("type") == "agent_caption"
+                    and m.get("final") is True
+                    and "available times" in str(m.get("text", "")).lower()
+                ),
+            )
+            slots_reply_id = slots_msgs[-1]["reply_id"]
+            reply_end_idx = next(
+                (
+                    idx
+                    for idx, m in enumerate(slots_msgs)
+                    if m.get("type") == "reply_end" and m.get("reply_id") == slots_reply_id
+                ),
+                None,
+            )
+            if reply_end_idx is None:
+                _recv_until(
+                    ws,
+                    lambda m: m.get("type") == "reply_end" and m.get("reply_id") == slots_reply_id,
+                )
+                _recv_until(
+                    ws, lambda m: m.get("type") == "state" and m.get("state") == "listening"
+                )
+            elif not any(
+                m.get("type") == "state" and m.get("state") == "listening"
+                for m in slots_msgs[reply_end_idx + 1 :]
+            ):
+                _recv_until(
+                    ws, lambda m: m.get("type") == "state" and m.get("state") == "listening"
+                )
 
-            # Turn 2: "The first one, for Alex Chen, 1988-04-12" -> proposal + readback reply_end
+            # Turn 2: "The first one, for Alex Chen, 1988-04-12" -> proposal + played readback
             _send_utterance(ws)
-            turn2_msgs = _recv_until(ws, lambda m: m.get("type") == "reply_end")
+            turn2_msgs = _recv_until(ws, lambda m: m.get("type") == "proposal")
             proposals = [m for m in turn2_msgs if m.get("type") == "proposal"]
             assert len(proposals) == 1
             assert proposals[0]["summary"]["action_type"] == "book"
+            _recv_until(ws, lambda m: m.get("type") == "reply_end")
+            _recv_until(ws, lambda m: m.get("type") == "state" and m.get("state") == "listening")
 
             # Turn 3: "Yes" -> outcome with confirmation_code
             _send_utterance(ws)
