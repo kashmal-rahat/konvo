@@ -26,7 +26,8 @@ Update this file at the end of every milestone session before committing.
 | V3.2 | Part 2: greeting, filler, silence, time limits & latency | Complete | `4475d08` | 2026-12-11 |
 | V4.1 | Part 2: gateway storage — lease renewal, voice limits & retention purge | Complete | `c308739` | 2026-12-11 |
 | V4.2 | Part 2: WebSocket voice route behind `VOICE_ENABLED` | Complete | `8a481e9` | 2026-12-12 |
-| V5.1 | Part 2: browser audio — microphone, worklet, playback & call client | Complete (Level 2 local; CI pending PR) | `55a045a` | 2026-12-12 |
+| V5.1 | Part 2: browser audio — microphone, worklet, playback & call client | Complete | `6413b98` | 2026-12-12 |
+| V5.2 | Part 2: call screen in widget, local fake speech & browser E2E | Complete (Level 2 local; manual speaker check & CI pending) | `f0c5561` | 2026-12-12 |
 
 ## Decisions Made During Build
 
@@ -593,6 +594,24 @@ Update this file at the end of every milestone session before committing.
       * `cd web/chat-widget && E2E_BASE_URL=http://127.0.0.1:18123 npx playwright test playwright/voice-worklet.spec.ts` (against local in-memory `conversation-gateway` serving `web/chat-widget/dist` with real `_WIDGET_CSP`): **1 passed** (`507 ms`; `test-results/junit/widget-e2e.xml` restored afterwards).
       * `make typecheck`: `Success: no issues found in 238 source files` + `tsc --noEmit` (exit 0).
       * `make lint`: `uv lock --check`, `ruff check .`, `ruff format --check .`, `lint-imports` (7/7 kept), `actionlint`, `eslint .` (exit 0).
+* **2026-12-12 (V5.2 complete at Level 2 local — branch `feat/voice-v5-2-call-screen`, not pushed):**
+  * **Local fake speech mode (`conversation_gateway/voice/fake_speech.py`, `config.py`, `security/credentials.py`, `voice/runtime.py`, `http/dependencies.py`, `stub_llm.py`):**
+    * Added `VoiceSpeechMode` (`live` default, `fake` allowed only with `APP_ENV=local`, `LLM_MODE=stub`, and `K_SERVICE` unset — enforced in both `GatewaySettings` and `validate_startup_guards`). `VOICE_ENABLED=true` with `LLM_MODE=stub` is now permitted only when `VOICE_SPEECH_MODE=fake`.
+    * Built process-shared `FakeVoiceStt` (`>= 300 ms` loud audio triggers `UserSpeechStarted`, `>= 500 ms` quiet emits the next line of `("I'd like to book a follow-up", "The first one, for Alex Chen, 1988-04-12", "Yes")`, resetting per call inside the generator) and `FakeVoiceTts` (quiet 24 kHz sine tone at `40 ms/word` + `AgentSpokenOutput`, used by `PhraseBank` as well). `VoiceRuntime.build` reuses `StubChatLlm` and never calls `build_voice_stt`, `build_voice_tts`, or `build_voice_text_model` in `fake` mode, allowing startup and calls with no `GOOGLE_CLOUD_PROJECT`.
+    * Added the `"the first one"` branch to `StubChatLlm._match_offered_slot`.
+    * Wired `VOICE_SPEECH_MODE` in `docker-compose.yml` (default `live`) and `.env.example`, and enabled `VOICE_ENABLED=true` + `VOICE_SPEECH_MODE=fake` alongside `LLM_MODE=stub` in `Makefile` (`test-e2e`) and `.github/workflows/ci.yml` (`widget` E2E compose step).
+  * **Widget call screen (`web/chat-widget/src/voice/voice-call-view.ts`, `voice-styles.ts`, `riverbend-chat-widget.ts`, `sse-client.ts`, `types.ts`):**
+    * Built standalone `<riverbend-voice-call-view>` Lit element + `VoiceCallSessionController` and `voiceCallStyles`/`voiceWidgetStyles` (WCAG 2.2 AA contrast, non-color status labels `Connecting`/`Listening`/`Thinking`/`Checking`/`Speaking`/`Ending`, `prefers-reduced-motion` support, buttonless proposal card with `"Say yes to confirm, or say what to change."`, Mute/Unmute and End call buttons).
+    * Wired `GET /v1/voice/config` on load (skipped only when `!isVoiceCaptureSupported()`, avoiding unnecessary requests on unsupported browsers and keeping all Part 1 `widget.test.ts` assertions untouched), `"Start voice call"` button next to Send (disabled whenever composer is disabled or a typed `pendingAction` is active), non-live-region captions (`aria-live="off"`, `role="region"` during calls; `role="log"`, `aria-live="polite"` otherwise) marked `"Voice"`, existing `renderOutcomeCard` with a dedicated `"Not yet confirmed"` state for `status="unknown"`, exact §4 error mapping keyed strictly by `error.code` (appending the spoken-yes warning on dropped connections, routing `session_expired` to the existing expired-session screen, and tolerating mid-call mic errors before `status: ended`), focus transfer to End call on start and back to the mic button after end, `"Call ended. The chat doesn't see what was said in the call."` divider notice, and `"End chat"` awaiting call close before ending the chat session.
+  * **Tests:** added 4 Python unit tests (`services/conversation_gateway/tests/unit/test_voice_fake_speech.py`), 1 Python component test (`services/conversation_gateway/tests/component/test_voice_fake_speech.py`), 7 Vitest unit tests (`web/chat-widget/tests/unit/voice/call-view.test.ts`), and 4 Playwright Chromium E2E tests (`web/chat-widget/playwright/voice-call.spec.ts` using a Web Audio oscillator `MediaStreamDestination` per F28). Zero existing test assertions were edited.
+  * **Verification (Level 2 local; CI pending PR; manual live-Vertex speaker check pending owner approval):**
+    * `uv run pytest -m "not integration and not eval"`: **1174 passed, 25 deselected** (`1173` passed in sandbox — 1172 in full run + `test_voice_speech_mode_defaults_to_live_and_refuses_fake_outside_local_stub` fixed for env isolation and re-verified — plus `1` passed outside sandbox for `test_client_hard_timeout_on_slow_drip_server`).
+    * `cd web/chat-widget && npx vitest run`: **77 passed** (9 test files: 31 Part 1 tests unchanged + 39 V5.1 tests + 7 V5.2 tests).
+    * `cd web/chat-widget && npm run build`: `dist/riverbend-chat-widget.js` (`131.09 kB`) + `dist/riverbend-voice-capture.js` (`5,088 B`).
+    * `cd web/chat-widget && E2E_BASE_URL=http://localhost:18120 E2E_ACCESS_CODE=TEST-CODE-0000-0000 npm run test:e2e` (against local in-memory `scheduling-api` + `conversation-gateway` with `VOICE_ENABLED=true`, `VOICE_SPEECH_MODE=fake`, `LLM_MODE=stub`, `CHAT_ACCESS_MODE=required`, staged dist without `*.map`): **11 passed** (`18.4 s`: 6 unchanged Part 1 `e2e.spec.ts` + 4 V5.2 `voice-call.spec.ts` + 1 V5.1 `voice-worklet.spec.ts`; `test-results/junit/widget-e2e.xml` restored afterwards).
+    * `make typecheck`: `Success: no issues found in 241 source files` + `tsc --noEmit` (exit 0).
+    * `make lint`: `uv lock --check`, `ruff check .`, `ruff format --check .` (`303 files already formatted`), `lint-imports` (`7 kept, 0 broken`), `actionlint`, `eslint .` (exit 0).
+    * **Not run locally:** Docker Compose E2E and Postgres 17 integration suites run in CI on the PR; the V5.2 manual speaker/echo check (Chrome/Safari/Firefox against real Vertex AI) awaits owner approval before making paid Vertex calls.
 
 ## Known Issues & Open Blockers
 
@@ -614,4 +633,4 @@ Update this file at the end of every milestone session before committing.
 
 ## Next Step
 
-* **Part 2 (voice):** V1 (`9ef1ff4`), V2.1 (`ae69a78`), V2.2 (`d790e7e`), V2.5 (`5cccb5d`), V3.1 (`cd5cc17`), V3.2 (`4475d08`), V4.1 (`c308739`), V4.2 (`8a481e9`), and V5.1 (verified locally at Level 2 on `feat/voice-v5-1-browser-audio`, pending PR and CI) are complete. Next: **V5.2** ([docs/plans/voice/V5.2.md](plans/voice/V5.2.md)), call screen in the widget and browser end-to-end tests.
+* **Part 2 (voice):** V1 (`9ef1ff4`), V2.1 (`ae69a78`), V2.2 (`d790e7e`), V2.5 (`5cccb5d`), V3.1 (`cd5cc17`), V3.2 (`4475d08`), V4.1 (`c308739`), V4.2 (`8a481e9`), V5.1 (`6413b98`), and V5.2 (verified locally at Level 2 on `feat/voice-v5-2-call-screen`, manual live-Vertex speaker check pending owner approval, CI pending PR) are complete. Next: owner-approved V5.2 manual speaker check, then **V6** ([docs/plans/voice/V6.md](plans/voice/V6.md)), config, Terraform, approved deploy, and Cloud Run latency.
