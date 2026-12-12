@@ -25,7 +25,8 @@ Update this file at the end of every milestone session before committing.
 | V3.1 | Part 2: `VoicePipeline` — complete call with fake audio | Complete | `cd5cc17` | 2026-12-11 |
 | V3.2 | Part 2: greeting, filler, silence, time limits & latency | Complete | `4475d08` | 2026-12-11 |
 | V4.1 | Part 2: gateway storage — lease renewal, voice limits & retention purge | Complete | `c308739` | 2026-12-11 |
-| V4.2 | Part 2: WebSocket voice route behind `VOICE_ENABLED` | Complete (Level 2 local; CI pending PR) | `64d2a48` | 2026-12-12 |
+| V4.2 | Part 2: WebSocket voice route behind `VOICE_ENABLED` | Complete | `8a481e9` | 2026-12-12 |
+| V5.1 | Part 2: browser audio — microphone, worklet, playback & call client | Complete (Level 2 local; CI pending PR) | `55a045a` | 2026-12-12 |
 
 ## Decisions Made During Build
 
@@ -566,6 +567,22 @@ Update this file at the end of every milestone session before committing.
     * `make typecheck`: `Success: no issues found in 238 source files` (exit 0).
     * `make lint`: `uv lock --check` (`Resolved 140 packages`), `ruff check .` (`All checks passed!`), `ruff format --check .` (`300 files already formatted`), `lint-imports` (`Contracts: 7 kept, 0 broken.`), `actionlint`, `eslint .` (exit 0).
     * **Not run locally:** Playwright widget E2E (against an isolated compose project) and Postgres 17 integration tests were not executed locally because the Docker/Colima daemon is not running on this host (`unix:///Users/kashmalrahat/.colima/default/docker.sock` absent); both run in CI on the PR.
+* **2026-12-12 (V5.1 complete at Level 2 local — branch `feat/voice-v5-1-browser-audio`, not pushed):**
+  * **Voice browser modules (`web/chat-widget/src/voice/`):**
+    * `protocol.ts`: implemented §5.4 client-to-gateway encoding (`playback_done`, `latency`, `end`), strict gateway-to-client parsing (all 10 types), 4-byte LE unsigned `reply_id` + PCM16LE binary downlink framing (`decodeAudioDownFrame`, `encodeAudioDownFrame`, `pcm16LeToFloat32`), §5.4 close-code mapping (`1000` -> `null`, `4400`/`4401`/`4408`/`4409`/`4429`/`4503`/`1011`, and any other code including `1006`/`1012` -> `connection_lost` / `"Call ended unexpectedly"`), and `buildVoiceWebSocketUrl`.
+    * `riverbend-voice-capture.js`: plain-JS AudioWorklet (`registerProcessor("riverbend-voice-capture", ...)`) mixing to mono, filtering with a 65-tap Blackman-windowed sinc FIR low-pass filter (`6.5 kHz` cutoff, > 55 dB attenuation of 10 kHz tones to prevent 6 kHz aliasing), resampling from context `sampleRate` to `16 kHz` with drift-free fractional phase tracking, and posting transferable `1,024`-sample (`64 ms`, `2,048`-byte) PCM16LE frames with RMS loudness (`{ pcm, rms }`).
+    * `capture.ts`: `getUserMedia` with echo cancellation, noise suppression, auto gain control, and mono channel; `isVoiceCaptureSupported`; full UI error mapping (`mic_blocked`, `mic_missing`, `mic_in_use`, `unsupported`, `mic_failed`); worklet URL loaded via variable `WORKLET_FILE = "riverbend-voice-capture.js"` + `new URL(WORKLET_FILE, import.meta.url).href` (F32, verified by Vite ES library-build test to emit zero `data:` URLs); abortable start during both the permission prompt (stopping late-arriving tracks immediately) and `addModule`; silent zero-gain sink so Chromium always pulls the graph without loopback; and mid-call track-ended notification (`mic_failed`).
+    * `player.ts`: `VoiceAudioPlayer` scheduling 24 kHz PCM16LE chunks in order on one `AudioContext` with a `100 ms` initial jitter buffer, seamless continuation, gap recovery without premature completion, `outputLatency` (or `0`) completion wait before firing `playback_done` exactly once, immediate `clear()` dropping all queued/active audio and any subsequent frames with `reply_id <= lastClearedReplyId` (never firing `playback_done` on cleared replies), and suspended-context gating via `statechange`.
+    * `call-client.ts`: `VoiceCallClient extends EventTarget` (`start()`, `end()`, `setMuted(muted)`) creating and resuming `AudioContext` synchronously before the first `await` (F27), acquiring mic before opening WebSocket, gating upstream audio on `ready`, sending `2,048`-byte silent frames when muted, dropping frames when `bufferedAmount > 256 KB`, measuring browser turn latency from the last loud mic frame (`rms >= 0.015`) before a final `caller_caption` to first scheduled reply audio, forwarding all §5.4 events (`status`, `state`, `caller-caption`, `agent-caption`, `proposal`, `outcome`, `error`) without duplicating server error frames on close, waiting up to `15 s` after `end()` for late `outcome` and close while stopping mic immediately, tearing down cleanly on `pagehide`, never auto-reconnecting, and closing tracks/worklet/player/context/timers on every ending.
+  * **Build, dev proxy & ESLint (`vite.config.ts`, `eslint.config.js`):** updated `emitStaticHostPages` to copy `src/voice/riverbend-voice-capture.js` to `dist/riverbend-voice-capture.js`, added `ws: true` to the `/v1` Vite dev proxy, and added `src/voice/riverbend-voice-capture.js` to `disableTypeChecked` in `eslint.config.js` (zero ESLint exemptions added; `src/riverbend-chat-widget.ts`, `src/index.ts`, and all existing tests untouched).
+  * **Tests:** added 35 Vitest unit tests across `tests/unit/voice/` (`protocol.test.ts` validating against `tests/fixtures/voice_protocol.json`, `worklet.test.ts`, `capture.test.ts` including Vite library-mode F32 bundle test, `player.test.ts`, `call-client.test.ts`) plus Chromium Playwright test `playwright/voice-worklet.spec.ts` loading the built `/widget/riverbend-voice-capture.js` from a real `conversation-gateway` under the real `_WIDGET_CSP`.
+  * **Verification (Level 2 local; widget-only change, Python unit/integration suites skipped per `AGENTS.md` §5; CI pending PR):**
+    * `cd web/chat-widget && npx vitest run`: **66 passed** (8 test files: 31 existing widget tests unchanged + 35 new voice unit tests).
+    * `cd web/chat-widget && npm run build`: `dist/riverbend-chat-widget.js` (`83.04 kB`, unchanged) + `dist/riverbend-voice-capture.js` (`5,088 B`).
+    * `cd web/chat-widget && E2E_BASE_URL=http://127.0.0.1:18123 npx playwright test playwright/voice-worklet.spec.ts` (against local in-memory `conversation-gateway` serving `web/chat-widget/dist` with real `_WIDGET_CSP`): **1 passed** (0 CSP violations, 0 console/page errors, 440 Hz @ 48 kHz and 10 kHz @ 44.1 kHz verified in Chromium).
+    * `make typecheck`: `Success: no issues found in 238 source files` + `tsc --noEmit` (exit 0).
+    * `make lint`: `uv lock --check`, `ruff check .`, `ruff format --check .`, `lint-imports` (7/7 kept), `actionlint`, `eslint .` (exit 0).
+    * **Not run locally:** full Docker Compose Playwright E2E (`playwright/e2e.spec.ts`) and Postgres 17 integration suites run in CI on the PR.
 
 ## Known Issues & Open Blockers
 
@@ -587,4 +604,4 @@ Update this file at the end of every milestone session before committing.
 
 ## Next Step
 
-* **Part 2 (voice):** V1 (`9ef1ff4`), V2.1 (`ae69a78`), V2.2 (`d790e7e`), V2.5 (`5cccb5d`), V3.1 (`cd5cc17`), V3.2 (`4475d08`), V4.1 (`c308739`), and V4.2 (verified locally at Level 2 on `feat/voice-v4-2-websocket-route`, pending PR and CI) are complete. Next: **V5.1** ([docs/plans/voice/V5.1.md](plans/voice/V5.1.md)), browser audio capture, playback, and call client.
+* **Part 2 (voice):** V1 (`9ef1ff4`), V2.1 (`ae69a78`), V2.2 (`d790e7e`), V2.5 (`5cccb5d`), V3.1 (`cd5cc17`), V3.2 (`4475d08`), V4.1 (`c308739`), V4.2 (`8a481e9`), and V5.1 (verified locally at Level 2 on `feat/voice-v5-1-browser-audio`, pending PR and CI) are complete. Next: **V5.2** ([docs/plans/voice/V5.2.md](plans/voice/V5.2.md)), call screen in the widget and browser end-to-end tests.
