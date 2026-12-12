@@ -306,7 +306,7 @@ Reply numbers start at 1 and only go up within a call, shared by agent replies a
 | 4429 | `voice_limit_reached` | Today's voice limit is reached, please type |
 | 4503 | `voice_busy` | All lines are busy, please type |
 | 1011 | `voice_unavailable` | Voice isn't available, please type |
-| Any other code (for example 1006, or 1012 when the server restarts) | | Call ended unexpectedly |
+| Any other code (for example 1006, or 1012 when the server restarts) | `connection_lost` | Call ended unexpectedly |
 
 `lease_lost` and a drain timeout close with 1011 `voice_unavailable`. `slow_client` ends without a close frame, so the browser sees 1006.
 
