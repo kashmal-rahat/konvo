@@ -29,6 +29,13 @@ class LlmMode(StrEnum):
     STUB = "stub"
 
 
+class VoiceSpeechMode(StrEnum):
+    """Voice STT/TTS mode (fake allowed ONLY with APP_ENV=local, LLM_MODE=stub, no K_SERVICE)."""
+
+    LIVE = "live"
+    FAKE = "fake"
+
+
 class ClientIpMode(StrEnum):
     """Authentic client IP extraction strategy for X-Forwarded-For."""
 
@@ -129,6 +136,7 @@ class GatewaySettings(BaseSettings):
 
     # Part 2 voice gateway & cascade settings (ADR-012, README §5.6)
     voice_enabled: bool = Field(default=False)
+    voice_speech_mode: VoiceSpeechMode = Field(default=VoiceSpeechMode.LIVE)
     voice_max_call_seconds: int = Field(default=600, ge=1, le=3600)
     voice_max_calls_per_instance: int = Field(default=4, ge=1, le=100)
     voice_max_calls_per_session_per_day: int = Field(default=3, ge=1, le=100)
@@ -392,8 +400,23 @@ class GatewaySettings(BaseSettings):
         if self.voice_reply_deadline_seconds <= self.screening_timeout_seconds:
             msg = "VOICE_REPLY_DEADLINE_SECONDS must be greater than SCREENING_TIMEOUT_SECONDS."
             raise ValueError(msg)
-        if self.voice_enabled and self.llm_mode == LlmMode.STUB:
-            msg = "VOICE_ENABLED=true is not allowed with LLM_MODE=stub."
+        if self.voice_speech_mode == VoiceSpeechMode.FAKE and (
+            not self.is_local or self.llm_mode != LlmMode.STUB
+        ):
+            msg = (
+                "VOICE_SPEECH_MODE=fake is strictly forbidden outside explicit APP_ENV=local "
+                "with LLM_MODE=stub or whenever Cloud Run K_SERVICE is set."
+            )
+            raise ValueError(msg)
+        if (
+            self.voice_enabled
+            and self.llm_mode == LlmMode.STUB
+            and self.voice_speech_mode != VoiceSpeechMode.FAKE
+        ):
+            msg = (
+                "VOICE_ENABLED=true is not allowed with LLM_MODE=stub "
+                "unless VOICE_SPEECH_MODE=fake."
+            )
             raise ValueError(msg)
         return self
 

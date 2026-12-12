@@ -13,7 +13,7 @@ from google.adk.sessions import BaseSessionService, DatabaseSessionService, InMe
 from sqlalchemy import text
 
 from conversation_gateway.chat.service import ChatService
-from conversation_gateway.config import GatewaySettings, LlmMode
+from conversation_gateway.config import GatewaySettings, LlmMode, VoiceSpeechMode
 from conversation_gateway.degraded import DegradedResponder
 from conversation_gateway.persistence.engine import (
     DatabaseConfig,
@@ -171,6 +171,13 @@ def _wire_container(
 
     voice_runtime: VoiceRuntime | None = None
     if settings.voice_enabled:
+        resolved_voice_model = voice_model
+        if (
+            resolved_voice_model is None
+            and settings.voice_speech_mode == VoiceSpeechMode.FAKE
+            and isinstance(resolved_model, BaseLlm)
+        ):
+            resolved_voice_model = resolved_model
         try:
             voice_runtime = VoiceRuntime.build(
                 settings=settings,
@@ -180,7 +187,7 @@ def _wire_container(
                 seed_data=degraded_responder.seed_data,
                 stt=voice_stt,
                 tts=voice_tts,
-                model=voice_model,
+                model=resolved_voice_model,
                 classifier=classifier,
                 model_armor=model_armor,
                 pipeline_factory=voice_pipeline_factory,

@@ -76,6 +76,8 @@ test-e2e:
 	CORS_ALLOWED_ORIGINS=http://localhost:18000,http://127.0.0.1:18000 \
 	CLINIC_CLOCK_OVERRIDE=2026-12-01T09:00:00-07:00 \
 	LLM_MODE=stub \
+	VOICE_ENABLED=true \
+	VOICE_SPEECH_MODE=fake \
 	CHAT_ACCESS_MODE=required \
 	CHAT_ACCESS_CODE=TEST-CODE-0000-0000 \
 	docker compose -p riverbend-e2e up -d --build --wait; \

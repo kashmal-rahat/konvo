@@ -14,7 +14,9 @@ from google.adk.live import LiveEgress, LiveIngress
 from google.adk.models.base_llm import BaseLlm
 from google.adk.sessions import BaseSessionService
 
-from conversation_gateway.config import GatewaySettings
+from conversation_gateway.config import GatewaySettings, VoiceSpeechMode
+from conversation_gateway.stub_llm import StubChatLlm
+from conversation_gateway.voice.fake_speech import FakeVoiceStt, FakeVoiceTts
 from riverbend_agent.client import SchedulingApiClient
 from riverbend_agent.client.screening import ModelArmorRestClient, build_default_screeners
 from riverbend_agent.clock import Clock
@@ -127,12 +129,18 @@ class VoiceRuntime:
             )
 
         agent_settings = settings.to_agent_settings()
-        vocab = build_stt_vocabulary(seed_data)
-        resolved_stt = (
-            stt if stt is not None else build_voice_stt(agent_settings, custom_vocabulary=vocab)
-        )
-        resolved_tts = tts if tts is not None else build_voice_tts(agent_settings)
-        resolved_model = model if model is not None else build_voice_text_model(agent_settings)
+        use_fake = settings.voice_speech_mode == VoiceSpeechMode.FAKE
+        if use_fake:
+            resolved_stt: LiveIngress = stt if stt is not None else FakeVoiceStt()
+            resolved_tts: LiveEgress = tts if tts is not None else FakeVoiceTts()
+            resolved_model: BaseLlm = model if model is not None else StubChatLlm(clock=clock)
+        else:
+            vocab = build_stt_vocabulary(seed_data)
+            resolved_stt = (
+                stt if stt is not None else build_voice_stt(agent_settings, custom_vocabulary=vocab)
+            )
+            resolved_tts = tts if tts is not None else build_voice_tts(agent_settings)
+            resolved_model = model if model is not None else build_voice_text_model(agent_settings)
 
         owned_armor: ModelArmorRestClient | None = None
         if classifier is None or model_armor is None:

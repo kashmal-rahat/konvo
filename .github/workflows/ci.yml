@@ -325,6 +325,8 @@ jobs:
         env:
           APP_ENV: local
           LLM_MODE: stub
+          VOICE_ENABLED: "true"
+          VOICE_SPEECH_MODE: fake
           CHAT_ACCESS_MODE: required
           CHAT_ACCESS_CODE: TEST-CODE-0000-0000
           POSTGRES_PORT: "55432"
