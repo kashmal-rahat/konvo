@@ -36,7 +36,7 @@ def build_session_grant_statements(*, db_name: str, app_iam_user: str) -> list[s
         # and re-running GRANT ON ALL TABLES as cloudsqlsuperuser fails with permission denied).
         (
             "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "
-            f"chat_sessions, session_locks TO {quoted_role}"
+            f"chat_sessions, session_locks, voice_calls TO {quoted_role}"
         ),
         f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {quoted_role}",
     ]

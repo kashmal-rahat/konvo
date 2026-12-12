@@ -311,7 +311,7 @@ A disallowed Origin or disabled voice is refused before accepting (HTTP 403 in t
 
 ### 5.5 Storage — created in V4.1
 
-`SessionLockStore.renew(lease, *, ttl_seconds) -> SessionLease | None` and `VoiceCallStore` with `reserve`, `heartbeat` and `finish` (V4.1).
+`SessionLockStore.renew(lease, *, ttl_seconds=45.0) -> SessionLease | None` and `VoiceCallStore` with `reserve`, `heartbeat` and `finish` (V4.1).
 
 ### 5.6 Settings
 

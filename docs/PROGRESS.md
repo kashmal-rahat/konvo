@@ -23,7 +23,8 @@ Update this file at the end of every milestone session before committing.
 | V2.2 | Part 2: voice agent, `TurnSource` & `VoiceTurnGate` | Complete | `d790e7e` | 2026-12-11 |
 | V2.5 | Part 2: Spike 6 on real Vertex AI | Complete | `5cccb5d` | 2026-12-11 |
 | V3.1 | Part 2: `VoicePipeline` — complete call with fake audio | Complete | `cd5cc17` | 2026-12-11 |
-| V3.2 | Part 2: greeting, filler, silence, time limits & latency | Complete (Level 2 local; CI pending PR) | `a0f8c9a` | 2026-12-11 |
+| V3.2 | Part 2: greeting, filler, silence, time limits & latency | Complete | `4475d08` | 2026-12-11 |
+| V4.1 | Part 2: gateway storage — lease renewal, voice limits & retention purge | Complete (Level 2 local; CI pending PR) | `20d4e10` | 2026-12-11 |
 
 ## Decisions Made During Build
 
@@ -523,6 +524,28 @@ Update this file at the end of every milestone session before committing.
       * `uv run pytest -m "not integration and not eval"`: **1121 passed, 20 deselected** (`1120` passed in sandbox + `1` passed outside sandbox for `test_client_hard_timeout_on_slow_drip_server`); `riverbend_agent` branch coverage **94%**.
       * `make typecheck`: `Success: no issues found in 227 source files`.
       * `make lint`: `uv lock --check` (`Resolved 140 packages`), `ruff check .` (`All checks passed!`), `ruff format --check .` (`289 files already formatted`), `lint-imports` (`Contracts: 7 kept, 0 broken.`), `actionlint`, `eslint .` (all passed).
+* **2026-12-11 (V4.1 complete at Level 2 local — branch `feat/voice-v4-1-gateway-storage`, commit `20d4e10`, not pushed):**
+  * **Lease renewal (`persistence/session_lock.py`):** added `SessionLockStore.renew(lease, *, ttl_seconds=45.0) -> SessionLease | None` to the protocol, `PostgresSessionLockStore` (one autocommitted `UPDATE ... WHERE session_id = :session_id AND owner_id = :owner_id AND expires_at > now() RETURNING expires_at`, never reviving an expired lease), and `InMemorySessionLockStore` (using real `SystemClock`, never a frozen scheduling clock).
+  * **`voice_calls` table, migration `0002`, and grants (`persistence/models.py`, `alembic/versions/0002_voice_calls.py`, `persistence/bootstrap_grants.py`):** added non-PII `VoiceCallRow` ORM model (`call_id` PK, `session_id` indexed, `started_at` `now()` indexed, `last_seen_at` `now()`, `reserved_seconds > 0` check constraint, nullable `used_seconds`), Alembic migration `0002_voice_calls` (from `0001_initial_gateway_schema`), and added `voice_calls` to `build_session_grant_statements` (`GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE chat_sessions, session_locks, voice_calls TO ...`).
+    * **Owner-approved existing test update (2026-12-11):** updated lines 569–573 of `services/conversation_gateway/tests/unit/test_m10_observability_and_engine.py` to match the updated 3-table grant list (`chat_sessions, session_locks, voice_calls`), keeping the 4-statement grant layout intact; no other existing test assertions were edited.
+  * **`VoiceCallStore` & container wiring (`persistence/voice_calls.py`, `persistence/__init__.py`, `http/dependencies.py`):** implemented `VoiceLimits`, `VoiceLimitReached(scope)`, `VoiceCallStore` protocol, shared `_compute_grant`, `PostgresVoiceCallStore` (`pg_advisory_xact_lock` with fixed 64-bit key `0x5242564352535631`, rolling 24-hour DB `now()` window, 60 s crash-staleness rule falling back to `last_seen_at - started_at`, idempotent `finish(connected=True|False)` with rounded-up seconds capped at `reserved_seconds + 30`), and `InMemoryVoiceCallStore` (defaulting to `SystemClock`, optional `clock` for deterministic unit tests). Wired `voice_call_store` onto `GatewayContainer` in both `build_in_memory_container` and `build_postgres_container`.
+  * **Retention purge (`persistence/purge.py`):** updated `purge_expired_sessions` to list all ADK sessions per expired `user_id` via `list_sessions(app_name=..., user_id=session_id)` and delete each one (text + all `voice-*` sessions), then delete `voice_calls`, `session_locks`, and `chat_sessions` last inside a transaction so any failure is retried the next day (F29).
+  * **Tests:** added 12 unit tests in `services/conversation_gateway/tests/unit/test_voice_storage.py` and 5 PostgreSQL 17 Testcontainers integration tests in `services/conversation_gateway/tests/integration/test_postgres_voice_storage.py` covering all 8 V4.1 acceptance criteria.
+  * **Verification (Level 2 local; Python-only, Vitest and Playwright skipped per `AGENTS.md` §5; CI pending PR):**
+    * `uv run pytest -m "not integration and not eval" --cov --cov-report=term-missing`: **1133 passed, 25 deselected** (`1132` passed in sandbox + `1` passed outside sandbox for `test_client_hard_timeout_on_slow_drip_server`); `conversation_gateway` unit-only branch coverage **93%** (`100%` on `bootstrap_grants.py`, `models.py`, `purge.py`; `99%` on `http/dependencies.py`; `90%` on `voice_calls.py`).
+    * `uv run pytest services/conversation_gateway/tests -m "not integration and not eval"` (after final polish): **127 passed, 10 deselected**.
+    * `make typecheck`: `Success: no issues found in 231 source files`.
+    * `make lint`: `uv lock --check` (`Resolved 140 packages`), `ruff check .` (`All checks passed!`), `ruff format --check .` (`293 files already formatted`), `lint-imports` (`Contracts: 7 kept, 0 broken.`), `actionlint`, `eslint .` (all passed).
+    * Offline Alembic DDL verified (`alembic upgrade head --sql`, `alembic downgrade head:0001_initial_gateway_schema --sql`, and `CreateTable(VoiceCallRow.__table__)` byte-identical to migration `0002`).
+    * **Not run locally:** the 5 Testcontainers PostgreSQL 17 integration tests in `test_postgres_voice_storage.py` (and existing Postgres integration suites) were not executed locally because Docker/Colima was not running on this host; full Postgres 17 integration execution and coverage gates run in CI on the PR.
+  * **Review fixes (2026-12-12, on `feat/voice-v4-1-gateway-storage`, `c6f4944`, CI pending PR):**
+    * **Duplicate `call_id` rejection (`persistence/voice_calls.py`, `c6f4944`):** `InMemoryVoiceCallStore.reserve` now raises `sqlalchemy.exc.IntegrityError` (matching `PostgresVoiceCallStore` primary-key failures) without modifying or storing any record when `call_id` already exists; proved by `test_voice_storage.py::test_in_memory_voice_call_store_rejects_duplicate_call_id` (reserve → finish → duplicate reserve raises and preserves `used_seconds`). `VoiceCallStore` protocol and `PostgresVoiceCallStore` unchanged.
+    * **Plan notes (owner-approved):** documented `VoiceLimits` seconds-from-minutes conversion from gateway settings in `docs/plans/voice/V4.2.md` §3 row 7, and updated `docs/plans/voice/README.md` §5.5 to show `renew(lease, *, ttl_seconds=45.0)`.
+    * **Level 2 verification after review fixes (Python-only; Vitest and Playwright skipped per `AGENTS.md` §5; CI pending PR):**
+      * `uv run pytest -m "not integration and not eval" --cov --cov-report=term-missing`: **1134 passed, 25 deselected** (`1133` passed in sandbox + `1` passed outside sandbox for `test_client_hard_timeout_on_slow_drip_server`); `conversation_gateway` unit-only branch coverage **93%** (`91%` on `voice_calls.py`).
+      * `make typecheck`: `Success: no issues found in 231 source files`.
+      * `make lint`: `uv lock --check` (`Resolved 140 packages`), `ruff check .` (`All checks passed!`), `ruff format --check .` (`293 files already formatted`), `lint-imports` (`Contracts: 7 kept, 0 broken.`), `actionlint`, `eslint .` (all passed).
+      * **Postgres integration tests not run locally:** Docker/Colima was not running on this host (`unix:///Users/kashmalrahat/.colima/default/docker.sock` absent), so `test_postgres_voice_storage.py` was not executed locally and remains for CI.
 
 ## Known Issues & Open Blockers
 
@@ -543,4 +566,4 @@ Update this file at the end of every milestone session before committing.
 
 ## Next Step
 
-* **Part 2 (voice):** V1 (`9ef1ff4`), V2.1 (`ae69a78`), V2.2 (`d790e7e`), V2.5 (`5cccb5d`), V3.1 (`cd5cc17`), and V3.2 (verified locally at Level 2 on `feat/voice-v3-2-call-behaviour`, pending PR and CI) are complete. Next: **V4.1** ([docs/plans/voice/V4.1.md](plans/voice/V4.1.md)), gateway storage (lease renewal, call limits, retention).
+* **Part 2 (voice):** V1 (`9ef1ff4`), V2.1 (`ae69a78`), V2.2 (`d790e7e`), V2.5 (`5cccb5d`), V3.1 (`cd5cc17`), V3.2 (`4475d08`), and V4.1 (`20d4e10`, verified locally at Level 2 on `feat/voice-v4-1-gateway-storage`, pending PR and CI) are complete. Next: **V4.2** ([docs/plans/voice/V4.2.md](plans/voice/V4.2.md)), WebSocket route behind `VOICE_ENABLED`.

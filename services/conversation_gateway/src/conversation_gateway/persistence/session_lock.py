@@ -47,6 +47,15 @@ class SessionLockStore(Protocol):
         """Release the lease ONLY if still owned by lease.owner_id."""
         ...
 
+    async def renew(
+        self,
+        lease: SessionLease,
+        *,
+        ttl_seconds: float = 45.0,
+    ) -> SessionLease | None:
+        """Extend an active, still-owned lease; return None if expired or lost."""
+        ...
+
 
 # Always uses PostgreSQL's own now() so frozen CLINIC_CLOCK_OVERRIDE or host clock skew
 # can never prevent a crashed turn's lease from expiring (PLAN §5.5).
@@ -66,6 +75,15 @@ _RELEASE_SQL = text(
     """
     DELETE FROM session_locks
     WHERE session_id = :session_id AND owner_id = :owner_id
+    """
+)
+
+_RENEW_SQL = text(
+    """
+    UPDATE session_locks
+    SET expires_at = now() + make_interval(secs => :ttl_seconds)
+    WHERE session_id = :session_id AND owner_id = :owner_id AND expires_at > now()
+    RETURNING expires_at
     """
 )
 
@@ -138,6 +156,31 @@ class PostgresSessionLockStore:
                 {"session_id": lease.session_id, "owner_id": lease.owner_id},
             )
 
+    async def renew(
+        self,
+        lease: SessionLease,
+        *,
+        ttl_seconds: float = 45.0,
+    ) -> SessionLease | None:
+        """Atomically renew an active lease owned by lease.owner_id, or return None if lost."""
+        async with self._engine.begin() as conn:
+            result = await conn.execute(
+                _RENEW_SQL,
+                {
+                    "session_id": lease.session_id,
+                    "owner_id": lease.owner_id,
+                    "ttl_seconds": float(ttl_seconds),
+                },
+            )
+            row = result.first()
+        if row is None:
+            return None
+        return SessionLease(
+            session_id=lease.session_id,
+            owner_id=lease.owner_id,
+            expires_at=row.expires_at,
+        )
+
 
 class InMemorySessionLockStore:
     """In-memory row-lease store using real wall time (never a frozen scheduling clock)."""
@@ -187,3 +230,22 @@ class InMemorySessionLockStore:
         existing = self._locks.get(lease.session_id)
         if existing is not None and existing.owner_id == lease.owner_id:
             del self._locks[lease.session_id]
+
+    async def renew(
+        self,
+        lease: SessionLease,
+        *,
+        ttl_seconds: float = 45.0,
+    ) -> SessionLease | None:
+        """Extend an active, still-owned in-memory lease; never revive an expired one."""
+        now = self._clock.now()
+        existing = self._locks.get(lease.session_id)
+        if existing is None or existing.owner_id != lease.owner_id or existing.expires_at <= now:
+            return None
+        renewed = SessionLease(
+            session_id=lease.session_id,
+            owner_id=lease.owner_id,
+            expires_at=now + timedelta(seconds=ttl_seconds),
+        )
+        self._locks[lease.session_id] = renewed
+        return renewed
