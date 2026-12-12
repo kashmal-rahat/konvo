@@ -11,6 +11,10 @@ function emitStaticHostPages(): Plugin {
       for (const cssFile of ["demo.css", "embed-test.css"]) {
         copyFileSync(resolve(import.meta.dirname, cssFile), resolve(distDir, cssFile));
       }
+      copyFileSync(
+        resolve(import.meta.dirname, "src/voice/riverbend-voice-capture.js"),
+        resolve(distDir, "riverbend-voice-capture.js")
+      );
       for (const fileName of ["index.html", "embed-test.html"]) {
         const srcPath = resolve(import.meta.dirname, fileName);
         const raw = readFileSync(srcPath, "utf-8");
@@ -32,6 +36,7 @@ export default defineConfig({
       "/v1": {
         target: "http://127.0.0.1:8000",
         changeOrigin: false,
+        ws: true,
       },
       "/health": {
         target: "http://127.0.0.1:8000",
