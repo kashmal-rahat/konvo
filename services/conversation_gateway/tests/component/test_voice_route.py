@@ -1620,16 +1620,87 @@ async def test_cleanup_runs_each_step_even_when_prior_step_fails() -> None:
 
 
 @pytest.mark.unit
-async def test_server_shutdown_drains_active_call_and_delivers_late_outcome() -> None:
-    """V4.2 §5: Runtime shutdown calls request_end, delivers late outcome, and releases all."""
+async def test_uvicorn_1012_disconnect_during_write_completes_write_and_releases_all() -> None:
+    """Real uvicorn shutdown order: 1012 disconnect mid-write finishes write and releases all."""
     clock = FixedClock(FROZEN_NOW)
     api_client, _ = _make_scheduling_client(clock)
+    lock_store = InMemorySessionLockStore()
+    finish_calls: list[tuple[str, bool]] = []
+
+    class _SpyVoiceStore(InMemoryVoiceCallStore):
+        async def finish(self, call_id: str, *, connected: bool) -> None:
+            finish_calls.append((call_id, connected))
+            await super().finish(call_id, connected=connected)
+
+    voice_store = _SpyVoiceStore(clock=clock)
+    write_completed = {"done": False}
     outcome = {
         "status": "succeeded",
         "action_type": "book",
         "confirmation_code": "8PR5N3YE",
         "appointment_id": "01930000-0000-7000-8000-000000000101",
-        "message": "Booked during shutdown.",
+        "message": "Booked during uvicorn shutdown.",
+    }
+    factory = _FakePipelineFactory(
+        pipeline_factory=lambda call: _FakeVoicePipeline(
+            call=call,
+            end_delay_seconds=0.05,
+            late_outcome_on_end=outcome,
+            on_end_complete=lambda: write_completed.__setitem__("done", True),
+        )
+    )
+    settings = _make_voice_settings()
+    container = build_in_memory_container(
+        settings=settings,
+        clock=clock,
+        api_client=api_client,
+        model=_SilentSpyLlm(model="spy"),
+        lock_store=lock_store,
+        voice_call_store=voice_store,
+        classifier=NoopSafetyClassifier(),
+        model_armor=NoopModelArmorScreener(),
+        voice_pipeline_factory=factory,
+    )
+    app = create_app(settings, container=container)
+    cookie = await _create_session_cookie(app)
+
+    with structlog.testing.capture_logs() as logs:
+        ws = _AsgiWsClient(app, headers={"Origin": ORIGIN, "Cookie": cookie})
+        await ws.connect()
+        assert (await ws.recv_json())["type"] == "ready"
+        # Simulate uvicorn closing open WebSockets with 1012 before lifespan shutdown.
+        await ws.disconnect(code=1012)
+        await ws.wait_done(timeout=5.0)
+        await container.close()
+
+    assert write_completed["done"] is True
+    assert factory.pipelines[0].end_reasons == [EndReason.DISCONNECTED]
+    assert container.voice_runtime is not None
+    assert container.voice_runtime.open_calls == 0
+    assert lock_store.active_lock_count() == 0
+    call_id = factory.calls[0].call_id
+    assert finish_calls == [(call_id, True)]
+    assert voice_store._calls[call_id].used_seconds is not None
+
+    result_logs = [e for e in logs if e.get("event") == "voice_call_result"]
+    assert len(result_logs) == 1
+    assert result_logs[0]["result"] == "disconnected"
+    assert result_logs[0]["reason"] == "disconnected"
+    await api_client.aclose()
+
+
+@pytest.mark.unit
+async def test_aclose_safety_net_drains_open_call_without_counting_as_error() -> None:
+    """Safety net: aclose() drains any call still open at lifespan shutdown without error result."""
+    clock = FixedClock(FROZEN_NOW)
+    api_client, _ = _make_scheduling_client(clock)
+    lock_store = InMemorySessionLockStore()
+    outcome = {
+        "status": "succeeded",
+        "action_type": "book",
+        "confirmation_code": "8PR5N3YE",
+        "appointment_id": "01930000-0000-7000-8000-000000000101",
+        "message": "Booked during shutdown safety net.",
     }
     factory = _FakePipelineFactory(
         pipeline_factory=lambda call: _FakeVoicePipeline(
@@ -1644,6 +1715,7 @@ async def test_server_shutdown_drains_active_call_and_delivers_late_outcome() ->
         clock=clock,
         api_client=api_client,
         model=_SilentSpyLlm(model="spy"),
+        lock_store=lock_store,
         classifier=NoopSafetyClassifier(),
         model_armor=NoopModelArmorScreener(),
         voice_pipeline_factory=factory,
@@ -1651,19 +1723,28 @@ async def test_server_shutdown_drains_active_call_and_delivers_late_outcome() ->
     app = create_app(settings, container=container)
     cookie = await _create_session_cookie(app)
 
-    ws = _AsgiWsClient(app, headers={"Origin": ORIGIN, "Cookie": cookie})
-    await ws.connect()
-    assert (await ws.recv_json())["type"] == "ready"
+    with structlog.testing.capture_logs() as logs:
+        ws = _AsgiWsClient(app, headers={"Origin": ORIGIN, "Cookie": cookie})
+        await ws.connect()
+        assert (await ws.recv_json())["type"] == "ready"
 
-    assert container.voice_runtime is not None
-    shutdown_task = asyncio.create_task(container.close())
-    frames, close_code = await ws.drain_until_close(timeout=5.0)
-    await asyncio.wait_for(shutdown_task, timeout=5.0)
+        assert container.voice_runtime is not None
+        shutdown_task = asyncio.create_task(container.close())
+        frames, close_code = await ws.drain_until_close(timeout=5.0)
+        await asyncio.wait_for(shutdown_task, timeout=5.0)
 
-    assert close_code == 1011
+    assert close_code == 1012
     json_frames = [json.loads(f["text"]) for f in frames if f.get("text")]
     assert any(m.get("type") == "outcome" and m.get("outcome") == outcome for m in json_frames)
+    assert factory.pipelines[0].end_reasons == [EndReason.DISCONNECTED]
     assert container.voice_runtime.open_calls == 0
+    assert lock_store.active_lock_count() == 0
+
+    result_logs = [e for e in logs if e.get("event") == "voice_call_result"]
+    assert len(result_logs) == 1
+    assert result_logs[0]["result"] != "error"
+    assert result_logs[0]["result"] == "disconnected"
+    assert result_logs[0]["reason"] == "disconnected"
     await api_client.aclose()
 
 

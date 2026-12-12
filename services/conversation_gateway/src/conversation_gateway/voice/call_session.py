@@ -17,6 +17,7 @@ from conversation_gateway.persistence.voice_calls import VoiceCallStore
 from conversation_gateway.voice.protocol import (
     WS_CLOSE_INVALID_MESSAGE,
     WS_CLOSE_NORMAL,
+    WS_CLOSE_SERVICE_RESTART,
     WS_CLOSE_SESSION_EXPIRED,
     WS_CLOSE_UNAVAILABLE,
     AudioRateLimiter,
@@ -68,6 +69,7 @@ def _close_outcome_for_call(
     final_reason: EndReason | None,
     *,
     protocol_error: bool,
+    shutdown_requested: bool = False,
 ) -> tuple[int, tuple[str, str] | None]:
     """Select final WebSocket close code and optional error payload."""
     if protocol_error:
@@ -85,6 +87,8 @@ def _close_outcome_for_call(
             "voice_unavailable",
             "Voice isn't available right now. Please type instead.",
         )
+    if shutdown_requested:
+        return WS_CLOSE_SERVICE_RESTART, None
     return WS_CLOSE_NORMAL, None
 
 
@@ -142,14 +146,16 @@ class VoiceCallSession:
         self._socket_writable: bool = True
         self._slow_client: bool = False
         self._protocol_error: bool = False
+        self._shutdown_requested: bool = False
         self._end_requested = asyncio.Event()
         self._end_triggered_at: float | None = None
         self._final_reason: EndReason | None = None
         self._finished_event = asyncio.Event()
 
     def request_shutdown(self) -> None:
-        """Initiate graceful shutdown (called on gateway lifespan teardown)."""
-        self._trigger_end(EndReason.ERROR)
+        """Initiate graceful non-error shutdown safety net on gateway lifespan teardown."""
+        self._shutdown_requested = True
+        self._trigger_end(EndReason.DISCONNECTED)
 
     async def wait_finished(self) -> None:
         """Wait until the session has finished draining and releasing resources."""
@@ -436,6 +442,7 @@ class VoiceCallSession:
         close_code, error_info = _close_outcome_for_call(
             self._final_reason,
             protocol_error=self._protocol_error,
+            shutdown_requested=self._shutdown_requested,
         )
         with contextlib.suppress(WebSocketDisconnect, RuntimeError, OSError, TimeoutError):
             async with asyncio.timeout(self._send_timeout_seconds):
