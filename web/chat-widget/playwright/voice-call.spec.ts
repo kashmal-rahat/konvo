@@ -237,9 +237,16 @@ test.describe("Riverbend Voice Call Screen — Browser E2E (V5.2)", () => {
     await expect(callView).toBeVisible();
     await expect(endCallBtn).toBeFocused();
 
-    // AC 4: composer is gone, quick-start tiles are disabled, and chat-log is NOT a live region
+    // AC 4: composer is gone; quick-start tiles are disabled while welcome is still mounted
+    // (and unmounted once the greeting caption arrives); chat-log is NOT a live region.
     await expect(widget.locator('[data-testid="chat-input"]')).toBeHidden();
-    await expect(firstQuickTile).toBeDisabled();
+    await expect
+      .poll(async () =>
+        widget
+          .locator('[data-testid="quick-start-tile"]')
+          .evaluateAll((els) => els.every((el) => (el as HTMLButtonElement).disabled))
+      )
+      .toBe(true);
     const chatLog = widget.locator('[data-testid="chat-log"]');
     await expect(chatLog).toHaveAttribute("aria-live", "off");
     await expect(chatLog).not.toHaveAttribute("role", "log");
