@@ -631,4 +631,176 @@ describe("voice call view helpers & widget integration (V5.2)", () => {
       "Chat Ended"
     );
   });
+
+  it('renders no outcome card for typed or Confirm-button unknown outcomes, but renders "Not yet confirmed" for a voice unknown outcome (AC 7)', async () => {
+    const w = await mountWidgetWithVoice({ voiceEnabled: true });
+
+    // 1. Typed turn returning status: "unknown" -> NO outcome card (matches Part 1 main)
+    fetchMock.mockImplementationOnce(() =>
+      Promise.resolve(
+        sseResponse([
+          { event: "token", data: { text: "Please check your appointment status before booking again." } },
+          {
+            event: "done",
+            data: {
+              degraded: false,
+              pending_active: false,
+              outcome: {
+                status: "unknown",
+                action_type: "book",
+                message: "Please check your appointment status before booking again.",
+              },
+            },
+          },
+        ])
+      )
+    );
+
+    const input = w.shadowRoot!.querySelector<HTMLTextAreaElement>('[data-testid="chat-input"]')!;
+    input.value = "Yes";
+    input.dispatchEvent(new Event("input"));
+    await w.updateComplete;
+    w.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="send-btn"]')!.click();
+    await flush(w);
+
+    expect(w.shadowRoot!.querySelectorAll('[data-testid="outcome-card"]').length).toBe(0);
+
+    // 2. Confirm button returning status: "unknown" -> NO outcome card (matches Part 1 main)
+    fetchMock.mockImplementationOnce(() =>
+      Promise.resolve(
+        sseResponse([
+          { event: "token", data: { text: "Ready to confirm." } },
+          {
+            event: "pending_action",
+            data: {
+              pending_action_id: "pa-confirm-unknown",
+              action_type: "book",
+              readback: "Book Follow-up Visit.",
+              expires_at: "2026-12-01T16:15:00Z",
+            },
+          },
+          { event: "done", data: { degraded: false, pending_active: true } },
+        ])
+      )
+    );
+
+    input.value = "Book";
+    input.dispatchEvent(new Event("input"));
+    await w.updateComplete;
+    w.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="send-btn"]')!.click();
+    await flush(w);
+
+    fetchMock.mockImplementationOnce(() =>
+      Promise.resolve(
+        sseResponse([
+          { event: "token", data: { text: "Your booking status could not be confirmed yet." } },
+          {
+            event: "done",
+            data: {
+              degraded: false,
+              pending_active: false,
+              outcome: {
+                status: "unknown",
+                action_type: "book",
+                message: "Your booking status could not be confirmed yet.",
+              },
+            },
+          },
+        ])
+      )
+    );
+
+    w.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="confirm-action-btn"]')!.click();
+    await flush(w);
+
+    expect(w.shadowRoot!.querySelectorAll('[data-testid="outcome-card"]').length).toBe(0);
+
+    // 3. Voice unknown outcome -> renders "Not yet confirmed" card
+    w.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="start-voice-btn"]')!.click();
+    await flush(w);
+    fakeClient.emitStatus({ status: "live", max_seconds: 600 });
+    await flush(w);
+
+    fakeClient.emitOutcome({
+      status: "unknown",
+      action_type: "book",
+      message: "Your request was submitted, please check your status.",
+    });
+    await flush(w);
+
+    const cards = w.shadowRoot!.querySelectorAll('[data-testid="outcome-card"]');
+    expect(cards.length).toBe(1);
+    expect(cards[0]!.textContent).toContain("Not yet confirmed");
+    expect(cards[0]!.textContent.toLowerCase()).not.toContain("failed");
+  });
+
+  it("disables slot pills during a voice call and re-enables them after the call ends", async () => {
+    const w = await mountWidgetWithVoice({ voiceEnabled: true });
+
+    fetchMock.mockImplementationOnce(() =>
+      Promise.resolve(
+        sseResponse([
+          {
+            event: "slots",
+            data: {
+              type_id: "follow-up",
+              time_zone: "America/Denver",
+              days: [],
+              next_cursor: "cursor:v1:more",
+              slots: [
+                {
+                  slot_id: "slot:v1:pill-1",
+                  type_id: "follow-up",
+                  starts_at: "2026-12-01T10:00:00-07:00",
+                  ends_at: "2026-12-01T10:30:00-07:00",
+                  duration_minutes: 30,
+                  display_label: "Tue Dec 1, 2026, 10:00 AM MST",
+                },
+              ],
+            },
+          },
+          { event: "token", data: { text: "Here are open times." } },
+          { event: "done", data: { degraded: false, pending_active: false } },
+        ])
+      )
+    );
+
+    const input = w.shadowRoot!.querySelector<HTMLTextAreaElement>('[data-testid="chat-input"]')!;
+    input.value = "Show times";
+    input.dispatchEvent(new Event("input"));
+    await w.updateComplete;
+    w.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="send-btn"]')!.click();
+    await flush(w);
+
+    expect(
+      w.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="slot-card"]')!.disabled
+    ).toBe(false);
+    expect(
+      w.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="more-times-btn"]')!.disabled
+    ).toBe(false);
+
+    // During voice call -> disabled
+    w.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="start-voice-btn"]')!.click();
+    await flush(w);
+    fakeClient.emitStatus({ status: "live", max_seconds: 600 });
+    await flush(w);
+
+    expect(
+      w.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="slot-card"]')!.disabled
+    ).toBe(true);
+    expect(
+      w.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="more-times-btn"]')!.disabled
+    ).toBe(true);
+
+    // After voice call ends -> enabled again
+    fakeClient.emitStatus({ status: "ended" });
+    await flush(w);
+
+    expect(
+      w.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="slot-card"]')!.disabled
+    ).toBe(false);
+    expect(
+      w.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="more-times-btn"]')!.disabled
+    ).toBe(false);
+  });
 });

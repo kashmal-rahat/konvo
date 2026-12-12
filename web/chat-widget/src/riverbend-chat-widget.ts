@@ -746,7 +746,7 @@ export class RiverbendChatWidget extends LitElement {
   }
 
   private handleSelectSlot(messageId: string, slot: AppointmentSlot): void {
-    if (this.isStreaming || this.sessionEnded || this.sessionExpired || this.isVoiceCallActive) {
+    if (this.slotsDisabled) {
       return;
     }
     this.messages = this.messages.map((m) =>
@@ -955,8 +955,11 @@ export class RiverbendChatWidget extends LitElement {
     void this.sendText(this.draftText);
   }
 
-  private renderOutcomeCard(outcome: ActionOutcomePayload): TemplateResult | typeof nothing {
-    if (outcome.status === "unknown") {
+  private renderOutcomeCard(
+    outcome: ActionOutcomePayload,
+    isVoice = false
+  ): TemplateResult | typeof nothing {
+    if (outcome.status === "unknown" && isVoice) {
       return html`
         <div
           class="outcome-card outcome-card-unknown"
@@ -1023,7 +1026,7 @@ export class RiverbendChatWidget extends LitElement {
     // (with the chosen pill highlighted) but not selectable.
     const isStale =
       message.id !== this.latestSlotsMessageId || this.pendingAction !== null;
-    const disabled = this.composerDisabled || isStale;
+    const disabled = this.slotsDisabled || isStale;
     const groups = groupSlotsByDay(
       message.slots,
       message.slotsTimeZone ?? DEFAULT_CLINIC_TIME_ZONE
@@ -1096,13 +1099,12 @@ export class RiverbendChatWidget extends LitElement {
       `;
     }
     const senderLabel = message.role === "user" ? "You" : "Scheduling Assistant";
-    const renderAssistantBody = message.role === "assistant" && message.source !== "voice";
+    const isVoice = message.source === "voice";
+    const renderAssistantBody = message.role === "assistant" && !isVoice;
     return html`
       <div class="message-row ${message.role}" data-testid="message-${message.role}">
         <span class="message-sender sr-only">${senderLabel}</span>
-        ${message.source === "voice"
-          ? html`<span class="voice-badge" data-testid="voice-badge">Voice</span>`
-          : nothing}
+        ${isVoice ? html`<span class="voice-badge" data-testid="voice-badge">Voice</span>` : nothing}
         ${message.text
           ? renderAssistantBody
             ? html`<div class="message-bubble">${renderSafeMarkdown(message.text)}</div>`
@@ -1127,7 +1129,7 @@ export class RiverbendChatWidget extends LitElement {
               </div>
             `
           : nothing}
-        ${message.outcome ? this.renderOutcomeCard(message.outcome) : nothing}
+        ${message.outcome ? this.renderOutcomeCard(message.outcome, isVoice) : nothing}
       </div>
     `;
   }
@@ -1296,6 +1298,15 @@ export class RiverbendChatWidget extends LitElement {
   private get canEndChat(): boolean {
     return (
       !this.sessionEnded && !this.sessionExpired && !this.isInitializing && !this.accessCodeRequired
+    );
+  }
+
+  private get slotsDisabled(): boolean {
+    return (
+      this.isStreaming ||
+      this.sessionEnded ||
+      this.sessionExpired ||
+      this.isVoiceCallActive
     );
   }
 
