@@ -138,7 +138,13 @@ export class VoiceCallClient extends EventTarget {
   }
 
   end(): void {
-    if (this._status === "idle" || this._status === "ended" || this._status === "ending") {
+    if (this._status === "idle" || this._status === "ended") {
+      return;
+    }
+
+    if (this._status === "ending") {
+      this.stopMic();
+      this.startEndWaitTimer();
       return;
     }
 
@@ -146,10 +152,7 @@ export class VoiceCallClient extends EventTarget {
       this.stopMic();
       this.setStatus({ status: "ending", reason: "caller_ended" });
       this.sendJson({ type: "end" });
-      this.endWaitTimer = setTimeout(() => {
-        this.endWaitTimer = null;
-        this.abortAndTeardown(true);
-      }, this.endWaitMs);
+      this.startEndWaitTimer();
       return;
     }
 
@@ -250,10 +253,7 @@ export class VoiceCallClient extends EventTarget {
       return;
     }
     this.emitError({ code: "mic_failed", message: micErrorMessage("mic_failed") });
-    if (this.ws?.readyState === WS_OPEN) {
-      this.sendJson({ type: "end" });
-    }
-    this.abortAndTeardown(true);
+    this.end();
   }
 
   private handleSocketMessage(data: unknown): void {
@@ -295,6 +295,9 @@ export class VoiceCallClient extends EventTarget {
       case "ending":
         if (this._status === "connecting" || this._status === "live") {
           this.setStatus({ status: "ending", reason: msg.reason });
+        }
+        if (this._status !== "ended") {
+          this.startEndWaitTimer();
         }
         return true;
       case "error":
@@ -373,6 +376,16 @@ export class VoiceCallClient extends EventTarget {
       return null;
     }
     return new globalThis.AudioContext();
+  }
+
+  private startEndWaitTimer(): void {
+    if (this.endWaitTimer !== null) {
+      return;
+    }
+    this.endWaitTimer = setTimeout(() => {
+      this.endWaitTimer = null;
+      this.abortAndTeardown(true);
+    }, this.endWaitMs);
   }
 
   private stopMic(): void {

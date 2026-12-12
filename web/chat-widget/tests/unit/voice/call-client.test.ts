@@ -394,18 +394,37 @@ describe("VoiceCallClient (AC 4, AC 5, AC 6)", () => {
     expect(rig1.worklets[0]!.disconnected).toBe(true);
     expect(rig1.events.at(-1)).toEqual({ type: "status", detail: { status: "ended" } });
 
-    // 2. Mic track ends mid-call -> mic_failed + full cleanup
+    // 2. Mic track ends mid-call -> mic_failed, sends end, receives late outcome, closes cleanly
     const rig2 = createRig();
     await rig2.client.start();
     rig2.sockets[0]!.simulateOpen();
     rig2.sockets[0]!.simulateJson({ type: "ready", max_seconds: 600 });
     rig2.tracks[0]!.simulateEnded();
 
-    expect(rig2.events.find((e) => e.type === "error")?.detail).toMatchObject({
-      code: "mic_failed",
+    expect(rig2.events.filter((e) => e.type === "error")).toEqual([
+      {
+        type: "error",
+        detail: expect.objectContaining({ code: "mic_failed" }),
+      },
+    ]);
+    expect(rig2.sockets[0]!.sentText.map((t): unknown => JSON.parse(t))).toContainEqual({
+      type: "end",
     });
-    expect(rig2.sockets[0]!.sentText.map((t): unknown => JSON.parse(t))).toContainEqual({ type: "end" });
-    expect(rig2.sockets[0]!.closeCalls).toHaveLength(1);
+    expect(rig2.client.status).toBe("ending");
+    expect(rig2.sockets[0]!.closeCalls).toHaveLength(0);
+    expect(rig2.contexts[0]!.closeCount).toBe(0);
+
+    rig2.sockets[0]!.simulateJson({
+      type: "outcome",
+      outcome: { status: "succeeded", confirmation_code: "MIC99999", message: "Booked" },
+    });
+    expect(rig2.events.find((e) => e.type === "outcome")?.detail).toMatchObject({
+      outcome: { confirmation_code: "MIC99999" },
+    });
+
+    rig2.sockets[0]!.simulateClose(1000);
+    expect(rig2.tracks[0]!.stop).toHaveBeenCalledTimes(1);
+    expect(rig2.worklets[0]!.disconnected).toBe(true);
     expect(rig2.contexts[0]!.closeCount).toBe(1);
     expect(rig2.events.at(-1)).toEqual({ type: "status", detail: { status: "ended" } });
 
@@ -450,5 +469,139 @@ describe("VoiceCallClient (AC 4, AC 5, AC 6)", () => {
     rig4.sockets[1]!.simulateJson({ type: "ready", max_seconds: 600 });
     expect(rig4.client.status).toBe("live");
     rig4.sockets[1]!.simulateClose(1000);
+  });
+
+  it("tears down after 15 s when server sends ending and no close arrives", async () => {
+    const rig = createRig();
+    await rig.client.start();
+    const ws = rig.sockets[0]!;
+    ws.simulateOpen();
+    ws.simulateJson({ type: "ready", max_seconds: 600 });
+
+    ws.simulateJson({ type: "ending", reason: "silence" });
+    expect(rig.client.status).toBe("ending");
+
+    vi.advanceTimersByTime(14_999);
+    expect(rig.tracks[0]!.stop).toHaveBeenCalledTimes(0);
+    expect(ws.closeCalls).toHaveLength(0);
+    expect(rig.contexts[0]!.closeCount).toBe(0);
+
+    vi.advanceTimersByTime(1);
+    expect(rig.tracks[0]!.stop).toHaveBeenCalledTimes(1);
+    expect(ws.closeCalls).toHaveLength(1);
+    expect(rig.contexts[0]!.closeCount).toBe(1);
+    expect(rig.events.at(-1)).toEqual({ type: "status", detail: { status: "ended" } });
+  });
+
+  it("end() during server-started ending stops mic immediately without sending end and tears down on close or at 15 s", async () => {
+    // Close path
+    const rig1 = createRig();
+    await rig1.client.start();
+    const ws1 = rig1.sockets[0]!;
+    ws1.simulateOpen();
+    ws1.simulateJson({ type: "ready", max_seconds: 600 });
+
+    ws1.simulateJson({ type: "ending", reason: "time_limit" });
+    expect(rig1.tracks[0]!.stop).toHaveBeenCalledTimes(0);
+
+    rig1.client.end();
+    rig1.client.end(); // repeated call stays harmless
+    expect(rig1.tracks[0]!.stop).toHaveBeenCalledTimes(1);
+    expect(ws1.sentText).toEqual([]);
+    expect(rig1.client.status).toBe("ending");
+
+    ws1.simulateClose(1000);
+    expect(rig1.contexts[0]!.closeCount).toBe(1);
+    expect(rig1.events.at(-1)).toEqual({ type: "status", detail: { status: "ended" } });
+
+    // Timeout path: server never closes after end() during server-started ending
+    const rig2 = createRig();
+    await rig2.client.start();
+    const ws2 = rig2.sockets[0]!;
+    ws2.simulateOpen();
+    ws2.simulateJson({ type: "ready", max_seconds: 600 });
+
+    ws2.simulateJson({ type: "ending", reason: "time_limit" });
+    vi.advanceTimersByTime(5_000);
+    rig2.client.end();
+    expect(rig2.tracks[0]!.stop).toHaveBeenCalledTimes(1);
+    expect(ws2.sentText).toEqual([]);
+
+    vi.advanceTimersByTime(9_999);
+    expect(ws2.closeCalls).toHaveLength(0);
+    expect(rig2.contexts[0]!.closeCount).toBe(0);
+
+    vi.advanceTimersByTime(1);
+    expect(ws2.closeCalls).toHaveLength(1);
+    expect(rig2.contexts[0]!.closeCount).toBe(1);
+    expect(rig2.events.at(-1)).toEqual({ type: "status", detail: { status: "ended" } });
+  });
+
+  it("keeps playing closing reply audio and sending playback_done during server ending", async () => {
+    const rig = createRig({ outputLatency: 0 });
+    await rig.client.start();
+    const ws = rig.sockets[0]!;
+    const ctx = rig.contexts[0]!;
+    ws.simulateOpen();
+    ws.simulateJson({ type: "ready", max_seconds: 600 });
+
+    ws.simulateJson({ type: "ending", reason: "silence" });
+    expect(rig.client.status).toBe("ending");
+
+    // Closing phrase arrives while in ending state
+    ctx.currentTime = 1.0;
+    ws.simulateBinary(encodeAudioDownFrame(4, makePcm16Silence(2400)));
+    ws.simulateJson({ type: "reply_end", reply_id: 4 });
+    expect(ctx.scheduledSources).toHaveLength(1);
+
+    ctx.currentTime = 1.25;
+    ctx.scheduledSources[0]!.triggerEnded();
+    expect(ws.sentText.map((t): unknown => JSON.parse(t))).toEqual([
+      { type: "playback_done", reply_id: 4 },
+    ]);
+
+    ws.simulateClose(1000);
+    expect(rig.contexts[0]!.closeCount).toBe(1);
+  });
+
+  it("when mic track ends mid-call, waits up to 15 s for late outcome/close and tears down immediately if still connecting", async () => {
+    // 1. Mid-call track ended with no server close -> tears down at 15 s
+    const rig1 = createRig();
+    await rig1.client.start();
+    const ws1 = rig1.sockets[0]!;
+    ws1.simulateOpen();
+    ws1.simulateJson({ type: "ready", max_seconds: 600 });
+
+    rig1.tracks[0]!.simulateEnded();
+    expect(rig1.events.filter((e) => e.type === "error")).toHaveLength(1);
+    expect(ws1.sentText.map((t): unknown => JSON.parse(t))).toEqual([{ type: "end" }]);
+    expect(rig1.client.status).toBe("ending");
+
+    vi.advanceTimersByTime(14_999);
+    expect(ws1.closeCalls).toHaveLength(0);
+    expect(rig1.contexts[0]!.closeCount).toBe(0);
+
+    vi.advanceTimersByTime(1);
+    expect(ws1.closeCalls).toHaveLength(1);
+    expect(rig1.contexts[0]!.closeCount).toBe(1);
+    expect(rig1.events.at(-1)).toEqual({ type: "status", detail: { status: "ended" } });
+
+    // 2. Track ends while socket is still CONNECTING (not open yet) -> immediate teardown
+    const rig2 = createRig();
+    await rig2.client.start();
+    const ws2 = rig2.sockets[0]!;
+    // Socket has not opened yet (readyState === CONNECTING)
+    rig2.tracks[0]!.simulateEnded();
+
+    expect(rig2.events.filter((e) => e.type === "error")).toEqual([
+      {
+        type: "error",
+        detail: expect.objectContaining({ code: "mic_failed" }),
+      },
+    ]);
+    expect(ws2.sentText).toEqual([]);
+    expect(ws2.closeCalls).toHaveLength(1);
+    expect(rig2.contexts[0]!.closeCount).toBe(1);
+    expect(rig2.events.at(-1)).toEqual({ type: "status", detail: { status: "ended" } });
   });
 });
