@@ -6,6 +6,8 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
+import structlog
+from google.adk.live import LiveEgress, LiveIngress
 from google.adk.models.base_llm import BaseLlm
 from google.adk.sessions import BaseSessionService, DatabaseSessionService, InMemorySessionService
 from sqlalchemy import text
@@ -42,12 +44,16 @@ from conversation_gateway.security.credentials import CredentialChecker
 from conversation_gateway.security.hashing import GatewayHasher
 from conversation_gateway.security.rate_limit import InMemoryRateLimiter
 from conversation_gateway.stub_llm import StubChatLlm
+from conversation_gateway.voice.runtime import VoiceRouteTiming, VoiceRuntime
 from riverbend_agent.agent import build_agent
 from riverbend_agent.client import SchedulingApiClient
 from riverbend_agent.clock import Clock, FixedClock, SystemClock
 from riverbend_agent.pending import PendingActionSealer
 from riverbend_agent.policy.screening import ModelArmorScreener, SafetyClassifier
+from riverbend_agent.voice import VoicePipelineFactory
 from riverbend_contracts import Channel
+
+logger = structlog.get_logger(__name__)
 
 
 @dataclass(slots=True)
@@ -73,9 +79,12 @@ class GatewayContainer:
     credential_checker: CredentialChecker | None
     db_health_check: Callable[[], Awaitable[bool]]
     db_handle: DatabaseEngineHandle | None = None
+    voice_runtime: VoiceRuntime | None = None
 
     async def close(self) -> None:
-        """Dispose owned clients, session service, database pool, and Cloud SQL connector."""
+        """Dispose active voice calls, owned clients, database pool, and Cloud SQL connector."""
+        if self.voice_runtime is not None:
+            await self.voice_runtime.aclose()
         if self.owns_api_client:
             await self.api_client.aclose()
         if self.db_handle is not None:
@@ -107,6 +116,11 @@ def _wire_container(
     access_code_monotonic_fn: Callable[[], float] | None = None,
     credential_checker: CredentialChecker | None = None,
     db_handle: DatabaseEngineHandle | None = None,
+    voice_stt: LiveIngress | None = None,
+    voice_tts: LiveEgress | None = None,
+    voice_model: BaseLlm | None = None,
+    voice_pipeline_factory: VoicePipelineFactory | None = None,
+    voice_timing: VoiceRouteTiming | None = None,
 ) -> GatewayContainer:
     agent_settings = settings.to_agent_settings()
     owns_client = api_client is None
@@ -155,6 +169,30 @@ def _wire_container(
         monotonic_fn=access_code_monotonic_fn or time.monotonic,
     )
 
+    voice_runtime: VoiceRuntime | None = None
+    if settings.voice_enabled:
+        try:
+            voice_runtime = VoiceRuntime.build(
+                settings=settings,
+                api_client=resolved_client,
+                clock=clock,
+                session_service=session_service,
+                seed_data=degraded_responder.seed_data,
+                stt=voice_stt,
+                tts=voice_tts,
+                model=voice_model,
+                classifier=classifier,
+                model_armor=model_armor,
+                pipeline_factory=voice_pipeline_factory,
+                timing=voice_timing,
+            )
+        except Exception as exc:
+            logger.warning(
+                "voice_runtime_init_failed",
+                error_type=type(exc).__name__,
+            )
+            voice_runtime = None
+
     return GatewayContainer(
         settings=settings,
         clock=clock,
@@ -181,6 +219,7 @@ def _wire_container(
         credential_checker=credential_checker,
         db_health_check=db_health_check,
         db_handle=db_handle,
+        voice_runtime=voice_runtime,
     )
 
 
@@ -199,6 +238,11 @@ def build_in_memory_container(
     access_code_monotonic_fn: Callable[[], float] | None = None,
     credential_checker: CredentialChecker | None = None,
     db_health_check: Callable[[], Awaitable[bool]] | None = None,
+    voice_stt: LiveIngress | None = None,
+    voice_tts: LiveEgress | None = None,
+    voice_model: BaseLlm | None = None,
+    voice_pipeline_factory: VoicePipelineFactory | None = None,
+    voice_timing: VoiceRouteTiming | None = None,
 ) -> GatewayContainer:
     """Build an in-memory GatewayContainer for fast unit/component testing."""
     resolved_clock = _resolve_clock(settings, clock)
@@ -220,6 +264,11 @@ def build_in_memory_container(
         model_armor=model_armor,
         access_code_monotonic_fn=access_code_monotonic_fn,
         credential_checker=credential_checker,
+        voice_stt=voice_stt,
+        voice_tts=voice_tts,
+        voice_model=voice_model,
+        voice_pipeline_factory=voice_pipeline_factory,
+        voice_timing=voice_timing,
     )
 
 
@@ -233,6 +282,11 @@ async def build_postgres_container(
     model_armor: ModelArmorScreener | None = None,
     access_code_monotonic_fn: Callable[[], float] | None = None,
     credential_checker: CredentialChecker | None = None,
+    voice_stt: LiveIngress | None = None,
+    voice_tts: LiveEgress | None = None,
+    voice_model: BaseLlm | None = None,
+    voice_pipeline_factory: VoicePipelineFactory | None = None,
+    voice_timing: VoiceRouteTiming | None = None,
 ) -> GatewayContainer:
     """Build a PostgreSQL 17-backed GatewayContainer using DatabaseSessionService(db_engine=...)."""
     resolved_clock = _resolve_clock(settings, clock)
@@ -272,6 +326,11 @@ async def build_postgres_container(
             access_code_monotonic_fn=access_code_monotonic_fn,
             credential_checker=credential_checker,
             db_handle=db_handle,
+            voice_stt=voice_stt,
+            voice_tts=voice_tts,
+            voice_model=voice_model,
+            voice_pipeline_factory=voice_pipeline_factory,
+            voice_timing=voice_timing,
         )
     except Exception:
         await db_handle.dispose()

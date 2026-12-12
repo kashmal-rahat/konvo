@@ -48,6 +48,11 @@ def validate_startup_guards(
                 False,
                 "LLM_MODE=stub is forbidden outside explicit APP_ENV=local or on Cloud Run.",
             )
+        if settings.voice_enabled:
+            return (
+                False,
+                "VOICE_ENABLED=true is not allowed with LLM_MODE=stub.",
+            )
         return True, None
 
     if outside_local:

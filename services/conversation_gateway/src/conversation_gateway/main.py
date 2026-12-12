@@ -52,6 +52,8 @@ def main() -> None:
         port=settings.port,
         log_config=log_config,
         access_log=True,
+        ws_max_size=8192,
+        ws_per_message_deflate=False,
     )
 
 

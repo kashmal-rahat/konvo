@@ -35,6 +35,11 @@ class DegradedResponder:
         return cls(SeedData.model_validate(raw))
 
     @property
+    def seed_data(self) -> SeedData:
+        """Validated hospital seed data loaded for degraded mode and STT vocabulary."""
+        return self._seed
+
+    @property
     def clinic_phone(self) -> str:
         """Clinic phone number from seed data."""
         return self._seed.hospital.phone

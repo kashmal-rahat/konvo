@@ -217,3 +217,133 @@ def test_gateway_settings_project_priority_paygo_and_capacity_open_seconds(
     monkeypatch.setenv("SCREENING_HEDGE_AFTER_SECONDS", "3.0")
     with pytest.raises(ValidationError, match="SCREENING_HEDGE_AFTER_SECONDS"):
         GatewaySettings()
+
+
+@pytest.mark.unit
+def test_voice_settings_defaults_and_agent_projection() -> None:
+    """V4.2: GatewaySettings exposes §5.6 voice settings and projects agent ones."""
+    kwargs = _prod_base_kwargs()
+    settings = GatewaySettings(**kwargs)  # type: ignore[arg-type]
+    assert settings.voice_enabled is False
+    assert settings.voice_max_call_seconds == 600
+    assert settings.voice_max_calls_per_instance == 4
+    assert settings.voice_max_calls_per_session_per_day == 3
+    assert settings.voice_max_minutes_per_session_per_day == 20
+    assert settings.voice_max_minutes_per_day == 300
+
+    assert settings.voice_text_model == "gemini-3.5-flash-lite"
+    assert settings.voice_fallback_model == "gemini-3.5-flash-lite"
+    assert settings.voice_stt_model == "gemini-3.5-transcribe-live"
+    assert settings.voice_tts_model == "gemini-3.8-flash-lite-tts"
+    assert settings.voice_text_location == "global"
+    assert settings.voice_stt_location == "global"
+    assert settings.voice_tts_location == "global"
+    assert settings.voice_tts_voice == "Kore"
+    assert settings.voice_first_token_timeout_seconds == 3.0
+    assert settings.voice_fallback_first_token_timeout_seconds == 6.0
+    assert settings.voice_reply_deadline_seconds == 9.0
+    assert settings.voice_circuit_open_seconds == 15.0
+    assert settings.voice_max_turns == 80
+    assert settings.voice_resume_seconds == 2.5
+    assert settings.voice_silence_prompt_seconds == 8.0
+    assert settings.voice_silence_end_seconds == 8.0
+
+    custom = GatewaySettings(
+        **{
+            **kwargs,
+            "voice_enabled": True,
+            "voice_text_model": "custom-voice-text",
+            "voice_fallback_model": "custom-voice-fallback",
+            "voice_stt_model": "custom-stt",
+            "voice_tts_model": "custom-tts",
+            "voice_text_location": "us",
+            "voice_stt_location": "us",
+            "voice_tts_location": "us",
+            "voice_tts_voice": "Aoede",
+            "voice_first_token_timeout_seconds": 4.0,
+            "voice_fallback_first_token_timeout_seconds": 7.0,
+            "voice_reply_deadline_seconds": 10.0,
+            "voice_circuit_open_seconds": 20.0,
+            "voice_max_turns": 60,
+            "voice_resume_seconds": 3.0,
+            "voice_silence_prompt_seconds": 9.0,
+            "voice_silence_end_seconds": 11.0,
+        }  # type: ignore[arg-type]
+    )
+    projected = custom.to_agent_settings()
+    assert projected.voice_text_model == "custom-voice-text"
+    assert projected.voice_fallback_model == "custom-voice-fallback"
+    assert projected.voice_stt_model == "custom-stt"
+    assert projected.voice_tts_model == "custom-tts"
+    assert projected.voice_text_location == "us"
+    assert projected.voice_stt_location == "us"
+    assert projected.voice_tts_location == "us"
+    assert projected.voice_tts_voice == "Aoede"
+    assert projected.voice_first_token_timeout_seconds == 4.0
+    assert projected.voice_fallback_first_token_timeout_seconds == 7.0
+    assert projected.voice_reply_deadline_seconds == 10.0
+    assert projected.voice_circuit_open_seconds == 20.0
+    assert projected.voice_max_turns == 60
+    assert projected.voice_resume_seconds == 3.0
+    assert projected.voice_silence_prompt_seconds == 9.0
+    assert projected.voice_silence_end_seconds == 11.0
+
+
+@pytest.mark.unit
+def test_voice_enabled_refuses_stub_and_missing_screeners_outside_local() -> None:
+    """V4.2 §1: Refuse to start when voice is on with LLM_MODE=stub or missing screeners."""
+    stub_kwargs = _local_stub_kwargs()
+    stub_kwargs["voice_enabled"] = True
+    with pytest.raises(ValidationError, match="VOICE_ENABLED"):
+        GatewaySettings(**stub_kwargs)  # type: ignore[arg-type]
+
+    # Mutated settings are also caught by validate_startup_guards.
+    local_stub = GatewaySettings(**_local_stub_kwargs())  # type: ignore[arg-type]
+    local_stub.voice_enabled = True
+    ok, reason = validate_startup_guards(local_stub, credential_checker=lambda: True, environ={})
+    assert ok is False
+    assert reason is not None
+    assert "VOICE_ENABLED" in reason
+
+    # Outside local, missing Model Armor or classifier settings are refused.
+    for missing_field in ("model_armor_template_id", "google_cloud_location", "gcp_region"):
+        prod_kwargs = _prod_base_kwargs()
+        prod_kwargs["voice_enabled"] = True
+        prod_kwargs[missing_field] = None
+        with pytest.raises(ValidationError, match=missing_field.upper()):
+            GatewaySettings(**prod_kwargs)  # type: ignore[arg-type]
+
+    # Voice reply deadline must still exceed screening timeout.
+    deadline_kwargs = _prod_base_kwargs()
+    deadline_kwargs["voice_enabled"] = True
+    deadline_kwargs["voice_reply_deadline_seconds"] = 3.0
+    deadline_kwargs["screening_timeout_seconds"] = 3.0
+    with pytest.raises(ValidationError, match="VOICE_REPLY_DEADLINE_SECONDS"):
+        GatewaySettings(**deadline_kwargs)  # type: ignore[arg-type]
+
+
+@pytest.mark.unit
+def test_gateway_main_passes_voice_websocket_uvicorn_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """V4.2 §6: main() passes ws_max_size=8192 and ws_per_message_deflate=False to uvicorn."""
+    from fastapi import FastAPI
+
+    from conversation_gateway import main as gw_main
+
+    uvicorn_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        gw_main,
+        "GatewaySettings",
+        lambda: GatewaySettings(**_local_stub_kwargs()),  # type: ignore[arg-type]
+    )
+    monkeypatch.setattr(gw_main, "create_app", lambda settings, use_postgres: FastAPI())
+    monkeypatch.setattr(
+        "conversation_gateway.main.uvicorn.run",
+        lambda app, **kw: uvicorn_calls.append(kw),
+    )
+
+    gw_main.main()
+    assert len(uvicorn_calls) == 1
+    assert uvicorn_calls[0]["ws_max_size"] == 8192
+    assert uvicorn_calls[0]["ws_per_message_deflate"] is False

@@ -20,6 +20,7 @@ from opentelemetry import metrics
 from opentelemetry.metrics import MeterProvider
 from opentelemetry.sdk.trace import TracerProvider
 from pydantic import TypeAdapter, ValidationError
+from starlette.requests import HTTPConnection
 
 from conversation_gateway.chat.service import TurnRequestContext
 from conversation_gateway.config import GatewaySettings
@@ -37,6 +38,7 @@ from conversation_gateway.security.client_ip import extract_client_ip_prefix
 from conversation_gateway.security.cookies import SESSION_COOKIE_NAME
 from conversation_gateway.security.credentials import CredentialChecker, validate_startup_guards
 from conversation_gateway.security.csrf import validate_origin
+from conversation_gateway.voice.routes import VoiceConnectionHelpers, build_voice_router
 from riverbend_agent.client import SchedulingApiClient
 from riverbend_agent.clock import Clock
 from riverbend_agent.policy.screening import ModelArmorScreener, SafetyClassifier
@@ -97,17 +99,27 @@ _WIDGET_CSP = (
 )
 
 
-def _request_origin(request: Request) -> str | None:
-    scheme = request.headers.get("X-Forwarded-Proto") or request.url.scheme
-    host = request.headers.get("Host") or request.url.netloc
-    if not scheme or not host:
+_ORIGIN_SCHEME_MAP: dict[str, str] = {
+    "ws": "http",
+    "wss": "https",
+}
+
+
+def _request_origin(connection: HTTPConnection) -> str | None:
+    raw_scheme = connection.headers.get("X-Forwarded-Proto") or connection.url.scheme
+    host = connection.headers.get("Host") or connection.url.netloc
+    if not raw_scheme or not host:
+        return None
+    scheme = raw_scheme.split(",")[0].strip().lower()
+    scheme = _ORIGIN_SCHEME_MAP.get(scheme, scheme)
+    if not scheme:
         return None
     return f"{scheme}://{host}"
 
 
-def _client_ip_hash(request: Request, container: GatewayContainer) -> str:
-    xff_headers = request.headers.getlist("X-Forwarded-For")
-    peer_host = request.client.host if request.client is not None else None
+def _client_ip_hash(connection: HTTPConnection, container: GatewayContainer) -> str:
+    xff_headers = connection.headers.getlist("X-Forwarded-For")
+    peer_host = connection.client.host if connection.client is not None else None
     prefix = extract_client_ip_prefix(
         mode=container.settings.client_ip_mode,
         xff_headers=xff_headers,
@@ -116,11 +128,11 @@ def _client_ip_hash(request: Request, container: GatewayContainer) -> str:
     return container.hasher.hash_client_ip_prefix(prefix)
 
 
-def _enforce_csrf(request: Request, container: GatewayContainer) -> None:
-    origin = request.headers.get("Origin")
+def _enforce_csrf(connection: HTTPConnection, container: GatewayContainer) -> None:
+    origin = connection.headers.get("Origin")
     if not validate_origin(
         origin=origin,
-        request_origin=_request_origin(request),
+        request_origin=_request_origin(connection),
         allowed_origins=container.settings.cors_allowed_origins,
     ):
         raise GatewayHttpError(
@@ -132,12 +144,12 @@ def _enforce_csrf(request: Request, container: GatewayContainer) -> None:
 
 
 async def _require_active_session(
-    request: Request,
+    connection: HTTPConnection,
     container: GatewayContainer,
     *,
     touch: bool,
 ) -> tuple[str, str]:
-    raw_cookie = request.cookies.get(SESSION_COOKIE_NAME)
+    raw_cookie = connection.cookies.get(SESSION_COOKIE_NAME)
     session_id = container.cookie_signer.verify(raw_cookie)
     if session_id is None:
         raise GatewayHttpError(
@@ -166,8 +178,8 @@ async def _require_active_session(
     return session_id, record.session_ref_hash
 
 
-def _get_container(request: Request) -> GatewayContainer:
-    container: GatewayContainer = request.app.state.container
+def _get_container(connection: HTTPConnection) -> GatewayContainer:
+    container: GatewayContainer = connection.app.state.container
     return container
 
 
@@ -366,6 +378,8 @@ def create_app(  # noqa: C901, PLR0915
                 access_code_monotonic_fn=access_code_monotonic_fn,
                 credential_checker=credential_checker,
             )
+        if app.state.container.voice_runtime is not None:
+            app.state.container.voice_runtime.start()
         try:
             yield
         finally:
@@ -590,6 +604,17 @@ def create_app(  # noqa: C901, PLR0915
         except Exception:
             await gw.chat_service.release_turn_lease(lease)
             raise
+
+    app.include_router(
+        build_voice_router(
+            VoiceConnectionHelpers(
+                get_container=_get_container,
+                request_origin=_request_origin,
+                client_ip_hash=_client_ip_hash,
+                require_active_session=_require_active_session,
+            )
+        )
+    )
 
     # Same-origin static widget bundle and demo page serving (v1 direct Cloud Run)
     if settings.widget_dist_dir:

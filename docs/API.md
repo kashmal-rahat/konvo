@@ -137,6 +137,55 @@ The public `conversation-gateway` serves the embeddable widget and browser chat 
 - **Invalid/oversized payload (`> 64` chars, extra fields, malformed JSON):** returns **`422 validation_error`** without echoing the submitted code.
 - **`disabled` mode:** the request body is optional and ignored.
 
+### Voice Call Routes (Part 2, behind `VOICE_ENABLED`)
+
+When `VOICE_ENABLED=true`, the gateway exposes voice capability discovery and a WebSocket voice call endpoint sharing the browser session cookie, Origin CSRF checks, per-IP rate limiter, and per-session row lease lock with web chat.
+
+| Method / Protocol | Path | Auth / Checks | Success | Refusals |
+|---|---|---|---|---|
+| `GET` | `/v1/voice/config` | None (no session required) | `200 {"enabled": bool}` (`Cache-Control: no-store`) | — |
+| `WS` (`GET` upgrade) | `/v1/chat/sessions/current/voice` | `VOICE_ENABLED`, `Origin` (`ws`→`http`, `wss`→`https`, `X-Forwarded-Proto`), active session cookie, IP rate limit, instance concurrency cap, session lease (2 s wait), rolling 24 h `voice_calls` limits, pipeline startup (15 s budget) | Accepted WebSocket, initial `ready` frame | Pre-accept close (`1008` / HTTP 403) for disabled voice or disallowed Origin; post-accept `error` JSON frame + close code below |
+
+#### Binary Audio Frames
+- **Widget → Gateway:** raw 16 kHz PCM16LE mono frames (normally 2,048 bytes / 64 ms; rejected with `4400` if > 6,400 bytes, odd byte length, or exceeding 1.5× real-time beyond a 5 s burst).
+- **Gateway → Widget:** 4-byte little-endian unsigned `reply_id` header followed by 24 kHz PCM16LE mono audio bytes.
+
+#### Widget → Gateway JSON Messages (max 1,024 UTF-8 bytes)
+
+| `type` | Fields | Meaning |
+|---|---|---|
+| `playback_done` | `reply_id` (positive int) | All audio for `reply_id` finished playing out of the speaker. |
+| `latency` | `reply_id` (positive int), `ms` (finite number) | Browser-measured end-of-speech to first-audio latency (logged only when `0 <= ms <= 60000`). |
+| `end` | *(none)* | Caller ended the call (gateway drains up to 15 s for any in-flight write `outcome` before closing `1000`). |
+
+#### Gateway → Widget JSON Messages
+
+| `type` | Fields | Meaning |
+|---|---|---|
+| `ready` | `max_seconds` | Call accepted; audio may now be streamed up to `max_seconds`. |
+| `state` | `state` (`listening` \| `thinking` \| `working` \| `speaking`) | Current call activity state. |
+| `caller_caption` | `text`, `final` | Interim (replaces previous) or final caller transcript caption. |
+| `agent_caption` | `reply_id`, `text`, `final` | Incremental or final redacted agent caption linked to `reply_id`. |
+| `reply_end` | `reply_id` | All audio chunks for uncut `reply_id` have been sent. |
+| `clear` | *(none)* | Stop playback immediately and drop queued audio. |
+| `proposal` | `summary` | Pending confirmation summary (`PendingActionSummary` shape). |
+| `outcome` | `outcome` | Deterministic commit outcome (SSE `done.outcome` shape plus redacted `message`). |
+| `ending` | `reason` | Graceful teardown started (`caller_ended`, `disconnected`, `silence`, `time_limit`, `turn_limit`, `session_ended`, `lease_lost`, `slow_client`, `error`). |
+| `error` | `code`, `message` | Patient-facing refusal or protocol error sent immediately before closing. |
+
+#### WebSocket Close Codes
+
+| Close Code | `error.code` | Meaning |
+|---|---|---|
+| `1000` | *(none)* | Normal call end. |
+| `4400` | `invalid_message` | Oversized/odd binary frame, invalid/oversized JSON, unknown message type, or upstream audio flood. |
+| `4401` | `session_expired` | Missing/invalid/expired chat session cookie, or session ended in another tab mid-call. |
+| `4408` | `rate_limited` | Per-IP message rate limit exceeded. |
+| `4409` | `turn_in_progress` | Session lease is already held by another chat turn or voice call. |
+| `4429` | `voice_limit_reached` | Rolling 24-hour per-session or total voice call/minute cap reached. |
+| `4503` | `voice_busy` | Gateway instance reached `VOICE_MAX_CALLS_PER_INSTANCE` (default 4) concurrent calls. |
+| `1011` | `voice_unavailable` | Voice runtime unavailable, phrase bank/pipeline startup failed or timed out, lease lost, or internal error. |
+
 ---
 
 ## RFC 9457 Error Codes

@@ -1,0 +1,88 @@
+{
+  "client_to_gateway": {
+    "playback_done": {
+      "type": "playback_done",
+      "reply_id": 3
+    },
+    "latency": {
+      "type": "latency",
+      "reply_id": 3,
+      "ms": 2450
+    },
+    "end": {
+      "type": "end"
+    }
+  },
+  "gateway_to_client": {
+    "ready": {
+      "type": "ready",
+      "max_seconds": 600
+    },
+    "state": {
+      "type": "state",
+      "state": "listening"
+    },
+    "caller_caption": {
+      "type": "caller_caption",
+      "text": "I need a follow-up next Tuesday morning.",
+      "final": true
+    },
+    "agent_caption": {
+      "type": "agent_caption",
+      "reply_id": 2,
+      "text": "I have Tuesday at ten A M open.",
+      "final": true
+    },
+    "reply_end": {
+      "type": "reply_end",
+      "reply_id": 2
+    },
+    "clear": {
+      "type": "clear"
+    },
+    "proposal": {
+      "type": "proposal",
+      "summary": {
+        "pending_action_id": "pa-example-001",
+        "action_type": "book",
+        "readback": "Book New Patient Visit on Tuesday, Dec 8 at 10:00 AM MT",
+        "expires_at": "2026-12-01T09:10:00Z",
+        "advisory_note": null
+      }
+    },
+    "outcome": {
+      "type": "outcome",
+      "outcome": {
+        "status": "succeeded",
+        "action_type": "book",
+        "confirmation_code": "7KQ4M2XD",
+        "appointment_id": "01930000-0000-7000-8000-000000000099",
+        "message": "Booked: New Patient Visit, Tuesday, Dec 8 at 10:00 AM MT. Confirmation code 7KQ4M2XD."
+      }
+    },
+    "ending": {
+      "type": "ending",
+      "reason": "caller_ended"
+    },
+    "error": {
+      "type": "error",
+      "code": "voice_unavailable",
+      "message": "Voice isn't available right now. Please type instead."
+    }
+  },
+  "close_codes": {
+    "1000": null,
+    "4400": "invalid_message",
+    "4401": "session_expired",
+    "4408": "rate_limited",
+    "4409": "turn_in_progress",
+    "4429": "voice_limit_reached",
+    "4503": "voice_busy",
+    "1011": "voice_unavailable"
+  },
+  "binary_audio_down_example": {
+    "reply_id": 7,
+    "pcm_hex": "01020304",
+    "frame_hex": "0700000001020304"
+  }
+}
