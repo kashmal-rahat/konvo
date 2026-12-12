@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, MutableMapping
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, MutableMapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -30,7 +30,9 @@ from google.adk.models.base_llm import BaseLlm
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
 from google.adk.sessions import InMemorySessionService
+from google.adk.telemetry import tracing as adk_tracing
 from google.genai import types
+from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -1245,18 +1247,43 @@ class _TestEgress(LiveEgress):
             yield AgentSpokenOutput(text=piece)
 
 
+@pytest.fixture
+def global_allowlisted_tracer() -> Iterator[tuple[TracerProvider, InMemorySpanExporter]]:
+    """Install a test TracerProvider behind AllowListSpanExporter globally and restore after."""
+    exporter = InMemorySpanExporter()
+    tracer_provider = TracerProvider()
+    tracer_provider.add_span_processor(SimpleSpanProcessor(AllowListSpanExporter(exporter)))
+
+    prev_provider = trace._TRACER_PROVIDER
+    prev_done = trace._TRACER_PROVIDER_SET_ONCE._done
+    adk_tracer = adk_tracing.tracer
+    prev_adk_real = getattr(adk_tracer, "_real_tracer", None)
+    try:
+        trace._TRACER_PROVIDER_SET_ONCE._done = False
+        trace._TRACER_PROVIDER = None
+        trace.set_tracer_provider(tracer_provider)
+        if hasattr(adk_tracer, "_real_tracer"):
+            adk_tracer._real_tracer = None
+        yield tracer_provider, exporter
+    finally:
+        trace._TRACER_PROVIDER = prev_provider
+        trace._TRACER_PROVIDER_SET_ONCE._done = prev_done
+        if hasattr(adk_tracer, "_real_tracer"):
+            adk_tracer._real_tracer = prev_adk_real
+        tracer_provider.shutdown()
+
+
 @pytest.mark.unit
-async def test_real_pipeline_booking_over_websocket_with_no_project_and_otel_pii_checks() -> None:
-    """AC #8 (part 1) & AC #9: Real pipeline booking over WS, 1 span/call, zero PII."""
+async def test_real_pipeline_booking_over_websocket_with_no_project_and_otel_pii_checks(
+    global_allowlisted_tracer: tuple[TracerProvider, InMemorySpanExporter],
+) -> None:
+    """AC #8 (part 1) & AC #9: Real pipeline booking over WS, 1 WS span, all spans zero PII."""
+    tracer_provider, exporter = global_allowlisted_tracer
     clock = FixedClock(FROZEN_NOW)
     api_client, sched_container = _make_scheduling_client(clock)
     ingress = _TestIngress()
     egress = _TestEgress()
     llm = _BookingScriptedLlm(model="scripted-voice")
-
-    exporter = InMemorySpanExporter()
-    tracer_provider = TracerProvider()
-    tracer_provider.add_span_processor(SimpleSpanProcessor(AllowListSpanExporter(exporter)))
 
     # No google_cloud_project set in local mode; screeners default to no-ops in local mode.
     settings = _make_voice_settings(google_cloud_project=None)
@@ -1384,17 +1411,29 @@ async def test_real_pipeline_booking_over_websocket_with_no_project_and_otel_pii
     assert found is not None
     assert found.patient_name == "Jordan Ellis"
 
-    # AC #9: Exactly ONE span for the entire WebSocket call (no per-frame spans)
+    # AC #9: Exactly ONE WebSocket server span, plus non-server spans (ADK/tools) captured
+    all_call_spans = list(exporter.get_finished_spans())
     ws_spans = [
         s
-        for s in exporter.get_finished_spans()
+        for s in all_call_spans
         if "/v1/chat/sessions/current/voice" in (s.name or "")
         or (s.attributes or {}).get("http.route") == "/v1/chat/sessions/current/voice"
     ]
     assert len(ws_spans) == 1
+    non_ws_spans = [s for s in all_call_spans if s not in ws_spans]
+    assert len(non_ws_spans) >= 1
 
-    # AC #9: Zero caller words, patient name, DOB, or confirmation code in spans or logs
-    span_blob = json.dumps([{"name": s.name, "attrs": dict(s.attributes or {})} for s in ws_spans])
+    # AC #9: Zero caller words, patient name, DOB, or confirmation code in ANY exported span
+    span_blob = json.dumps(
+        [
+            {
+                "name": s.name,
+                "attrs": dict(s.attributes or {}),
+                "events": [e.name for e in (s.events or ())],
+            }
+            for s in all_call_spans
+        ]
+    )
     for secret in ("Jordan", "Ellis", "1987-03-04", "March 4", confirmation_code, "December 8th"):
         assert secret not in span_blob
 
