@@ -165,5 +165,6 @@ def configure_telemetry(
         app,
         tracer_provider=tracer_provider,
         excluded_urls="health/live,health/ready",
+        exclude_spans=["receive", "send"],
     )
     return tracer_provider

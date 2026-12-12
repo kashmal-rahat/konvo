@@ -127,6 +127,31 @@ class GatewaySettings(BaseSettings):
     chat_access_mode: Literal["required", "disabled"] = Field(default="required")
     chat_access_code: SecretStr | None = Field(default=None)
 
+    # Part 2 voice gateway & cascade settings (ADR-012, README §5.6)
+    voice_enabled: bool = Field(default=False)
+    voice_max_call_seconds: int = Field(default=600, ge=1, le=3600)
+    voice_max_calls_per_instance: int = Field(default=4, ge=1, le=100)
+    voice_max_calls_per_session_per_day: int = Field(default=3, ge=1, le=100)
+    voice_max_minutes_per_session_per_day: int = Field(default=20, ge=1, le=1440)
+    voice_max_minutes_per_day: int = Field(default=300, ge=1, le=100_000)
+
+    voice_text_model: str = Field(default="gemini-3.5-flash-lite", min_length=1)
+    voice_fallback_model: str = Field(default="gemini-3.5-flash-lite", min_length=1)
+    voice_stt_model: str = Field(default="gemini-3.5-transcribe-live", min_length=1)
+    voice_tts_model: str = Field(default="gemini-3.8-flash-lite-tts", min_length=1)
+    voice_text_location: str = Field(default="global", min_length=1)
+    voice_stt_location: str = Field(default="global", min_length=1)
+    voice_tts_location: str = Field(default="global", min_length=1)
+    voice_tts_voice: str = Field(default="Kore", min_length=1)
+    voice_first_token_timeout_seconds: float = Field(default=3.0, gt=0.0, le=30.0)
+    voice_fallback_first_token_timeout_seconds: float = Field(default=6.0, gt=0.0, le=30.0)
+    voice_reply_deadline_seconds: float = Field(default=9.0, gt=0.0, le=30.0)
+    voice_circuit_open_seconds: float = Field(default=15.0, gt=0.0, le=600.0)
+    voice_max_turns: int = Field(default=80, ge=1, le=500)
+    voice_resume_seconds: float = Field(default=2.5, gt=0.0, le=30.0)
+    voice_silence_prompt_seconds: float = Field(default=8.0, gt=0.0, le=60.0)
+    voice_silence_end_seconds: float = Field(default=8.0, gt=0.0, le=60.0)
+
     # Same-origin static widget serving and static clinic catalog (degraded mode)
     widget_dist_dir: str | None = None
     seed_data_path: str = Field(default_factory=_default_seed_data_path)
@@ -362,6 +387,16 @@ class GatewaySettings(BaseSettings):
 
         return self
 
+    @model_validator(mode="after")
+    def _enforce_voice_guards(self) -> GatewaySettings:
+        if self.voice_reply_deadline_seconds <= self.screening_timeout_seconds:
+            msg = "VOICE_REPLY_DEADLINE_SECONDS must be greater than SCREENING_TIMEOUT_SECONDS."
+            raise ValueError(msg)
+        if self.voice_enabled and self.llm_mode == LlmMode.STUB:
+            msg = "VOICE_ENABLED=true is not allowed with LLM_MODE=stub."
+            raise ValueError(msg)
+        return self
+
     @property
     def is_local(self) -> bool:
         """Return True ONLY when APP_ENV=local explicitly AND Cloud Run K_SERVICE is unset."""
@@ -410,6 +445,22 @@ class GatewaySettings(BaseSettings):
             commit_grace_timeout_seconds=self.commit_grace_timeout_seconds,
             commit_reconcile_poll_seconds=self.commit_reconcile_poll_seconds,
             circuit_breaker_capacity_open_seconds=self.circuit_breaker_capacity_open_seconds,
+            voice_text_model=self.voice_text_model,
+            voice_fallback_model=self.voice_fallback_model,
+            voice_stt_model=self.voice_stt_model,
+            voice_tts_model=self.voice_tts_model,
+            voice_text_location=self.voice_text_location,
+            voice_stt_location=self.voice_stt_location,
+            voice_tts_location=self.voice_tts_location,
+            voice_tts_voice=self.voice_tts_voice,
+            voice_first_token_timeout_seconds=self.voice_first_token_timeout_seconds,
+            voice_fallback_first_token_timeout_seconds=self.voice_fallback_first_token_timeout_seconds,
+            voice_reply_deadline_seconds=self.voice_reply_deadline_seconds,
+            voice_circuit_open_seconds=self.voice_circuit_open_seconds,
+            voice_max_turns=self.voice_max_turns,
+            voice_resume_seconds=self.voice_resume_seconds,
+            voice_silence_prompt_seconds=self.voice_silence_prompt_seconds,
+            voice_silence_end_seconds=self.voice_silence_end_seconds,
         )
 
     def apply_runtime_env_controls(self) -> None:
