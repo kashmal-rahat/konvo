@@ -203,6 +203,8 @@ def _match_offered_slot(
         label = str(slot.get("display_label", "")).strip()
         if label and label.lower() in lower:
             return slot
+    if offered_slots and "the first one" in lower:
+        return offered_slots[0]
     return None
 
 

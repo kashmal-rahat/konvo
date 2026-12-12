@@ -1,4 +1,12 @@
-import { LitElement, html, nothing, svg, type PropertyValues, type TemplateResult } from "lit";
+import {
+  LitElement,
+  css,
+  html,
+  nothing,
+  svg,
+  type PropertyValues,
+  type TemplateResult,
+} from "lit";
 import { renderSafeMarkdown } from "./markdown.js";
 import { ChatApiClient, ChatApiError } from "./sse-client.js";
 import { widgetStyles } from "./styles.js";
@@ -9,6 +17,16 @@ import type {
   PendingActionSummary,
   SseEvent,
 } from "./types.js";
+import { VoiceCallClient } from "./voice/call-client.js";
+import { isVoiceCaptureSupported } from "./voice/capture.js";
+import {
+  VOICE_CALL_ENDED_NOTICE,
+  VoiceCallSessionController,
+  type VoiceCallClientLike,
+  type VoiceCallSnapshot,
+  type VoiceCallView,
+} from "./voice/voice-call-view.js";
+import { voiceWidgetStyles } from "./voice/voice-styles.js";
 
 function nextId(prefix: string): string {
   return `${prefix}-${String(Date.now())}-${Math.random().toString(36).slice(2, 8)}`;
@@ -41,6 +59,10 @@ const ICONS = {
   copy: () =>
     icon(svg`<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>`),
   arrowUp: () => icon(svg`<path d="M12 19V5M5 12l7-7 7 7"/>`),
+  mic: () =>
+    icon(
+      svg`<rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4M8 21h8"/>`
+    ),
 };
 
 interface QuickStartTile {
@@ -141,7 +163,10 @@ function groupSlotsByDay(slots: AppointmentSlot[], timeZone: string): SlotDayGro
 }
 
 export class RiverbendChatWidget extends LitElement {
-  static override styles = widgetStyles;
+  static override styles = css`
+    ${widgetStyles}
+    ${voiceWidgetStyles}
+  `;
 
   static override properties = {
     apiBase: { type: String, attribute: "api-base" },
@@ -162,11 +187,18 @@ export class RiverbendChatWidget extends LitElement {
     showEndDialog: { state: true },
     copiedCode: { state: true },
     srAnnouncement: { state: true },
+    voiceEnabled: { state: true },
+    voiceSnapshot: { state: true },
   };
 
   apiBase = "";
   widgetTitle = "Riverbend Scheduling Assistant";
   fallbackContact = "";
+
+  /** Injectable voice helpers (overridden only in unit tests). */
+  checkVoiceSupported: () => boolean = () => isVoiceCaptureSupported();
+  createVoiceClient: (apiBase: string) => VoiceCallClientLike = (apiBase) =>
+    new VoiceCallClient({ apiBase });
 
   private messages: ChatMessage[] = [];
   private pendingAction: PendingActionSummary | null = null;
@@ -183,20 +215,72 @@ export class RiverbendChatWidget extends LitElement {
   private showEndDialog = false;
   private copiedCode: string | null = null;
   private srAnnouncement = "";
+  private voiceEnabled = false;
+  private voiceSnapshot: VoiceCallSnapshot = {
+    status: "idle",
+    callState: "listening",
+    muted: false,
+    proposal: null,
+  };
 
   private client: ChatApiClient = new ChatApiClient("");
   private abortController: AbortController | null = null;
+  private voiceConfigAbort: AbortController | null = null;
   private copyResetTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly voiceController = new VoiceCallSessionController({
+    createClient: () => this.createVoiceClient(this.apiBase),
+    makeId: (prefix) => nextId(prefix),
+    getMessages: () => this.messages,
+    setMessages: (messages) => {
+      this.messages = messages;
+      void this.updateComplete.then(() => {
+        this.scrollLogToBottom();
+      });
+    },
+    onSnapshot: (snapshot) => {
+      this.voiceSnapshot = snapshot;
+    },
+    onError: (text) => {
+      this.errorMessage = text;
+      this.announce(text);
+    },
+    onSessionExpired: () => {
+      this.sessionExpired = true;
+      this.pendingAction = null;
+      this.errorMessage = null;
+      this.announce("Your session has expired. Start a new chat to continue.");
+      void this.updateComplete.then(() => {
+        this.shadowRoot
+          ?.querySelector<HTMLButtonElement>('[data-testid="start-new-chat-btn"]')
+          ?.focus();
+      });
+    },
+    onAnnounce: (text) => {
+      this.announce(text);
+    },
+    onCallStarted: () => {
+      void this.updateComplete.then(() => {
+        this.shadowRoot?.querySelector<VoiceCallView>("riverbend-voice-call-view")?.focusEndCall();
+      });
+    },
+    onCallEnded: (summary) => {
+      this.handleVoiceCallEnded(summary);
+    },
+  });
 
   override connectedCallback(): void {
     super.connectedCallback();
     this.client = new ChatApiClient(this.apiBase);
     void this.initializeSession();
+    void this.loadVoiceConfig();
   }
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     this.abortController?.abort();
+    this.voiceConfigAbort?.abort();
+    this.voiceConfigAbort = null;
+    this.voiceController.dispose();
     if (this.copyResetTimer !== null) {
       clearTimeout(this.copyResetTimer);
       this.copyResetTimer = null;
@@ -425,7 +509,14 @@ export class RiverbendChatWidget extends LitElement {
 
   private async sendText(rawText: string): Promise<void> {
     const trimmed = rawText.trim();
-    if (!trimmed || this.isStreaming || this.isInitializing || this.sessionEnded || this.sessionExpired) {
+    if (
+      !trimmed ||
+      this.isStreaming ||
+      this.isInitializing ||
+      this.sessionEnded ||
+      this.sessionExpired ||
+      this.isVoiceCallActive
+    ) {
       return;
     }
 
@@ -491,7 +582,13 @@ export class RiverbendChatWidget extends LitElement {
 
   private async handleActionButton(eventType: "confirm" | "decline"): Promise<void> {
     const currentPending = this.pendingAction;
-    if (!currentPending || this.isStreaming || this.sessionEnded || this.sessionExpired) {
+    if (
+      !currentPending ||
+      this.isStreaming ||
+      this.sessionEnded ||
+      this.sessionExpired ||
+      this.isVoiceCallActive
+    ) {
       return;
     }
 
@@ -649,7 +746,7 @@ export class RiverbendChatWidget extends LitElement {
   }
 
   private handleSelectSlot(messageId: string, slot: AppointmentSlot): void {
-    if (this.isStreaming || this.sessionEnded || this.sessionExpired) {
+    if (this.slotsDisabled) {
       return;
     }
     this.messages = this.messages.map((m) =>
@@ -661,6 +758,9 @@ export class RiverbendChatWidget extends LitElement {
 
   /** Quick-start tiles and "More times" only send ordinary chat text through sendText. */
   private handleQuickMessage(text: string): void {
+    if (this.isVoiceCallActive) {
+      return;
+    }
     void this.sendText(text);
   }
 
@@ -746,6 +846,7 @@ export class RiverbendChatWidget extends LitElement {
 
   private async confirmEndChat(): Promise<void> {
     this.showEndDialog = false;
+    await this.voiceController.endForChatClose();
     this.abortController?.abort();
     try {
       await this.client.endSession();
@@ -768,6 +869,75 @@ export class RiverbendChatWidget extends LitElement {
       ?.focus();
   }
 
+  private get isVoiceCallActive(): boolean {
+    const s = this.voiceSnapshot.status;
+    return s === "connecting" || s === "live" || s === "ending";
+  }
+
+  private get canShowVoiceButton(): boolean {
+    return this.voiceEnabled && this.checkVoiceSupported();
+  }
+
+  private async loadVoiceConfig(): Promise<void> {
+    if (!this.checkVoiceSupported()) {
+      this.voiceEnabled = false;
+      return;
+    }
+    this.voiceConfigAbort?.abort();
+    const controller = new AbortController();
+    this.voiceConfigAbort = controller;
+    try {
+      const cfg = await this.client.getVoiceConfig(controller.signal);
+      if (!controller.signal.aborted) {
+        this.voiceEnabled = cfg.enabled;
+      }
+    } catch {
+      if (!controller.signal.aborted) {
+        this.voiceEnabled = false;
+      }
+    }
+  }
+
+  private startVoiceCall(): void {
+    if (this.composerDisabled || this.pendingAction !== null || !this.canShowVoiceButton) {
+      return;
+    }
+    this.errorMessage = null;
+    this.voiceController.start();
+  }
+
+  private handleVoiceCallEnded(summary: {
+    reachedLive: boolean;
+    hadError: boolean;
+    endingChat: boolean;
+  }): void {
+    if (summary.endingChat || this.sessionEnded || this.sessionExpired) {
+      return;
+    }
+    if (summary.reachedLive) {
+      this.messages = [
+        ...this.messages,
+        {
+          id: nextId("vnotice"),
+          role: "assistant",
+          text: VOICE_CALL_ENDED_NOTICE,
+          timestamp: new Date().toISOString(),
+          kind: "voice-notice",
+        },
+      ];
+      if (!summary.hadError) {
+        this.announce(VOICE_CALL_ENDED_NOTICE);
+      }
+    }
+    void this.updateComplete.then(() => {
+      this.scrollLogToBottom();
+      const target =
+        this.shadowRoot?.querySelector<HTMLElement>('[data-testid="start-voice-btn"]') ??
+        this.shadowRoot?.querySelector<HTMLElement>('[data-testid="chat-input"]');
+      target?.focus();
+    });
+  }
+
   private handleInput(event: Event): void {
     const target = event.target as HTMLTextAreaElement;
     this.draftText = target.value;
@@ -785,7 +955,30 @@ export class RiverbendChatWidget extends LitElement {
     void this.sendText(this.draftText);
   }
 
-  private renderOutcomeCard(outcome: ActionOutcomePayload): TemplateResult | typeof nothing {
+  private renderOutcomeCard(
+    outcome: ActionOutcomePayload,
+    isVoice = false
+  ): TemplateResult | typeof nothing {
+    if (outcome.status === "unknown" && isVoice) {
+      return html`
+        <div
+          class="outcome-card outcome-card-unknown"
+          data-testid="outcome-card"
+          data-outcome-status="unknown"
+          role="region"
+          aria-label="Appointment request not yet confirmed"
+        >
+          <p class="outcome-title">
+            <span class="outcome-check">${ICONS.clock()}</span>
+            Not yet confirmed
+          </p>
+          <p class="outcome-hint">
+            Your request was submitted, but confirmation has not arrived yet. Please check your
+            appointment status before booking again.
+          </p>
+        </div>
+      `;
+    }
     if (outcome.status !== "succeeded" || !outcome.confirmation_code) {
       return nothing;
     }
@@ -833,7 +1026,7 @@ export class RiverbendChatWidget extends LitElement {
     // (with the chosen pill highlighted) but not selectable.
     const isStale =
       message.id !== this.latestSlotsMessageId || this.pendingAction !== null;
-    const disabled = this.isStreaming || this.sessionEnded || this.sessionExpired || isStale;
+    const disabled = this.slotsDisabled || isStale;
     const groups = groupSlotsByDay(
       message.slots,
       message.slotsTimeZone ?? DEFAULT_CLINIC_TIME_ZONE
@@ -900,12 +1093,20 @@ export class RiverbendChatWidget extends LitElement {
   }
 
   private renderMessage(message: ChatMessage): TemplateResult {
+    if (message.kind === "voice-notice") {
+      return html`
+        <div class="voice-notice" data-testid="voice-call-ended-notice">${message.text}</div>
+      `;
+    }
     const senderLabel = message.role === "user" ? "You" : "Scheduling Assistant";
+    const isVoice = message.source === "voice";
+    const renderAssistantBody = message.role === "assistant" && !isVoice;
     return html`
       <div class="message-row ${message.role}" data-testid="message-${message.role}">
         <span class="message-sender sr-only">${senderLabel}</span>
+        ${isVoice ? html`<span class="voice-badge" data-testid="voice-badge">Voice</span>` : nothing}
         ${message.text
-          ? message.role === "assistant"
+          ? renderAssistantBody
             ? html`<div class="message-bubble">${renderSafeMarkdown(message.text)}</div>`
             : html`<div class="message-bubble">${message.text}</div>`
           : nothing}
@@ -928,13 +1129,13 @@ export class RiverbendChatWidget extends LitElement {
               </div>
             `
           : nothing}
-        ${message.outcome ? this.renderOutcomeCard(message.outcome) : nothing}
+        ${message.outcome ? this.renderOutcomeCard(message.outcome, isVoice) : nothing}
       </div>
     `;
   }
 
   private renderPendingAction(): TemplateResult | typeof nothing {
-    if (!this.pendingAction || this.sessionEnded || this.sessionExpired) {
+    if (!this.pendingAction || this.sessionEnded || this.sessionExpired || this.isVoiceCallActive) {
       return nothing;
     }
     return html`
@@ -1100,13 +1301,23 @@ export class RiverbendChatWidget extends LitElement {
     );
   }
 
+  private get slotsDisabled(): boolean {
+    return (
+      this.isStreaming ||
+      this.sessionEnded ||
+      this.sessionExpired ||
+      this.isVoiceCallActive
+    );
+  }
+
   private get composerDisabled(): boolean {
     return (
       this.isInitializing ||
       this.isStreaming ||
       this.sessionEnded ||
       this.sessionExpired ||
-      this.accessCodeRequired
+      this.accessCodeRequired ||
+      this.isVoiceCallActive
     );
   }
 
@@ -1289,6 +1500,23 @@ export class RiverbendChatWidget extends LitElement {
             }}
           ></textarea>
         </label>
+        ${this.canShowVoiceButton
+          ? html`
+              <button
+                type="button"
+                class="voice-start-btn"
+                data-testid="start-voice-btn"
+                aria-label="Start voice call"
+                title="Start voice call"
+                ?disabled=${composerDisabled || this.pendingAction !== null}
+                @click=${() => {
+                  this.startVoiceCall();
+                }}
+              >
+                ${ICONS.mic()}
+              </button>
+            `
+          : nothing}
         <button
           type="submit"
           class="send-btn"
@@ -1303,13 +1531,14 @@ export class RiverbendChatWidget extends LitElement {
   }
 
   private renderChat(): TemplateResult {
+    const inVoiceCall = this.isVoiceCallActive;
     return html`
       <div
         class="chat-log"
-        role="log"
-        aria-live="polite"
-        aria-relevant="additions text"
-        aria-busy=${this.isStreaming ? "true" : "false"}
+        role=${inVoiceCall ? "region" : "log"}
+        aria-live=${inVoiceCall ? "off" : "polite"}
+        aria-relevant=${inVoiceCall ? nothing : "additions text"}
+        aria-busy=${inVoiceCall ? nothing : this.isStreaming ? "true" : "false"}
         aria-label="Chat conversation"
         data-testid="chat-log"
         tabindex="0"
@@ -1317,7 +1546,24 @@ export class RiverbendChatWidget extends LitElement {
         ${this.messages.length === 0 && !this.isInitializing ? this.renderWelcome() : nothing}
         ${this.messages.map((msg) => this.renderMessage(msg))}
       </div>
-      ${this.renderTypingIndicator()} ${this.renderPendingAction()} ${this.renderComposer()}
+      ${inVoiceCall
+        ? html`
+            <riverbend-voice-call-view
+              .status=${this.voiceSnapshot.status}
+              .callState=${this.voiceSnapshot.callState}
+              .muted=${this.voiceSnapshot.muted}
+              .proposal=${this.voiceSnapshot.proposal}
+              @voice-toggle-mute=${() => {
+                this.voiceController.toggleMute();
+              }}
+              @voice-end-call=${() => {
+                this.voiceController.end();
+              }}
+            ></riverbend-voice-call-view>
+          `
+        : html`
+            ${this.renderTypingIndicator()} ${this.renderPendingAction()} ${this.renderComposer()}
+          `}
     `;
   }
 
