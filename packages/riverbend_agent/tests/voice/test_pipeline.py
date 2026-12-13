@@ -3893,3 +3893,115 @@ async def test_call_starts_before_optional_fillers_cached_and_tool_turn_replies_
         optional_gate.set()
         await rig.stop()
         await gated_bank.aclose()
+
+
+async def test_clean_cascade_close_during_turn_limit_and_time_limit_closings() -> None:
+    """R1: Clean 1000 OK close during TURN_LIMIT or TIME_LIMIT closing keeps its closing reason."""
+    import structlog
+    from google.genai.errors import APIError
+
+    from riverbend_agent.voice.call_timers import ClosingKind
+    from riverbend_agent.voice.phrases import PHRASE_TEXTS, PhraseKey
+
+    from .test_call_timers import FakeMonotonicClock
+
+    # 1. TURN_LIMIT closing with its reply not yet ended -> STT fails with APIError(1000):
+    #    ends immediately with EndReason.TURN_LIMIT and error_type=None.
+    rig1 = await build_pipeline_rig(
+        text_model=ScriptedLlm(model="fake-voice", steps=[]),
+        enable_phrases=True,
+        settings_overrides={
+            "voice_silence_prompt_seconds": 30.0,
+            "voice_silence_end_seconds": 30.0,
+        },
+    )
+    with structlog.testing.capture_logs() as logs1:
+        await rig1.start()
+        try:
+            assert rig1.pipeline is not None
+            await _wait_greeting_and_ack(rig1)
+            rig1.pipeline.on_turn_limit()
+            rig1.stt.fail(APIError(1000, {"error": {"code": 1000, "message": "Normal closure"}}))
+            ended1 = await rig1.wait_for(CallEnded, timeout=5.0, start_index=0)
+            assert ended1 == CallEnded(reason=EndReason.TURN_LIMIT)
+        finally:
+            await rig1.stop()
+
+    ended_logs1 = [entry for entry in logs1 if entry.get("event") == "voice_call_ended"]
+    assert len(ended_logs1) == 1
+    assert ended_logs1[0]["reason"] == EndReason.TURN_LIMIT.value
+    assert ended_logs1[0]["error_type"] is None
+
+    # 2. TIME_LIMIT closing with its reply not yet ended -> STT fails with APIError(1000):
+    #    ends immediately with EndReason.TIME_LIMIT and error_type=None.
+    rig2 = await build_pipeline_rig(
+        text_model=ScriptedLlm(model="fake-voice", steps=[]),
+        enable_phrases=False,
+        settings_overrides={
+            "voice_silence_prompt_seconds": 30.0,
+            "voice_silence_end_seconds": 30.0,
+        },
+    )
+    with structlog.testing.capture_logs() as logs2:
+        await rig2.start()
+        try:
+            assert rig2.pipeline is not None
+            rig2.pipeline._timers.enter_closing(ClosingKind.TIME_LIMIT, reply_id=999)
+            rig2.stt.fail(APIError(1000, {"error": {"code": 1000, "message": "Normal closure"}}))
+            ended2 = await rig2.wait_for(CallEnded, timeout=5.0, start_index=0)
+            assert ended2 == CallEnded(reason=EndReason.TIME_LIMIT)
+        finally:
+            await rig2.stop()
+
+    ended_logs2 = [entry for entry in logs2 if entry.get("event") == "voice_call_ended"]
+    assert len(ended_logs2) == 1
+    assert ended_logs2[0]["reason"] == EndReason.TIME_LIMIT.value
+    assert ended_logs2[0]["error_type"] is None
+
+    # 3. TIME_LIMIT closing with goodbye_time already ended -> STT fails with APIError(1000):
+    #    no CallEnded until playback_done, then EndReason.TIME_LIMIT and error_type=None.
+    clock3 = FakeMonotonicClock(start=0.0)
+    rig3 = await build_pipeline_rig(
+        text_model=ScriptedLlm(model="fake-voice", steps=[]),
+        enable_phrases=True,
+        monotonic_fn=clock3.now,
+        sleep_fn=clock3.sleep,
+        max_seconds=120,
+        settings_overrides={
+            "voice_silence_prompt_seconds": 60.0,
+            "voice_silence_end_seconds": 60.0,
+        },
+    )
+    with structlog.testing.capture_logs() as logs3:
+        await rig3.start()
+        try:
+            assert rig3.pipeline is not None
+            await _wait_greeting_and_ack(rig3)
+            await clock3.advance(60.0)
+            warn = await rig3.wait_for(
+                AgentCaption,
+                lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.TIME_WARNING][0],
+                timeout=3.0,
+                start_index=0,
+            )
+            rig3.pipeline.playback_done(warn.reply_id)
+            await clock3.advance(60.0)
+            goodbye = await rig3.wait_for(
+                AgentCaption,
+                lambda ev: ev.text == PHRASE_TEXTS[PhraseKey.GOODBYE_TIME][0],
+                timeout=3.0,
+                start_index=0,
+            )
+            rig3.stt.fail(APIError(1000, {"error": {"code": 1000, "message": "Normal closure"}}))
+            await asyncio.sleep(0.05)
+            assert not any(isinstance(ev, CallEnded) for ev in rig3.events)
+            rig3.pipeline.playback_done(goodbye.reply_id)
+            ended3 = await rig3.wait_for(CallEnded, timeout=5.0, start_index=0)
+            assert ended3 == CallEnded(reason=EndReason.TIME_LIMIT)
+        finally:
+            await rig3.stop()
+
+    ended_logs3 = [entry for entry in logs3 if entry.get("event") == "voice_call_ended"]
+    assert len(ended_logs3) == 1
+    assert ended_logs3[0]["reason"] == EndReason.TIME_LIMIT.value
+    assert ended_logs3[0]["error_type"] is None

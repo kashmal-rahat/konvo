@@ -695,3 +695,51 @@ def test_default_factory_wires_phrase_bank_pacing_from_settings() -> None:
     )
     assert factory.phrase_bank is not None
     assert factory.phrase_bank.min_interval_seconds == 4.0
+
+
+async def test_phrase_bank_skips_empty_audio_and_ignores_empty_audio_chunk() -> None:
+    """PhraseBank skips phrases with no audio bytes and still loads after an empty AudioChunk."""
+    import structlog
+
+    empty_audio_text = PHRASE_TEXTS[PhraseKey.STILL_THERE][0]
+    leading_empty_chunk_text = PHRASE_TEXTS[PhraseKey.SLOW][0]
+
+    class _EdgeAudioEgress(LiveEgress):
+        async def __call__(
+            self,
+            text: AsyncIterator[str],
+            *,
+            cancel: asyncio.Event,
+        ) -> AsyncGenerator[EgressEvent]:
+            full = "".join([chunk async for chunk in text])
+            if cancel.is_set():
+                return
+            if full == empty_audio_text:
+                yield AgentSpokenOutput(text=full)
+                return
+            if full == leading_empty_chunk_text:
+                yield AudioChunk(blob=types.Blob(data=b"", mime_type="audio/pcm;rate=24000"))
+            pcm = b"\x01\x02" * max(240, len(full) * 24)
+            yield AudioChunk(blob=types.Blob(data=pcm, mime_type="audio/pcm;rate=24000"))
+            yield AgentSpokenOutput(text=full)
+
+    bank = PhraseBank(_EdgeAudioEgress())
+    with structlog.testing.capture_logs() as logs:
+        await bank.wait_ready(timeout_seconds=5.0)
+        await bank.wait_all_loaded(timeout_seconds=5.0)
+
+    assert bank.is_loaded is True
+    assert bank.get(PhraseKey.STILL_THERE) is None
+    empty_logs = [
+        entry
+        for entry in logs
+        if entry.get("event") == "voice_phrase_empty_audio"
+        and entry.get("phrase_key") == PhraseKey.STILL_THERE.value
+    ]
+    assert len(empty_logs) == 1
+
+    slow = bank.get(PhraseKey.SLOW)
+    assert slow is not None
+    assert slow.text == leading_empty_chunk_text
+    assert len(slow.pcm) > 0
+    await bank.aclose()
