@@ -196,6 +196,7 @@ class ModelCircuitBreaker:
         failure_window_seconds: float = 60.0,
         open_duration_seconds: float = 120.0,
         capacity_open_duration_seconds: float = DEFAULT_CAPACITY_OPEN_DURATION_SECONDS,
+        channel: str = "web",
         monotonic_fn: Callable[[], float] = time.monotonic,
     ) -> None:
         self._primary_model = primary_model
@@ -205,6 +206,7 @@ class ModelCircuitBreaker:
         self._open_duration_seconds = open_duration_seconds
         self._capacity_open_duration_seconds = capacity_open_duration_seconds
         self._active_open_duration_seconds = open_duration_seconds
+        self._channel = channel
         self._monotonic_fn = monotonic_fn
 
         self._state: CircuitState = CircuitState.CLOSED
@@ -221,6 +223,11 @@ class ModelCircuitBreaker:
     def fallback_model(self) -> str:
         """Configured fallback model identifier."""
         return self._fallback_model
+
+    @property
+    def channel(self) -> str:
+        """Channel label emitted on circuit-breaker transitions ('web' or 'voice')."""
+        return self._channel
 
     @property
     def state(self) -> CircuitState:
@@ -243,6 +250,7 @@ class ModelCircuitBreaker:
                 "from_state": previous.value,
                 "to_state": new_state.value,
                 "reason": reason,
+                "channel": self._channel,
             },
         )
         logger.warning(
@@ -252,6 +260,7 @@ class ModelCircuitBreaker:
             primary_model=self._primary_model,
             fallback_model=self._fallback_model,
             reason=reason,
+            channel=self._channel,
         )
 
     def select_model(self) -> ModelSelection:

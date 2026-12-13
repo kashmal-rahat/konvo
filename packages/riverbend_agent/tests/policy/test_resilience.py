@@ -1159,3 +1159,38 @@ async def test_reconciliation_reuses_the_first_attempts_token_across_its_expiry(
     outcome = get_last_action_outcome(state)
     assert outcome is not None
     assert outcome.status == "succeeded"
+
+
+def test_circuit_breaker_transition_logs_channel_for_web_and_voice() -> None:
+    """V6 §2: Circuit-breaker transition log includes channel so alert stays on text ('web')."""
+    import structlog
+
+    from riverbend_agent.agent import build_resilient_model
+    from riverbend_agent.voice.agent import build_voice_text_model
+
+    settings = AgentSettings(
+        app_env="local",
+        google_cloud_project="test-project",
+        google_cloud_location="global",
+        gcp_region="us-central1",
+        scheduling_api_url=BASE_URL,
+        hash_hmac_key=SecretStr(TEST_KEY),
+    )
+
+    web_llm = build_resilient_model(settings)
+    voice_llm = build_voice_text_model(settings)
+    assert web_llm.breaker.channel == "web"
+    assert voice_llm.breaker.channel == "voice"
+
+    with structlog.testing.capture_logs() as logs:
+        web_llm.breaker.record_capacity_failure(is_primary=True)
+        voice_llm.breaker.record_capacity_failure(is_primary=True)
+
+    transitions = [
+        entry for entry in logs if entry.get("event") == "model_circuit_breaker_transition"
+    ]
+    assert len(transitions) == 2
+    assert transitions[0]["to_state"] == "open"
+    assert transitions[0]["channel"] == "web"
+    assert transitions[1]["to_state"] == "open"
+    assert transitions[1]["channel"] == "voice"

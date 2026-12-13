@@ -234,6 +234,7 @@ class ModelArmorRestClient:
 
     async def screen(self, text: str) -> ModelArmorResult:
         """Send user prompt text to Model Armor within a strict asyncio.timeout budget."""
+        started_at = time.monotonic()
         async with asyncio.timeout(self._timeout_seconds):
             token = await self._token_provider.get_access_token()
             headers: dict[str, str] = {"Content-Type": "application/json"}
@@ -250,7 +251,13 @@ class ModelArmorRestClient:
             if not isinstance(payload, dict):
                 msg = "Model Armor returned non-object JSON payload."
                 raise ValueError(msg)
-            return _extract_model_armor_matches(payload)
+            result = _extract_model_armor_matches(payload)
+            logger.info(
+                "model_armor_latency",
+                duration_ms=round(max(0.0, (time.monotonic() - started_at) * 1000.0), 1),
+                matched=result.matched,
+            )
+            return result
 
 
 def _delimit_user_message(text: str) -> str:

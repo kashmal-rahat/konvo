@@ -33,7 +33,9 @@ from riverbend_agent.tools import ToolDependencies, build_tools
 from riverbend_contracts import Channel
 
 _ROOT_AGENT_CACHE: LlmAgent | None = None
-_PROCESS_CIRCUIT_BREAKERS: dict[tuple[str, str, int, float, float, float], ModelCircuitBreaker] = {}
+_PROCESS_CIRCUIT_BREAKERS: dict[
+    tuple[str, str, str, int, float, float, float], ModelCircuitBreaker
+] = {}
 
 PRIORITY_PAYGO_HEADERS: dict[str, str] = {
     "X-Vertex-AI-LLM-Shared-Request-Type": "priority",
@@ -41,9 +43,14 @@ PRIORITY_PAYGO_HEADERS: dict[str, str] = {
 }
 
 
-def _get_process_circuit_breaker(settings: AgentSettings) -> ModelCircuitBreaker:
-    """Return the shared per-process ModelCircuitBreaker for the given settings."""
+def _get_process_circuit_breaker(
+    settings: AgentSettings,
+    *,
+    channel: str = Channel.WEB.value,
+) -> ModelCircuitBreaker:
+    """Return the shared per-process ModelCircuitBreaker for the given settings and channel."""
     key = (
+        channel,
         settings.agent_model,
         settings.agent_fallback_model,
         settings.circuit_breaker_failure_threshold,
@@ -60,6 +67,7 @@ def _get_process_circuit_breaker(settings: AgentSettings) -> ModelCircuitBreaker
             failure_window_seconds=settings.circuit_breaker_window_seconds,
             open_duration_seconds=settings.circuit_breaker_open_seconds,
             capacity_open_duration_seconds=settings.circuit_breaker_capacity_open_seconds,
+            channel=channel,
         )
         _PROCESS_CIRCUIT_BREAKERS[key] = breaker
     return breaker
@@ -83,6 +91,7 @@ def build_resilient_model(
     primary_llm: BaseLlm | None = None,
     fallback_llm: BaseLlm | None = None,
     breaker: ModelCircuitBreaker | None = None,
+    channel: str = Channel.WEB.value,
 ) -> CircuitBreakerLlm:
     """Wrap primary and fallback models in a per-instance CircuitBreakerLlm."""
     resolved_primary = primary_llm or LLMRegistry.new_llm(settings.agent_model)
@@ -94,6 +103,7 @@ def build_resilient_model(
         failure_window_seconds=settings.circuit_breaker_window_seconds,
         open_duration_seconds=settings.circuit_breaker_open_seconds,
         capacity_open_duration_seconds=settings.circuit_breaker_capacity_open_seconds,
+        channel=channel,
     )
     return CircuitBreakerLlm(
         model=settings.agent_model,
@@ -238,8 +248,15 @@ def build_agent(
     if model is not None:
         selected_model: str | BaseLlm = model
     else:
-        resolved_breaker = circuit_breaker or _get_process_circuit_breaker(settings)
-        selected_model = build_resilient_model(settings, breaker=resolved_breaker)
+        resolved_breaker = circuit_breaker or _get_process_circuit_breaker(
+            settings,
+            channel=channel_profile.value,
+        )
+        selected_model = build_resilient_model(
+            settings,
+            breaker=resolved_breaker,
+            channel=channel_profile.value,
+        )
 
     default_classifier, default_armor = build_default_screeners(settings)
     callbacks = build_agent_callbacks(

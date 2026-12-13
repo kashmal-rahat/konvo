@@ -647,3 +647,50 @@ def test_before_tool_callback_blocks_malformed_or_non_string_appointment_id() ->
     )  # type: ignore[operator]
     assert isinstance(non_str_slot, dict)
     assert non_str_slot["code"] == "patient_identity_not_provided"
+
+
+@respx.mock
+async def test_model_armor_and_voice_screener_log_pii_free_latency() -> None:
+    """V6 §4: Model Armor and VoiceTurnScreener log numeric duration_ms with zero prompt text."""
+    import structlog
+
+    from riverbend_agent.policy.screening import NoopSafetyClassifier
+    from riverbend_agent.voice.screening import VoiceTurnScreener
+
+    client = ModelArmorRestClient(
+        project_id="proj-a",
+        region="us-central1",
+        template_id="tpl-1",
+        token_provider=NoopAccessTokenProvider(),
+    )
+    respx.post(client.endpoint_url).mock(
+        return_value=httpx.Response(
+            200,
+            json={"sanitizationResult": {"filterMatchState": "NO_MATCH_FOUND"}},
+        )
+    )
+    screener = VoiceTurnScreener(
+        classifier=NoopSafetyClassifier(),
+        model_armor=client,
+        budget_seconds=2.0,
+    )
+    secret_text = "My name is Alex Chen, born 1988-04-12."
+    with structlog.testing.capture_logs() as logs:
+        result = await screener.screen(secret_text)
+        # Second call with exact text reuses cached task without duplicating logs.
+        result2 = await screener.screen(secret_text)
+    await screener.aclose()
+    await client.aclose()
+
+    assert result == result2
+    ma_logs = [e for e in logs if e.get("event") == "model_armor_latency"]
+    assert len(ma_logs) == 1
+    assert isinstance(ma_logs[0].get("duration_ms"), (int, float))
+    assert ma_logs[0]["matched"] is False
+
+    vs_logs = [e for e in logs if e.get("event") == "voice_screening_latency"]
+    assert len(vs_logs) == 1
+    assert isinstance(vs_logs[0].get("duration_ms"), (int, float))
+    assert vs_logs[0]["model_armor_failed_open"] is False
+    assert "Alex Chen" not in str(logs)
+    assert "1988-04-12" not in str(logs)
