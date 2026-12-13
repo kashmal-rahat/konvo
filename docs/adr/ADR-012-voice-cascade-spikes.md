@@ -730,3 +730,29 @@ Refinements approved with the voice build plan (`docs/plans/voice/README.md` §2
 
 * **Good:** the cascade keeps every Part 1 guardrail in tested code through `VoiceTurnGate` and all 12 real tools under `run_live`, with 0/60 apologies on `global` Flash-Lite in Spike 6; tool turns mask latency with cached fillers.
 * **Bad:** with the screening hold enabled, Spike 6 direct replies from a laptop measured `3.43 s` p50 / `3.78 s` p95 (above the `2.5 s` p50 target, adding ~0.8 s over Spike 5 even with Model Armor off); voice and text run on different main models so voice needs its own eval record; tool turns depend on a filler phrase to feel responsive; `us` TTS quota remains limited (`4/10` 429s); STT mid-utterance turn splitting and Part C's 4/10 follow-up silence need follow-up in V3.1.
+
+## V6 Pre-Deploy Quota Check (Vertex AI, 2026-12-13)
+
+Read-only query of Cloud Quotas v1 (`locations/global/services/aiplatform.googleapis.com/quotaInfos`) and Service Usage v1beta1 (`services/aiplatform.googleapis.com/consumerQuotaMetrics`) against the single GCP project (`$GOOGLE_CLOUD_PROJECT`, omitted):
+
+| Model | Quota metric | Location | Default / effective limit | Notes |
+|---|---|---|---:|---|
+| `gemini-3.8-flash-lite-tts` | `aiplatform.googleapis.com/global_generate_content_requests_per_minute_per_project_per_base_model` (`1/min`) | `global` | Dynamic Shared Quota (`defaultLimit=None`, `effectiveLimit=None` on fallback bucket `{}`) | No fixed per-model RPM bucket is exposed for `gemini-3.8-flash-lite-tts`; shared-capacity bursts return `429 RESOURCE_EXHAUSTED` (V5.2 observed ~15 RPM under a 4-way startup burst). Separately, `bidi_gen_concurrent_reqs_per_project_per_base_model_global` lists `gemini-3.8-flash-lite-tts-qcd = 10` (`1/10min`), and `generate_content_audio_gen_per_project_per_base_model_global` has a fallback `{}` bucket of `2` (`1/min`). |
+| `gemini-3.5-transcribe-live` | `aiplatform.googleapis.com/bidi_gen_concurrent_reqs_per_project_per_base_model_global` & `bidi_gen_concurrent_reqs_per_project_per_base_model` (`1/10min`) | `global`, `us-central1`, `asia-southeast1` | `10` / `10` concurrent requests | Covers `voice_max_calls_per_instance = 4` on one instance (including temporary 480 s rotation overlap up to 8 streams), but caps project-wide concurrent voice calls across all instances at `10`. |
+| `gemini-3.5-flash-lite` | `aiplatform.googleapis.com/global_generate_content_requests_per_minute_per_project_per_base_model` & `global_generate_content_input_tokens_per_minute_per_base_model` | `global` | DSQ / `-1` (unlimited) | No static RPM cap exposed. |
+
+<details>
+<summary>Cloud Quotas v1 &amp; Service Usage v1beta1 excerpt (2026-12-13, project ID omitted)</summary>
+
+```text
+aiplatform.googleapis.com/bidi_gen_concurrent_reqs_per_project_per_base_model 1/10min/{project}/{region}/{base_model} {'region': 'asia-southeast1', 'base_model': 'gemini-3.5-transcribe-live'} default= 10 eff= 10
+aiplatform.googleapis.com/bidi_gen_concurrent_reqs_per_project_per_base_model 1/10min/{project}/{region}/{base_model} {'region': 'us-central1', 'base_model': 'gemini-3.5-transcribe-live'} default= 10 eff= 10
+aiplatform.googleapis.com/bidi_gen_concurrent_reqs_per_project_per_base_model_global 1/10min/{project}/{base_model} {'base_model': 'gemini-3.5-transcribe-live'} default= 10 eff= 10
+aiplatform.googleapis.com/bidi_gen_concurrent_reqs_per_project_per_base_model_global 1/10min/{project}/{base_model} {'base_model': 'gemini-3.8-flash-lite-tts-qcd'} default= 10 eff= 10
+aiplatform.googleapis.com/bidi_gen_concurrent_reqs_per_project_per_base_model_global 1/10min/{project}/{base_model} {'base_model': 'gemini-3.8-flash-tts-qcd'} default= 10 eff= 10
+aiplatform.googleapis.com/generate_content_audio_gen_per_project_per_base_model_global 1/min/{project}/{base_model} {} default= 2 eff= 2
+aiplatform.googleapis.com/global_generate_content_requests_per_minute_per_project_per_base_model 1/min/{project}/{base_model} {} default= None eff= None
+aiplatform.googleapis.com/global_generate_content_input_tokens_per_minute_per_base_model 1/min/{project}/{base_model} {'base_model': 'gemini-3.5-flash-lite-qcd'} default= -1 eff= -1
+```
+
+</details>

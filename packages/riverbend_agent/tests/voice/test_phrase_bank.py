@@ -318,3 +318,199 @@ async def test_phrase_bank_hung_filler_skipped_while_bank_loads() -> None:
     assert hung_filler not in picked_texts
     assert picked_texts <= set(PHRASE_TEXTS[PhraseKey.LOOKUP][1:])
     await bank.aclose()
+
+
+async def test_phrase_bank_retries_429_with_backoff_and_succeeds() -> None:
+    """V6 §0.1: 429 RESOURCE_EXHAUSTED retries with backoff and loads all phrases cleanly."""
+    import structlog
+    from google.genai.errors import APIError
+
+    failures_left: dict[str, int] = {
+        GREETING_TEXT: 2,
+        VOICE_TROUBLE_MESSAGE: 1,
+        PHRASE_TEXTS[PhraseKey.LOOKUP][0]: 1,
+    }
+    now = 100.0
+    recorded_sleeps: list[float] = []
+
+    async def _fake_sleep(delay: float) -> None:
+        nonlocal now
+        recorded_sleeps.append(delay)
+        now += delay
+        await asyncio.sleep(0)
+
+    class _RateLimitedEgress(LiveEgress):
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        async def __call__(
+            self,
+            text: AsyncIterator[str],
+            *,
+            cancel: asyncio.Event,
+        ) -> AsyncGenerator[EgressEvent]:
+            full = "".join([chunk async for chunk in text])
+            self.calls.append(full)
+            if cancel.is_set():
+                return
+            remaining = failures_left.get(full, 0)
+            if remaining > 0:
+                failures_left[full] = remaining - 1
+                raise APIError(
+                    429,
+                    {
+                        "error": {
+                            "code": 429,
+                            "message": "Resource exhausted",
+                            "status": "RESOURCE_EXHAUSTED",
+                        }
+                    },
+                )
+            pcm = b"\x01\x02" * max(240, len(full) * 24)
+            yield AudioChunk(blob=types.Blob(data=pcm, mime_type="audio/pcm;rate=24000"))
+            yield AgentSpokenOutput(text=full)
+
+    egress = _RateLimitedEgress()
+    bank = PhraseBank(
+        egress,
+        rate_limit_retry_delays=(1.5, 3.0, 6.0),
+        monotonic_fn=lambda: now,
+        sleep_fn=_fake_sleep,
+    )
+
+    with structlog.testing.capture_logs() as logs:
+        await bank.wait_ready(timeout_seconds=5.0)
+
+    assert bank.is_loaded is True
+    assert bank.get(PhraseKey.GREETING) is not None
+    assert bank.get(PhraseKey.TROUBLE) is not None
+    assert recorded_sleeps
+    assert any(delay >= 1.5 for delay in recorded_sleeps)
+    expected_total = sum(len(variants) for variants in PHRASE_TEXTS.values())
+    assert len(egress.calls) == expected_total + 4
+
+    rate_limit_logs = [e for e in logs if e.get("event") == "voice_phrase_synthesis_rate_limited"]
+    assert len(rate_limit_logs) == 4
+    for entry in rate_limit_logs:
+        assert GREETING_TEXT not in str(entry)
+        assert VOICE_TROUBLE_MESSAGE not in str(entry)
+
+    synth_logs = [e for e in logs if e.get("event") == "voice_phrase_synthesized"]
+    assert len(synth_logs) == expected_total
+    assert all(isinstance(e.get("duration_ms"), (int, float)) for e in synth_logs)
+
+    loaded_logs = [e for e in logs if e.get("event") == "voice_phrase_bank_loaded"]
+    assert len(loaded_logs) == 1
+    assert isinstance(loaded_logs[0].get("duration_ms"), (int, float))
+    await bank.aclose()
+
+
+async def test_phrase_bank_paces_requests_by_min_interval() -> None:
+    """V6 §0.1: min_interval_seconds spaces TTS starts across workers to stay within RPM quota."""
+    now = 0.0
+    start_times: list[float] = []
+
+    async def _fake_sleep(delay: float) -> None:
+        nonlocal now
+        now += delay
+        await asyncio.sleep(0)
+
+    class _RecordingEgress(LiveEgress):
+        async def __call__(
+            self,
+            text: AsyncIterator[str],
+            *,
+            cancel: asyncio.Event,
+        ) -> AsyncGenerator[EgressEvent]:
+            start_times.append(now)
+            full = "".join([chunk async for chunk in text])
+            if cancel.is_set():
+                return
+            pcm = b"\x01\x02" * max(240, len(full) * 24)
+            yield AudioChunk(blob=types.Blob(data=pcm, mime_type="audio/pcm;rate=24000"))
+            yield AgentSpokenOutput(text=full)
+
+    bank = PhraseBank(
+        _RecordingEgress(),
+        min_interval_seconds=4.0,
+        monotonic_fn=lambda: now,
+        sleep_fn=_fake_sleep,
+    )
+    await bank.wait_ready(timeout_seconds=5.0)
+    assert bank.is_loaded is True
+
+    expected_total = sum(len(variants) for variants in PHRASE_TEXTS.values())
+    assert len(start_times) == expected_total
+    import itertools
+
+    for prev, curr in itertools.pairwise(start_times):
+        assert curr - prev >= 4.0 - 1e-9
+    await bank.aclose()
+
+
+async def test_phrase_bank_retains_succeeded_phrases_across_retries() -> None:
+    """V6 §0.1: Succeeded phrases are kept across load retries (never re-synthesized)."""
+    from google.genai.errors import APIError
+
+    fail_trouble_with_429 = True
+    calls: list[str] = []
+
+    async def _fast_sleep(_delay: float) -> None:
+        await asyncio.sleep(0)
+
+    class _RetainingCheckEgress(LiveEgress):
+        async def __call__(
+            self,
+            text: AsyncIterator[str],
+            *,
+            cancel: asyncio.Event,
+        ) -> AsyncGenerator[EgressEvent]:
+            full = "".join([chunk async for chunk in text])
+            calls.append(full)
+            if cancel.is_set():
+                return
+            if fail_trouble_with_429 and full == VOICE_TROUBLE_MESSAGE:
+                raise APIError(
+                    429,
+                    {
+                        "error": {
+                            "code": 429,
+                            "message": "Resource exhausted",
+                            "status": "RESOURCE_EXHAUSTED",
+                        }
+                    },
+                )
+            pcm = b"\x01\x02" * max(240, len(full) * 24)
+            yield AudioChunk(blob=types.Blob(data=pcm, mime_type="audio/pcm;rate=24000"))
+            yield AgentSpokenOutput(text=full)
+
+    bank = PhraseBank(
+        _RetainingCheckEgress(),
+        rate_limit_retry_delays=(0.01,),
+        sleep_fn=_fast_sleep,
+    )
+
+    with pytest.raises(VoiceUnavailableError):
+        await bank.wait_ready(timeout_seconds=5.0)
+    assert bank.is_loaded is False
+
+    expected_total = sum(len(variants) for variants in PHRASE_TEXTS.values())
+    # 15 non-trouble phrases succeeded once; trouble failed initial + 1 retry = 2 attempts.
+    assert len(calls) == (expected_total - 1) + 2
+    calls.clear()
+
+    # Recover trouble: retry must synthesize ONLY the 1 missing phrase, not the 15 cached ones.
+    fail_trouble_with_429 = False
+    await bank.wait_ready(timeout_seconds=5.0)
+    assert bool(bank.is_loaded) is True
+    assert calls == [VOICE_TROUBLE_MESSAGE]
+    assert bank.get(PhraseKey.GREETING) is not None
+    assert bank.get(PhraseKey.TROUBLE) is not None
+    assert bank.get(PhraseKey.STILL_THERE) is not None
+    await bank.aclose()
+
+    # Negative pacing or backoff configuration is rejected immediately.
+    with pytest.raises(ValueError, match="min_interval_seconds"):
+        PhraseBank(_RetainingCheckEgress(), min_interval_seconds=-1.0)
+    with pytest.raises(ValueError, match="rate_limit_retry_delays"):
+        PhraseBank(_RetainingCheckEgress(), rate_limit_retry_delays=(1.0, -0.5))

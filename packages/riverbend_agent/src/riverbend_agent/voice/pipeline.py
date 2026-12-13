@@ -30,6 +30,7 @@ from riverbend_agent.voice.call_timers import (
     PLAYBACK_DONE_FALLBACK_SECONDS,
     CallTimers,
     ClosingKind,
+    end_reason_for_closing,
 )
 from riverbend_agent.voice.events import (
     AgentCaption,
@@ -290,9 +291,12 @@ class CascadeVoicePipeline:
         self._shutdown_started = True
         self._emit(CallEnding(reason=reason))
         self._cancel_resume_timer()
+        self._close_live_queue()
+        self._shutdown_task = asyncio.create_task(self._drain_and_finalize(reason))
+
+    def _close_live_queue(self) -> None:
         if not self._live_queue.closed:
             self._live_queue.close()
-        self._shutdown_task = asyncio.create_task(self._drain_and_finalize(reason))
 
     # --- VoiceTurnHooks implementation ------------------------------------------------------
 
@@ -658,6 +662,7 @@ class CascadeVoicePipeline:
             response_modalities=[types.Modality.AUDIO],
             save_live_blob=False,
         )
+        clean_exit = False
         try:
             with capture_reconciled_commit() as captured, capture_answering_model() as models:
                 self._captured_commits = captured
@@ -669,6 +674,7 @@ class CascadeVoicePipeline:
                     run_config=run_config,
                 ):
                     self._handle_live_event(event)
+            clean_exit = True
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -680,13 +686,34 @@ class CascadeVoicePipeline:
             )
         finally:
             if not self._shutdown_started:
-                self._end_reason = EndReason.ERROR
-                self._ending = True
-                self._shutdown_started = True
-                self._cancel_resume_timer()
-                if not self._live_queue.closed:
-                    self._live_queue.close()
-                await self._finalize(EndReason.ERROR)
+                await self._handle_run_live_exit(clean_exit=clean_exit)
+
+    async def _handle_run_live_exit(self, *, clean_exit: bool) -> None:
+        if clean_exit and self._timers.closing_kind is not None:
+            closing_reply_id = self._timers.closing_reply_id
+            if closing_reply_id is not None and closing_reply_id in self._ended_replies:
+                self._close_live_queue()
+                return
+            reason = end_reason_for_closing(self._timers.closing_kind)
+        elif (
+            clean_exit
+            and self._turn.turn == 0
+            and not self._open_tool_calls
+            and not self._reply_in_flight
+        ):
+            reason = EndReason.SILENCE
+        else:
+            if clean_exit and self._error_type is None:
+                self._error_type = "LiveStreamClosed"
+            reason = EndReason.ERROR
+
+        self._end_reason = reason
+        self._ending = True
+        self._shutdown_started = True
+        self._emit(CallEnding(reason=reason))
+        self._cancel_resume_timer()
+        self._close_live_queue()
+        await self._finalize(reason)
 
     def _handle_live_event(self, event: Event) -> None:
         self._handle_transcriptions(event)

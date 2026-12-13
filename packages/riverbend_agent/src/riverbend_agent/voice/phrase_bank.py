@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import secrets
-from collections.abc import AsyncIterator, Callable, Sequence
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 
 import structlog
 from google.adk.live import AgentSpokenOutput, AudioChunk, LiveEgress
 
+from riverbend_agent.resilience import is_capacity_error
 from riverbend_agent.voice.phrases import (
     PHRASE_TEXTS,
     REQUIRED_PHRASE_KEYS,
@@ -23,6 +25,8 @@ logger = structlog.get_logger(__name__)
 DEFAULT_PHRASE_CONCURRENCY = 4
 DEFAULT_PHRASE_WAIT_TIMEOUT_SECONDS = 10.0
 DEFAULT_PHRASE_SYNTHESIS_TIMEOUT_SECONDS = 10.0
+DEFAULT_PHRASE_MIN_INTERVAL_SECONDS = 0.0
+DEFAULT_PHRASE_429_RETRY_DELAYS_SECONDS: tuple[float, ...] = (2.0, 4.0, 8.0, 16.0, 32.0)
 _BYTES_PER_SAMPLE = 2
 
 
@@ -56,7 +60,54 @@ def _normalize_spoken_text(text: str) -> str:
     return " ".join(text.split())
 
 
-async def _synthesize_phrase(
+class _RequestPacer:
+    """Spaces TTS synthesis starts and coordinates shared 429 cooldowns across workers."""
+
+    def __init__(
+        self,
+        *,
+        min_interval_seconds: float,
+        monotonic_fn: Callable[[], float],
+        sleep_fn: Callable[[float], Awaitable[None]],
+    ) -> None:
+        self._min_interval_seconds = min_interval_seconds
+        self._monotonic = monotonic_fn
+        self._sleep = sleep_fn
+        self._lock = asyncio.Lock()
+        self._next_allowed_at: float = 0.0
+
+    async def wait_turn(self) -> None:
+        """Wait until both the minimum start interval and any active 429 cooldown have elapsed."""
+        async with self._lock:
+            while True:
+                now = self._monotonic()
+                wait_for = self._next_allowed_at - now
+                if wait_for <= 0.0:
+                    if self._min_interval_seconds > 0.0:
+                        self._next_allowed_at = now + self._min_interval_seconds
+                    return
+                await self._sleep(wait_for)
+
+    def backoff(self, delay_seconds: float) -> None:
+        """Push the shared earliest-next-request timestamp forward after a 429 response."""
+        self._next_allowed_at = max(
+            self._next_allowed_at,
+            self._monotonic() + max(0.0, delay_seconds),
+        )
+
+
+def _ordered_phrase_work() -> list[tuple[PhraseKey, str]]:
+    """Return required phrases first so greeting/trouble synthesize before optional fillers."""
+    required: list[tuple[PhraseKey, str]] = []
+    optional: list[tuple[PhraseKey, str]] = []
+    for key, variants in PHRASE_TEXTS.items():
+        bucket = required if key in REQUIRED_PHRASE_KEYS else optional
+        for text in variants:
+            bucket.append((key, text))
+    return [*required, *optional]
+
+
+async def _synthesize_once(
     tts: LiveEgress,
     *,
     key: PhraseKey,
@@ -70,30 +121,20 @@ async def _synthesize_phrase(
     rate = DEFAULT_OUTPUT_PCM_RATE
     async with semaphore:
         stream = tts(_single_text_stream(text), cancel=cancel)
-        try:
-            async with contextlib.aclosing(stream) as events:
-                try:
-                    async with asyncio.timeout(synthesis_timeout_seconds):
-                        async for event in events:
-                            if isinstance(event, AudioChunk):
-                                if event.blob.data:
-                                    chunks.append(bytes(event.blob.data))
-                                _, _, parsed_rate = parse_audio_mime(event.blob.mime_type)
-                                rate = parsed_rate
-                            elif isinstance(event, AgentSpokenOutput):
-                                spoken_parts.append(event.text)
-                except BaseException:
-                    cancel.set()
-                    raise
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.warning(
-                "voice_phrase_synthesis_failed",
-                phrase_key=key.value,
-                error_type=type(exc).__name__,
-            )
-            return None
+        async with contextlib.aclosing(stream) as events:
+            try:
+                async with asyncio.timeout(synthesis_timeout_seconds):
+                    async for event in events:
+                        if isinstance(event, AudioChunk):
+                            if event.blob.data:
+                                chunks.append(bytes(event.blob.data))
+                            _, _, parsed_rate = parse_audio_mime(event.blob.mime_type)
+                            rate = parsed_rate
+                        elif isinstance(event, AgentSpokenOutput):
+                            spoken_parts.append(event.text)
+            except BaseException:
+                cancel.set()
+                raise
 
     pcm = b"".join(chunks)
     if not pcm:
@@ -103,6 +144,61 @@ async def _synthesize_phrase(
         logger.warning("voice_phrase_incomplete_text", phrase_key=key.value)
         return None
     return CachedPhrase(key=key, text=text, pcm=pcm, sample_rate=rate)
+
+
+async def _synthesize_phrase(
+    tts: LiveEgress,
+    *,
+    key: PhraseKey,
+    text: str,
+    semaphore: asyncio.Semaphore,
+    pacer: _RequestPacer,
+    synthesis_timeout_seconds: float,
+    rate_limit_retry_delays: tuple[float, ...],
+    monotonic_fn: Callable[[], float],
+) -> CachedPhrase | None:
+    attempt = 0
+    while True:
+        await pacer.wait_turn()
+        started_at = monotonic_fn()
+        try:
+            phrase = await _synthesize_once(
+                tts,
+                key=key,
+                text=text,
+                semaphore=semaphore,
+                synthesis_timeout_seconds=synthesis_timeout_seconds,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if is_capacity_error(exc) and attempt < len(rate_limit_retry_delays):
+                delay = rate_limit_retry_delays[attempt]
+                logger.warning(
+                    "voice_phrase_synthesis_rate_limited",
+                    phrase_key=key.value,
+                    attempt=attempt + 1,
+                    retry_delay_seconds=delay,
+                )
+                pacer.backoff(delay)
+                attempt += 1
+                continue
+            logger.warning(
+                "voice_phrase_synthesis_failed",
+                phrase_key=key.value,
+                error_type=type(exc).__name__,
+                attempts=attempt + 1,
+            )
+            return None
+
+        if phrase is not None:
+            logger.info(
+                "voice_phrase_synthesized",
+                phrase_key=key.value,
+                duration_ms=round(max(0.0, (monotonic_fn() - started_at) * 1000.0), 1),
+                attempts=attempt + 1,
+            )
+        return phrase
 
 
 class PhraseBank:
@@ -115,6 +211,10 @@ class PhraseBank:
         max_concurrency: int = DEFAULT_PHRASE_CONCURRENCY,
         synthesis_timeout_seconds: float = DEFAULT_PHRASE_SYNTHESIS_TIMEOUT_SECONDS,
         choose_fn: Callable[[Sequence[CachedPhrase]], CachedPhrase] | None = None,
+        min_interval_seconds: float = DEFAULT_PHRASE_MIN_INTERVAL_SECONDS,
+        rate_limit_retry_delays: Sequence[float] = DEFAULT_PHRASE_429_RETRY_DELAYS_SECONDS,
+        monotonic_fn: Callable[[], float] = time.monotonic,
+        sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         if max_concurrency < 1:
             msg = "max_concurrency must be at least 1."
@@ -122,12 +222,24 @@ class PhraseBank:
         if synthesis_timeout_seconds <= 0.0:
             msg = "synthesis_timeout_seconds must be positive."
             raise ValueError(msg)
+        if min_interval_seconds < 0.0:
+            msg = "min_interval_seconds must not be negative."
+            raise ValueError(msg)
+        retry_delays = tuple(float(delay) for delay in rate_limit_retry_delays)
+        if any(delay < 0.0 for delay in retry_delays):
+            msg = "rate_limit_retry_delays must not contain negative values."
+            raise ValueError(msg)
         self._tts = tts
         self._max_concurrency = max_concurrency
         self._synthesis_timeout_seconds = synthesis_timeout_seconds
         self._choose = choose_fn or secrets.choice
+        self._min_interval_seconds = min_interval_seconds
+        self._rate_limit_retry_delays = retry_delays
+        self._monotonic = monotonic_fn
+        self._sleep = sleep_fn
 
         self._loaded: bool = False
+        self._cached: dict[tuple[PhraseKey, str], CachedPhrase] = {}
         self._phrases: dict[PhraseKey, tuple[CachedPhrase, ...]] = {}
         self._load_task: asyncio.Task[None] | None = None
         self._last_error: VoiceUnavailableError | None = None
@@ -194,10 +306,16 @@ class PhraseBank:
                 await task
 
     async def _load_all(self) -> None:
+        started_at = self._monotonic()
         semaphore = asyncio.Semaphore(self._max_concurrency)
-        work: list[tuple[PhraseKey, str]] = [
-            (key, text) for key, variants in PHRASE_TEXTS.items() for text in variants
-        ]
+        pacer = _RequestPacer(
+            min_interval_seconds=self._min_interval_seconds,
+            monotonic_fn=self._monotonic,
+            sleep_fn=self._sleep,
+        )
+        ordered_work = _ordered_phrase_work()
+        pending = [item for item in ordered_work if item not in self._cached]
+
         results = await asyncio.gather(
             *(
                 _synthesize_phrase(
@@ -205,22 +323,31 @@ class PhraseBank:
                     key=key,
                     text=text,
                     semaphore=semaphore,
+                    pacer=pacer,
                     synthesis_timeout_seconds=self._synthesis_timeout_seconds,
+                    rate_limit_retry_delays=self._rate_limit_retry_delays,
+                    monotonic_fn=self._monotonic,
                 )
-                for key, text in work
+                for key, text in pending
             )
         )
+        for phrase in results:
+            if phrase is not None:
+                self._cached[(phrase.key, phrase.text)] = phrase
 
         grouped: dict[PhraseKey, list[CachedPhrase]] = {}
         missing_count = 0
-        for phrase in results:
-            if phrase is None:
-                missing_count += 1
-                continue
-            grouped.setdefault(phrase.key, []).append(phrase)
+        for key, variants in PHRASE_TEXTS.items():
+            for text in variants:
+                cached = self._cached.get((key, text))
+                if cached is None:
+                    missing_count += 1
+                    continue
+                grouped.setdefault(key, []).append(cached)
 
         missing_required = sorted(key.value for key in REQUIRED_PHRASE_KEYS if not grouped.get(key))
         if missing_required:
+            # Keep self._cached intact so the next retry only synthesizes missing phrases.
             self._phrases = {}
             self._loaded = False
             self._last_error = VoiceUnavailableError(
@@ -229,6 +356,7 @@ class PhraseBank:
             logger.warning(
                 "voice_phrase_bank_unavailable",
                 missing_required=missing_required,
+                cached_count=len(self._cached),
                 missing_count=missing_count,
             )
             return
@@ -238,6 +366,7 @@ class PhraseBank:
         self._last_error = None
         logger.info(
             "voice_phrase_bank_loaded",
-            loaded_count=len(work) - missing_count,
+            loaded_count=len(ordered_work) - missing_count,
             missing_count=missing_count,
+            duration_ms=round(max(0.0, (self._monotonic() - started_at) * 1000.0), 1),
         )
