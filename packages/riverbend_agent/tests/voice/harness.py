@@ -367,6 +367,7 @@ class PipelineTestRig:
     tts: Any
     session_ref_hash: str
     client_ip_hash: str
+    wait_all_phrases: bool = False
     events: list[VoiceEvent] = field(default_factory=list)
     _reader_task: asyncio.Task[None] | None = None
     _waiters: list[tuple[Callable[[VoiceEvent], bool], asyncio.Future[VoiceEvent]]] = field(
@@ -381,6 +382,8 @@ class PipelineTestRig:
     async def start(self, *, send_initial_audio: bool = True) -> None:
         """Start the call via CascadeVoicePipelineFactory and begin collecting VoiceEvents."""
         pipeline = await self.factory.start_call(self.call)
+        if self.wait_all_phrases and self.factory.phrase_bank is not None:
+            await self.factory.phrase_bank.wait_all_loaded()
         self.pipeline = pipeline
 
         async def _read() -> None:
@@ -610,6 +613,7 @@ async def build_pipeline_rig(
         "commit_grace_timeout_seconds": 0.3,
         "commit_reconcile_poll_seconds": 0.02,
         "voice_resume_seconds": 0.15,
+        "voice_phrase_bank_min_interval_seconds": 0.0,
     }
     if settings_overrides:
         cfg_kwargs.update(settings_overrides)
@@ -666,4 +670,5 @@ async def build_pipeline_rig(
         tts=resolved_tts,
         session_ref_hash=session_ref_hash,
         client_ip_hash=client_ip_hash,
+        wait_all_phrases=enable_phrases and phrase_bank is None,
     )

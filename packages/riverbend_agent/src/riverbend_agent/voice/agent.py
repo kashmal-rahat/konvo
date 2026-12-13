@@ -53,6 +53,7 @@ def build_voice_text_model(settings: AgentSettings) -> CircuitBreakerLlm:
         failure_window_seconds=settings.circuit_breaker_window_seconds,
         open_duration_seconds=settings.circuit_breaker_open_seconds,
         capacity_open_duration_seconds=settings.voice_circuit_open_seconds,
+        channel=Channel.VOICE.value,
     )
     return CircuitBreakerLlm(
         model=settings.voice_text_model,

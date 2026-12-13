@@ -217,3 +217,122 @@ def test_fake_speech_mode_starts_with_no_gcp_project_and_completes_booking(
 
             ws.send_text(json.dumps({"type": "end"}))
             _recv_until(ws, lambda m: m.get("type") == "ending")
+
+
+@pytest.mark.unit
+def test_fake_speech_idle_zero_turn_cascade_close_ends_with_error_and_named_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """V6 §0.2 (B1): Idle 0-turn STT 1000 OK close reports error/SttSessionClosed."""
+    from collections.abc import AsyncGenerator, AsyncIterator
+
+    import structlog
+    from google.adk.live import IngressEvent, LiveIngress, UserSpeechStarted
+    from google.genai import types as genai_types
+    from google.genai.errors import APIError
+
+    class _Idle1000CloseFakeStt(LiveIngress):
+        """Mimics GeminiSTT exhausting reconnects with APIError(1000) during idle silence."""
+
+        async def __call__(
+            self,
+            audio: AsyncIterator[genai_types.Blob],
+        ) -> AsyncGenerator[IngressEvent]:
+            frames = 0
+            async for _blob in audio:
+                frames += 1
+                if frames < 0:
+                    yield UserSpeechStarted()  # pragma: no cover
+                if frames >= 3:
+                    raise APIError(
+                        1000,
+                        {"error": {"code": 1000, "message": "Normal closure"}},
+                    )
+
+    monkeypatch.setattr(voice_runtime_mod, "FakeVoiceStt", _Idle1000CloseFakeStt)
+
+    clock = FixedClock(FROZEN_NOW)
+    sched_settings = SchedulingApiSettings(
+        app_env="local",
+        slot_token_hmac_key=SecretStr("test-slot-key-123456"),
+        appointment_token_hmac_key=SecretStr("test-appt-key-123456"),
+        hash_hmac_key=SecretStr("test-hash-key-123456"),
+        trust_local_gateway_headers=True,
+        clinic_clock_override=FROZEN_NOW.isoformat(),
+    )
+    sched_container = build_scheduling_container(settings=sched_settings, clock=clock)
+    sched_app = create_scheduling_app(sched_settings, container=sched_container)
+    http_client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=sched_app),
+        base_url="http://scheduling-api.test",
+    )
+    api_client = SchedulingApiClient(
+        base_url="http://scheduling-api.test",
+        http_client=http_client,
+        id_token_provider=NoopIdTokenProvider(),
+    )
+
+    gw_settings = GatewaySettings(
+        app_env="local",
+        llm_mode=LlmMode.STUB,
+        voice_enabled=True,
+        voice_speech_mode=VoiceSpeechMode.FAKE,
+        google_cloud_project=None,
+        google_cloud_location=None,
+        chat_access_mode="disabled",
+        scheduling_api_url="http://scheduling-api.test",
+        hash_hmac_key=SecretStr("test-hash-key-123456"),
+        session_cookie_key=SecretStr("test-cookie-key-123456"),
+        client_ip_mode=ClientIpMode.LOCAL_PEER,
+        cors_allowed_origins=[ORIGIN],
+        cookie_secure=False,
+        clinic_clock_override=FROZEN_NOW.isoformat(),
+        voice_silence_prompt_seconds=30.0,
+        voice_silence_end_seconds=30.0,
+    )
+    app = create_app(gw_settings, api_client=api_client, clock=clock)
+
+    with structlog.testing.capture_logs() as logs, TestClient(app) as client:
+        sess_resp = client.post("/v1/chat/sessions", headers={"Origin": ORIGIN})
+        assert sess_resp.status_code == 201
+
+        with client.websocket_connect(
+            "/v1/chat/sessions/current/voice",
+            headers={"Origin": ORIGIN},
+        ) as ws:
+            _recv_until(ws, lambda m: m.get("type") == "ready")
+            _recv_until(ws, lambda m: m.get("type") == "reply_end")
+            _recv_until(ws, lambda m: m.get("type") == "state" and m.get("state") == "listening")
+
+            # Stream silent frames with zero speech until STT raises APIError(1000).
+            silence = _pcm16_silence(64)
+            for _ in range(4):
+                ws.send_bytes(silence)
+
+            received_json: list[dict[str, Any]] = []
+            close_code: int | None = None
+            for _ in range(100):
+                raw = ws.receive()
+                if raw.get("type") == "websocket.close":
+                    close_code = raw.get("code")
+                    break
+                if raw.get("text") is not None:
+                    received_json.append(json.loads(raw["text"]))
+
+            assert close_code == 1011
+            assert any(
+                m.get("type") == "error" and m.get("code") == "voice_unavailable"
+                for m in received_json
+            )
+            assert any(
+                m.get("type") == "ending" and m.get("reason") == "error" for m in received_json
+            )
+
+    result_logs = [entry for entry in logs if entry.get("event") == "voice_call_result"]
+    assert len(result_logs) == 1
+    assert result_logs[0]["result"] == "error"
+    assert result_logs[0]["reason"] == "error"
+    ended_logs = [entry for entry in logs if entry.get("event") == "voice_call_ended"]
+    assert len(ended_logs) == 1
+    assert ended_logs[0]["reason"] == "error"
+    assert ended_logs[0]["error_type"] == "SttSessionClosed"

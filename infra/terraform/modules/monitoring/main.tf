@@ -361,13 +361,101 @@ resource "google_logging_metric" "emergency_short_circuits" {
 resource "google_logging_metric" "circuit_breaker_open" {
   project     = var.project_id
   name        = "riverbend_model_circuit_breaker_open"
-  description = "Count of per-instance model circuit breaker transitions to OPEN."
-  filter      = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${var.conversation_gateway_service_name}\" AND jsonPayload.event=\"model_circuit_breaker_transition\" AND jsonPayload.to_state=\"open\""
+  description = "Count of per-instance text-chat model circuit breaker transitions to OPEN (excludes voice, which opens more readily per T7)."
+  filter      = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${var.conversation_gateway_service_name}\" AND jsonPayload.event=\"model_circuit_breaker_transition\" AND jsonPayload.to_state=\"open\" AND jsonPayload.channel=\"web\""
 
   metric_descriptor {
     metric_kind = "DELTA"
     value_type  = "INT64"
     unit        = "1"
+  }
+}
+
+# --- Part 2 Voice Log-Based Metrics & Error-Rate Alert (V6 §2) ---
+
+resource "google_logging_metric" "voice_call_ended" {
+  project     = var.project_id
+  name        = "riverbend_voice_call_ended"
+  description = "Count of pipeline voice_call_ended events labeled by end reason."
+  filter      = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${var.conversation_gateway_service_name}\" AND jsonPayload.event=\"voice_call_ended\""
+
+  label_extractors = {
+    reason = "EXTRACT(jsonPayload.reason)"
+  }
+
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+    unit        = "1"
+
+    labels {
+      key         = "reason"
+      value_type  = "STRING"
+      description = "Pipeline EndReason value for the completed voice call."
+    }
+  }
+}
+
+resource "google_logging_metric" "voice_call_result" {
+  project     = var.project_id
+  name        = "riverbend_voice_call_result"
+  description = "Count of gateway voice_call_result events labeled by result (ok|disconnected|slow_client|error)."
+  filter      = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${var.conversation_gateway_service_name}\" AND jsonPayload.event=\"voice_call_result\""
+
+  label_extractors = {
+    result = "EXTRACT(jsonPayload.result)"
+  }
+
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+    unit        = "1"
+
+    labels {
+      key         = "result"
+      value_type  = "STRING"
+      description = "Gateway call result classification: ok, disconnected, slow_client, or error."
+    }
+  }
+}
+
+resource "google_logging_metric" "voice_turn_latency" {
+  project         = var.project_id
+  name            = "riverbend_voice_turn_latency_ms"
+  description     = "Distribution of server-side voice turn latency (ms from STT final to first audio) from voice_turn_latency logs."
+  filter          = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${var.conversation_gateway_service_name}\" AND jsonPayload.event=\"voice_turn_latency\" AND jsonPayload.first_audio_ms>=0"
+  value_extractor = "EXTRACT(jsonPayload.first_audio_ms)"
+
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "DISTRIBUTION"
+    unit        = "ms"
+  }
+
+  bucket_options {
+    explicit_buckets {
+      bounds = [250, 500, 1000, 1500, 2000, 2500, 3000, 4000, 6000, 8000, 12000, 16000]
+    }
+  }
+}
+
+resource "google_logging_metric" "voice_client_latency" {
+  project         = var.project_id
+  name            = "riverbend_voice_client_latency_ms"
+  description     = "Distribution of browser-measured voice turn latency (ms from end of caller speech to first audio) from voice_client_latency logs."
+  filter          = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${var.conversation_gateway_service_name}\" AND jsonPayload.event=\"voice_client_latency\" AND jsonPayload.ms>=0"
+  value_extractor = "EXTRACT(jsonPayload.ms)"
+
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "DISTRIBUTION"
+    unit        = "ms"
+  }
+
+  bucket_options {
+    explicit_buckets {
+      bounds = [250, 500, 1000, 1500, 2000, 2500, 3000, 4000, 6000, 8000, 12000, 16000]
+    }
   }
 }
 
@@ -449,13 +537,13 @@ resource "google_monitoring_alert_policy" "emergency_short_circuit_info" {
 
 resource "google_monitoring_alert_policy" "circuit_breaker_open" {
   project               = var.project_id
-  display_name          = "Riverbend Alert — Model Circuit Breaker Open"
+  display_name          = "Riverbend Alert — Model Circuit Breaker Open (Text)"
   combiner              = "OR"
   severity              = "ERROR"
   notification_channels = local.notification_channels
 
   conditions {
-    display_name = "Primary model circuit breaker opened more than 5 times in 30 minutes"
+    display_name = "Primary text model circuit breaker opened more than 5 times in 30 minutes"
     condition_threshold {
       filter          = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.circuit_breaker_open.name}\" AND resource.type=\"cloud_run_revision\""
       comparison      = "COMPARISON_GT"
@@ -467,6 +555,59 @@ resource "google_monitoring_alert_policy" "circuit_breaker_open" {
         cross_series_reducer = "REDUCE_SUM"
       }
     }
+  }
+}
+
+resource "google_monitoring_alert_policy" "voice_call_error_rate" {
+  project               = var.project_id
+  display_name          = "Riverbend Alert — Voice Call Error Rate (> 10%)"
+  combiner              = "AND"
+  severity              = "ERROR"
+  notification_channels = local.notification_channels
+
+  conditions {
+    display_name = "More than 10% of non-disconnected voice calls ended in error over 1 hour"
+    condition_threshold {
+      filter          = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.voice_call_result.name}\" AND resource.type=\"cloud_run_revision\" AND metric.labels.result=\"error\""
+      comparison      = "COMPARISON_GT"
+      threshold_value = 0.1
+      duration        = "0s"
+
+      aggregations {
+        alignment_period     = "3600s"
+        per_series_aligner   = "ALIGN_SUM"
+        cross_series_reducer = "REDUCE_SUM"
+      }
+
+      denominator_filter = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.voice_call_result.name}\" AND resource.type=\"cloud_run_revision\" AND metric.labels.result!=\"disconnected\""
+
+      denominator_aggregations {
+        alignment_period     = "3600s"
+        per_series_aligner   = "ALIGN_SUM"
+        cross_series_reducer = "REDUCE_SUM"
+      }
+    }
+  }
+
+  conditions {
+    display_name = "At least 5 non-disconnected voice calls completed in the hour"
+    condition_threshold {
+      filter          = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.voice_call_result.name}\" AND resource.type=\"cloud_run_revision\" AND metric.labels.result!=\"disconnected\""
+      comparison      = "COMPARISON_GT"
+      threshold_value = 4
+      duration        = "0s"
+
+      aggregations {
+        alignment_period     = "3600s"
+        per_series_aligner   = "ALIGN_SUM"
+        cross_series_reducer = "REDUCE_SUM"
+      }
+    }
+  }
+
+  documentation {
+    mime_type = "text/markdown"
+    content   = "Over 10% of non-disconnected voice calls in the past hour (with at least 5 calls) ended with result=error. Deploy shutdowns and client disconnects (result=disconnected) are excluded."
   }
 }
 
@@ -580,12 +721,12 @@ resource "google_monitoring_dashboard" "riverbend_ops" {
           width  = 6
           height = 4
           widget = {
-            title = "Cloud Run Request Latency (p95)"
+            title = "Cloud Run HTTP Request Latency (p95, excl. WebSockets)"
             xyChart = {
               dataSets = [{
                 timeSeriesQuery = {
                   timeSeriesFilter = {
-                    filter = "resource.type=\"cloud_run_revision\" AND metric.type=\"run.googleapis.com/request_latencies\""
+                    filter = "resource.type=\"cloud_run_revision\" AND metric.type=\"run.googleapis.com/request_latencies\" AND metric.labels.response_code_class!=\"1xx\""
                     aggregation = {
                       alignmentPeriod    = "60s"
                       perSeriesAligner   = "ALIGN_DELTA"
@@ -673,6 +814,75 @@ resource "google_monitoring_dashboard" "riverbend_ops" {
                   }
                   plotType   = "LINE"
                   targetAxis = "Y1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          xPos   = 0
+          yPos   = 8
+          width  = 6
+          height = 4
+          widget = {
+            title = "Voice Call End Reasons"
+            xyChart = {
+              dataSets = [{
+                timeSeriesQuery = {
+                  timeSeriesFilter = {
+                    filter = "resource.type=\"cloud_run_revision\" AND metric.type=\"logging.googleapis.com/user/${google_logging_metric.voice_call_ended.name}\""
+                    aggregation = {
+                      alignmentPeriod    = "300s"
+                      perSeriesAligner   = "ALIGN_SUM"
+                      crossSeriesReducer = "REDUCE_SUM"
+                      groupByFields      = ["metric.label.reason"]
+                    }
+                  }
+                }
+                plotType   = "LINE"
+                targetAxis = "Y1"
+              }]
+            }
+          }
+        },
+        {
+          xPos   = 6
+          yPos   = 8
+          width  = 6
+          height = 4
+          widget = {
+            title = "Voice Turn Latency (p95 — Server & Browser)"
+            xyChart = {
+              dataSets = [
+                {
+                  timeSeriesQuery = {
+                    timeSeriesFilter = {
+                      filter = "resource.type=\"cloud_run_revision\" AND metric.type=\"logging.googleapis.com/user/${google_logging_metric.voice_turn_latency.name}\""
+                      aggregation = {
+                        alignmentPeriod    = "300s"
+                        perSeriesAligner   = "ALIGN_DELTA"
+                        crossSeriesReducer = "REDUCE_PERCENTILE_95"
+                      }
+                    }
+                  }
+                  plotType       = "LINE"
+                  targetAxis     = "Y1"
+                  legendTemplate = "Server (STT final -> first audio)"
+                },
+                {
+                  timeSeriesQuery = {
+                    timeSeriesFilter = {
+                      filter = "resource.type=\"cloud_run_revision\" AND metric.type=\"logging.googleapis.com/user/${google_logging_metric.voice_client_latency.name}\""
+                      aggregation = {
+                        alignmentPeriod    = "300s"
+                        perSeriesAligner   = "ALIGN_DELTA"
+                        crossSeriesReducer = "REDUCE_PERCENTILE_95"
+                      }
+                    }
+                  }
+                  plotType       = "LINE"
+                  targetAxis     = "Y1"
+                  legendTemplate = "Browser (end of speech -> first audio)"
                 }
               ]
             }

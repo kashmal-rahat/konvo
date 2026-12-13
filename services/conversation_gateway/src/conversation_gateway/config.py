@@ -159,6 +159,7 @@ class GatewaySettings(BaseSettings):
     voice_resume_seconds: float = Field(default=2.5, gt=0.0, le=30.0)
     voice_silence_prompt_seconds: float = Field(default=8.0, gt=0.0, le=60.0)
     voice_silence_end_seconds: float = Field(default=8.0, gt=0.0, le=60.0)
+    voice_phrase_bank_min_interval_seconds: float = Field(default=4.0, ge=0.0, le=60.0)
 
     # Same-origin static widget serving and static clinic catalog (degraded mode)
     widget_dist_dir: str | None = None
@@ -484,6 +485,7 @@ class GatewaySettings(BaseSettings):
             voice_resume_seconds=self.voice_resume_seconds,
             voice_silence_prompt_seconds=self.voice_silence_prompt_seconds,
             voice_silence_end_seconds=self.voice_silence_end_seconds,
+            voice_phrase_bank_min_interval_seconds=self.voice_phrase_bank_min_interval_seconds,
         )
 
     def apply_runtime_env_controls(self) -> None:

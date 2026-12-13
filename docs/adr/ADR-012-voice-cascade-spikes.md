@@ -730,3 +730,63 @@ Refinements approved with the voice build plan (`docs/plans/voice/README.md` §2
 
 * **Good:** the cascade keeps every Part 1 guardrail in tested code through `VoiceTurnGate` and all 12 real tools under `run_live`, with 0/60 apologies on `global` Flash-Lite in Spike 6; tool turns mask latency with cached fillers.
 * **Bad:** with the screening hold enabled, Spike 6 direct replies from a laptop measured `3.43 s` p50 / `3.78 s` p95 (above the `2.5 s` p50 target, adding ~0.8 s over Spike 5 even with Model Armor off); voice and text run on different main models so voice needs its own eval record; tool turns depend on a filler phrase to feel responsive; `us` TTS quota remains limited (`4/10` 429s); STT mid-utterance turn splitting and Part C's 4/10 follow-up silence need follow-up in V3.1.
+
+## V6 Pre-Deploy Quota Check (Vertex AI, 2026-12-13)
+
+Owner-approved read-only query (2026-12-13) of Cloud Quotas v1 (`locations/global/services/aiplatform.googleapis.com/quotaInfos`) and Service Usage v1beta1 (`services/aiplatform.googleapis.com/consumerQuotaMetrics`) via ADC against the single GCP project (`$GOOGLE_CLOUD_PROJECT`, omitted). The query script is committed at `docs/adr/spikes/v6_query_voice_quotas.py`; the excerpt below is its verbatim output formatted offline from the JSON snapshots captured during that approved run (not re-run).
+
+| Model | Quota metric | Location | Default / effective limit | Notes |
+|---|---|---|---:|---|
+| `gemini-3.8-flash-lite-tts` | `aiplatform.googleapis.com/global_generate_content_requests_per_minute_per_project_per_base_model` (`1/min`) | `global` | **Dynamic Shared Quota, no fixed per-model bucket found; ~15 RPM observed in V5.2 (unverified)** | The excerpt rows naming the TTS model are only the bidi `-qcd` buckets (`gemini-3.8-flash-lite-tts-qcd = 10` on `bidi_gen_concurrent_reqs_per_project_per_base_model_global`). The rows that would set an RPM (`{}` fallback buckets on `global_generate_content_requests_per_minute_per_project_per_base_model` with `default=None, effective=None` and `generate_content_audio_gen_per_project_per_base_model_global` with `default=2, effective=2`) name no model. Whether the `2/min` audio-gen fallback bucket applies to `gemini-3.8-flash-lite-tts` is **unknown** (V5.2 observed ~15 RPM before `429`, which exceeds `2/min`, but is unverified). **`PhraseBank` pacing default:** `voice_phrase_bank_min_interval_seconds = 4.0` (derived from the unconfirmed ~15 RPM observation) is wired as a configurable default to verify during the V6 cold-start run (`greeting` + `trouble` finish first and unblock `is_loaded`, while lifecycle and filler phrases continue in priority order in the background). |
+| `gemini-3.5-transcribe-live` | `aiplatform.googleapis.com/bidi_gen_concurrent_reqs_per_project_per_base_model_global` & `bidi_gen_concurrent_reqs_per_project_per_base_model` (`1/10min`) | `global`, `us-central1`, `asia-southeast1` | `10` / `10` concurrent requests | Covers `voice_max_calls_per_instance = 4` on one instance (including temporary 480 s rotation overlap up to 8 streams), but caps project-wide concurrent voice calls across all instances at `10` (below `gateway_max_instances = 5 × 4 = 20`; see `docs/plans/voice/V6.md` Open points and `docs/PROGRESS.md`). |
+| `gemini-3.5-flash-lite` | `aiplatform.googleapis.com/global_generate_content_input_tokens_per_minute_per_base_model` | `global` | DSQ / `-1` (unlimited on `gemini-3.5-flash-lite-qcd`) | No static RPM cap exposed. |
+
+<details>
+<summary>Actual output of <code>docs/adr/spikes/v6_query_voice_quotas.py</code> (captured 2026-12-13, project ID omitted)</summary>
+
+```text
+=== Cloud Quotas v1 (aiplatform.googleapis.com, non-2.5 voice/TTS/STT matches) ===
+Total quotaInfos: 419
+- BidiGenContentConcurrentReqsPerProjectPerBaseModel (10 minutes, matched=5)
+    dims={'region': 'asia-southeast1', 'base_model': 'gemini-3.5-transcribe-live'} details={'value': '10'} locations=['asia-southeast1']
+    dims={'region': 'us-central1', 'base_model': 'gemini-3.5-transcribe-live'} details={'value': '10'} locations=['us-central1']
+    dims={'region': 'asia-southeast1', 'base_model': 'gemini-3.5-transcribe-live-preview'} details={'value': '10'} locations=['asia-southeast1']
+    dims={'region': 'us-central1', 'base_model': 'gemini-3.5-transcribe-live-preview'} details={'value': '10'} locations=['us-central1']
+    dims={'region': 'us-central1', 'base_model': 'gemini-transcribe-live-1'} details={'value': '10'} locations=['us-central1']
+- BidiGenContentConcurrentReqsPerProjectPerBaseModelGlobal (10 minutes, matched=5)
+    dims={'base_model': 'gemini-3.5-transcribe-live-preview'} details={'value': '10'} locations=['global']
+    dims={'base_model': 'gemini-3.5-transcribe-live'} details={'value': '10'} locations=['global']
+    dims={'base_model': 'gemini-3.8-flash-lite-tts-qcd'} details={'value': '10'} locations=['global']
+    dims={'base_model': 'gemini-3.8-flash-tts-qcd'} details={'value': '10'} locations=['global']
+    dims={'base_model': 'gemini-transcribe-live-1'} details={'value': '10'} locations=['global']
+- GlobalGenerateContentInputTokensPerDayPerBaseModel (day, matched=1)
+    dims={'base_model': 'gemini-3.5-flash-lite-qcd'} details={'value': '-1'} locations=['global']
+- GlobalGenerateContentInputTokensPerMinutePerBaseModel (minute, matched=1)
+    dims={'base_model': 'gemini-3.5-flash-lite-qcd'} details={'value': '-1'} locations=['global']
+
+=== Service Usage v1beta1 (aiplatform.googleapis.com, voice models & fallback buckets) ===
+Total consumerQuotaMetrics: 418
+- metric=aiplatform.googleapis.com/bidi_gen_concurrent_reqs_per_project_per_base_model unit=1/10min/{project}/{region}/{base_model} dims={} default=1000 effective=1000
+- metric=aiplatform.googleapis.com/bidi_gen_concurrent_reqs_per_project_per_base_model unit=1/10min/{project}/{region}/{base_model} dims={'region': 'asia-southeast1', 'base_model': 'gemini-3.5-transcribe-live'} default=10 effective=10
+- metric=aiplatform.googleapis.com/bidi_gen_concurrent_reqs_per_project_per_base_model unit=1/10min/{project}/{region}/{base_model} dims={'region': 'us-central1', 'base_model': 'gemini-3.5-transcribe-live'} default=10 effective=10
+- metric=aiplatform.googleapis.com/bidi_gen_concurrent_reqs_per_project_per_base_model unit=1/10min/{project}/{region}/{base_model} dims={'region': 'asia-southeast1', 'base_model': 'gemini-3.5-transcribe-live-preview'} default=10 effective=10
+- metric=aiplatform.googleapis.com/bidi_gen_concurrent_reqs_per_project_per_base_model unit=1/10min/{project}/{region}/{base_model} dims={'region': 'us-central1', 'base_model': 'gemini-3.5-transcribe-live-preview'} default=10 effective=10
+- metric=aiplatform.googleapis.com/bidi_gen_concurrent_reqs_per_project_per_base_model unit=1/10min/{project}/{region}/{base_model} dims={'region': 'us-central1', 'base_model': 'gemini-transcribe-live-1'} default=10 effective=10
+- metric=aiplatform.googleapis.com/bidi_gen_concurrent_reqs_per_project_per_base_model_global unit=1/10min/{project}/{base_model} dims={} default=1000 effective=1000
+- metric=aiplatform.googleapis.com/bidi_gen_concurrent_reqs_per_project_per_base_model_global unit=1/10min/{project}/{base_model} dims={'base_model': 'gemini-3.5-transcribe-live-preview'} default=10 effective=10
+- metric=aiplatform.googleapis.com/bidi_gen_concurrent_reqs_per_project_per_base_model_global unit=1/10min/{project}/{base_model} dims={'base_model': 'gemini-3.5-transcribe-live'} default=10 effective=10
+- metric=aiplatform.googleapis.com/bidi_gen_concurrent_reqs_per_project_per_base_model_global unit=1/10min/{project}/{base_model} dims={'base_model': 'gemini-3.8-flash-lite-tts-qcd'} default=10 effective=10
+- metric=aiplatform.googleapis.com/bidi_gen_concurrent_reqs_per_project_per_base_model_global unit=1/10min/{project}/{base_model} dims={'base_model': 'gemini-3.8-flash-tts-qcd'} default=10 effective=10
+- metric=aiplatform.googleapis.com/bidi_gen_concurrent_reqs_per_project_per_base_model_global unit=1/10min/{project}/{base_model} dims={'base_model': 'gemini-transcribe-live-1'} default=10 effective=10
+- metric=aiplatform.googleapis.com/generate_content_audio_gen_per_project_per_base_model_global unit=1/min/{project}/{base_model} dims={} default=2 effective=2
+- metric=aiplatform.googleapis.com/global_generate_content_requests_per_minute_per_project_per_base_model unit=1/min/{project}/{base_model} dims={} default=None effective=None
+```
+
+</details>
+
+## V6 §0.2 Idle 0-Caller-Turn `CascadeLive` Close Investigation (2026-12-13)
+
+* **Observed in V5.2:** A 31.2 s 0-caller-turn live call (`voice-210b1b0316bc4eaf9f10dbd84f4a8237`) ended when `CascadeLive` closed (`1000 OK`) before `EndReason.SILENCE`, finalizing as `reason="error", error_type=null`.
+* **Verified ADK `2.15.1` code path:** `google.adk.live._gemini_stt.GeminiSTT` treats close code `1000` as transient (`_TRANSIENT_CLOSE_CODES`), reopens a session at most `_MAX_RECONNECTS = 2` consecutive times (resetting the counter only after a session lasts `_STABLE_SESSION_S = 30.0` s), and re-raises `APIError(1000)` on the third consecutive close. `CascadeLiveConnection._pump_ingress` closes the live connection on ingress error, and `_live_llm_flow.py` (lines 859, 891) catches `ConnectionClosedOK` / `APIError(code=1000)` with no resumption handle and returns normally without raising. Because `CascadeVoicePipeline._consume_run_live` saw a clean exit with no exception, it ended with `EndReason.ERROR` and `error_type=None`.
+* **Live root cause (unverified):** The raw V5.2 local server logs for `voice-210b1b0316bc4eaf9f10dbd84f4a8237` (ADK `GeminiSTT` reconnect warnings and individual STT session durations) are not present locally, so whether Vertex AI `gemini-3.5-transcribe-live` actually closed three consecutive idle sessions in ~31.2 s is **unverified**.
+* **Pipeline fix:** `CascadeVoicePipeline._handle_run_live_exit` keeps the planned closing end reason for any active `CallTimers` closing (`ClosingKind.SILENCE`, `ClosingKind.TIME_LIMIT`, or `ClosingKind.TURN_LIMIT`, letting an already-emitted closing reply finish playing before ending). Every other unexpected clean `run_live` exit — when no closing is in progress, at any turn count, including `turns == 0` — ends with `EndReason.ERROR` and a named `error_type` (`"SttSessionClosed"` when `HeldTurnIngress` caught an STT exception, `"LiveStreamClosed"` otherwise), keeping STT failures visible in `voice_call_result=error` and the `voice_call_error_rate` alert. Any change to keep STT sessions alive across idle closes awaits owner decision if observed live (options in `docs/PROGRESS.md`).

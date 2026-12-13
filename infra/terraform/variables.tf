@@ -180,3 +180,165 @@ variable "tf_state_bucket" {
   type        = string
   default     = ""
 }
+
+# --- Part 2 Voice Settings (ADR-012, README §5.6, V6 §1) ---
+
+variable "voice_enabled" {
+  description = "Enable the browser voice WebSocket route and widget microphone button on conversation-gateway (off by default)."
+  type        = bool
+  default     = false
+}
+
+variable "voice_text_model" {
+  description = "Primary Gemini text model ID for voice cascade reasoning turns."
+  type        = string
+  default     = "gemini-3.5-flash-lite"
+
+  validation {
+    condition     = length(trimspace(var.voice_text_model)) > 0
+    error_message = "voice_text_model must be non-empty."
+  }
+}
+
+variable "voice_fallback_model" {
+  description = "Fallback Gemini text model ID for the voice circuit breaker."
+  type        = string
+  default     = "gemini-3.5-flash-lite"
+
+  validation {
+    condition     = length(trimspace(var.voice_fallback_model)) > 0
+    error_message = "voice_fallback_model must be non-empty."
+  }
+}
+
+variable "voice_stt_model" {
+  description = "Streaming speech-to-text model ID for the voice cascade."
+  type        = string
+  default     = "gemini-3.5-transcribe-live"
+
+  validation {
+    condition     = length(trimspace(var.voice_stt_model)) > 0
+    error_message = "voice_stt_model must be non-empty."
+  }
+}
+
+variable "voice_tts_model" {
+  description = "Streaming text-to-speech model ID for the voice cascade."
+  type        = string
+  default     = "gemini-3.8-flash-lite-tts"
+
+  validation {
+    condition     = length(trimspace(var.voice_tts_model)) > 0
+    error_message = "voice_tts_model must be non-empty."
+  }
+}
+
+variable "voice_text_location" {
+  description = "Vertex AI location for the voice text model (`global` by default)."
+  type        = string
+  default     = "global"
+
+  validation {
+    condition     = length(trimspace(var.voice_text_location)) > 0
+    error_message = "voice_text_location must be non-empty."
+  }
+}
+
+variable "voice_stt_location" {
+  description = "Vertex AI location for the voice STT model (`global` by default)."
+  type        = string
+  default     = "global"
+
+  validation {
+    condition     = length(trimspace(var.voice_stt_location)) > 0
+    error_message = "voice_stt_location must be non-empty."
+  }
+}
+
+variable "voice_tts_location" {
+  description = "Vertex AI location for the voice TTS model (`global` by default)."
+  type        = string
+  default     = "global"
+
+  validation {
+    condition     = length(trimspace(var.voice_tts_location)) > 0
+    error_message = "voice_tts_location must be non-empty."
+  }
+}
+
+variable "voice_tts_voice" {
+  description = "Prebuilt TTS voice name for spoken replies."
+  type        = string
+  default     = "Kore"
+
+  validation {
+    condition     = length(trimspace(var.voice_tts_voice)) > 0
+    error_message = "voice_tts_voice must be non-empty."
+  }
+}
+
+variable "voice_max_call_seconds" {
+  description = "Maximum duration in seconds of a single voice call."
+  type        = number
+  default     = 600
+
+  validation {
+    condition     = var.voice_max_call_seconds >= 1 && var.voice_max_call_seconds <= 3600 && var.voice_max_call_seconds == floor(var.voice_max_call_seconds)
+    error_message = "voice_max_call_seconds must be an integer between 1 and 3600."
+  }
+}
+
+variable "voice_max_calls_per_instance" {
+  description = "Maximum concurrent open voice calls allowed per Cloud Run gateway instance."
+  type        = number
+  default     = 4
+
+  validation {
+    condition     = var.voice_max_calls_per_instance >= 1 && var.voice_max_calls_per_instance <= 100 && var.voice_max_calls_per_instance == floor(var.voice_max_calls_per_instance)
+    error_message = "voice_max_calls_per_instance must be an integer between 1 and 100."
+  }
+}
+
+variable "voice_max_calls_per_session_per_day" {
+  description = "Maximum voice calls allowed per browser chat session in a rolling 24-hour window."
+  type        = number
+  default     = 3
+
+  validation {
+    condition     = var.voice_max_calls_per_session_per_day >= 1 && var.voice_max_calls_per_session_per_day <= 100 && var.voice_max_calls_per_session_per_day == floor(var.voice_max_calls_per_session_per_day)
+    error_message = "voice_max_calls_per_session_per_day must be an integer between 1 and 100."
+  }
+}
+
+variable "voice_max_minutes_per_session_per_day" {
+  description = "Maximum voice minutes allowed per browser chat session in a rolling 24-hour window."
+  type        = number
+  default     = 20
+
+  validation {
+    condition     = var.voice_max_minutes_per_session_per_day >= 1 && var.voice_max_minutes_per_session_per_day <= 1440 && var.voice_max_minutes_per_session_per_day == floor(var.voice_max_minutes_per_session_per_day)
+    error_message = "voice_max_minutes_per_session_per_day must be an integer between 1 and 1440."
+  }
+}
+
+variable "voice_max_minutes_per_day" {
+  description = "Total daily voice minutes allowed across all sessions in a rolling 24-hour window (D6)."
+  type        = number
+  default     = 300
+
+  validation {
+    condition     = var.voice_max_minutes_per_day >= 1 && var.voice_max_minutes_per_day <= 100000 && var.voice_max_minutes_per_day == floor(var.voice_max_minutes_per_day)
+    error_message = "voice_max_minutes_per_day must be an integer between 1 and 100000."
+  }
+}
+
+variable "voice_phrase_bank_min_interval_seconds" {
+  description = "Minimum spacing (seconds) between PhraseBank TTS synthesis starts in live mode (default 4.0 s for ~15 RPM observed TTS limit; verify during V6 cold-start run)."
+  type        = number
+  default     = 4.0
+
+  validation {
+    condition     = var.voice_phrase_bank_min_interval_seconds >= 0 && var.voice_phrase_bank_min_interval_seconds <= 60
+    error_message = "voice_phrase_bank_min_interval_seconds must be between 0 and 60."
+  }
+}

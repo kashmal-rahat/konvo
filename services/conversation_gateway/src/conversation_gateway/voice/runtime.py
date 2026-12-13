@@ -131,6 +131,9 @@ class VoiceRuntime:
         agent_settings = settings.to_agent_settings()
         use_fake = settings.voice_speech_mode == VoiceSpeechMode.FAKE
         if use_fake:
+            agent_settings = agent_settings.model_copy(
+                update={"voice_phrase_bank_min_interval_seconds": 0.0}
+            )
             resolved_stt: LiveIngress = stt if stt is not None else FakeVoiceStt()
             resolved_tts: LiveEgress = tts if tts is not None else FakeVoiceTts()
             resolved_model: BaseLlm = model if model is not None else StubChatLlm(clock=clock)
