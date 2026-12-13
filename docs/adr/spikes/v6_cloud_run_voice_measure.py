@@ -13,8 +13,49 @@ Modes (selectable via ``--mode``):
   cold-start   Open a voice call against a zero-instance deployment and measure time to greeting
                (retrying once if the first call hits voice_unavailable while PhraseBank loads).
   concurrency  Run 4 concurrent voice calls + 1 concurrent text chat session simultaneously.
-  shutdown     Hold a voice call open during revision rollout / SIGTERM and record close code 1012.
+               Note: Run with ``gateway_max_instances = 1`` (or verify identical Cloud Logging
+               ``labels.instanceId`` across all 4 calls) so all 4 calls land on one instance.
+  shutdown     Drive a booking to readback, send the confirming spoken "yes" right before a
+               revision rollout / SIGTERM, and record write completion, close code (1012), and
+               elapsed time against Cloud Run's 10 s SIGTERM window.
   long-call    Hold one voice call alive past the 480 s STT rotation until its own 600 s limit.
+
+Cloud Logging & Cloud Monitoring queries for V6 §4 figures collected server-side
+(replace $PROJECT with the single GCP project ID, never hard-coded in repo files):
+
+  1. Real Model Armor latency (p50/p95 from jsonPayload.duration_ms):
+     resource.type="cloud_run_revision"
+     AND resource.labels.service_name="conversation-gateway"
+     AND jsonPayload.event="model_armor_latency"
+
+  2. Voice screening stage latency (p50/p95 from jsonPayload.duration_ms):
+     resource.type="cloud_run_revision"
+     AND resource.labels.service_name="conversation-gateway"
+     AND jsonPayload.event="voice_screening_latency"
+
+  3. Cold start PhraseBank readiness vs full load (jsonPayload.duration_ms):
+     resource.type="cloud_run_revision"
+     AND resource.labels.service_name="conversation-gateway"
+     AND (jsonPayload.event="voice_phrase_bank_ready"
+          OR jsonPayload.event="voice_phrase_bank_loaded")
+
+  4. Per-phrase synthesis timing (jsonPayload.phrase_key, duration_ms, attempts):
+     resource.type="cloud_run_revision"
+     AND resource.labels.service_name="conversation-gateway"
+     AND jsonPayload.event="voice_phrase_synthesized"
+
+  5. Single-instance verification & shutdown error-ratio exclusion (labels.instanceId, result):
+     resource.type="cloud_run_revision"
+     AND resource.labels.service_name="conversation-gateway"
+     AND jsonPayload.event="voice_call_result"
+
+  6. Instance CPU and memory utilization during 4 concurrent calls (Cloud Monitoring filters):
+     metric.type="run.googleapis.com/container/cpu/utilizations"
+       AND resource.type="cloud_run_revision"
+       AND resource.labels.service_name="conversation-gateway"
+     metric.type="run.googleapis.com/container/memory/utilizations"
+       AND resource.type="cloud_run_revision"
+       AND resource.labels.service_name="conversation-gateway"
 """
 
 from __future__ import annotations
@@ -239,6 +280,7 @@ class _VoiceWsClient:
     _errors: list[dict[str, Any]] = field(default_factory=list)
     _ready_max_seconds: int | None = None
     _opened_at: float = 0.0
+    _instance_id: str | None = None
 
     def _require_ws(self) -> Any:  # noqa: ANN401
         if self.ws is None:
@@ -257,6 +299,13 @@ class _VoiceWsClient:
             close_timeout=15.0,
             max_size=1_048_576,
         )
+        resp_headers = getattr(getattr(self.ws, "response", None), "headers", None)
+        if resp_headers is not None:
+            self._instance_id = (
+                resp_headers.get("x-cloud-run-instance-id")
+                or resp_headers.get("x-instance-id")
+                or None
+            )
         self._recv_task = asyncio.create_task(self._recv_loop())
         self._silence_task = asyncio.create_task(self._silence_pump())
 
@@ -591,6 +640,10 @@ async def _mode_cold_start(base_url: str, access_code: str) -> None:
 
 async def _mode_concurrency(base_url: str, access_code: str, clips: dict[str, bytes]) -> None:
     print("=== Mode: concurrency (4 voice calls + 1 text chat simultaneously) ===")
+    print(
+        "  note: run with gateway_max_instances = 1 (or verify matching labels.instanceId in "
+        "Cloud Logging voice_call_result entries) so all 4 calls land on one instance."
+    )
     async with httpx.AsyncClient(timeout=60.0) as client:
         voice_cookies = [
             (await _create_session(client, base_url=base_url, access_code=access_code))[1]
@@ -607,6 +660,10 @@ async def _mode_concurrency(base_url: str, access_code: str, clips: dict[str, by
                 t2 = await ws_client.say_and_wait_reply(clips["thanks1"], expect_tool=False)
                 return {
                     "idx": idx,
+                    "instance_id": (
+                        ws_client._instance_id
+                        or "not-in-headers (check Cloud Logging labels.instanceId)"
+                    ),
                     "greeting_ms": round(g_ms, 1) if g_ms else None,
                     "tool_first_ms": (
                         round(t1.eos_to_first_audio_ms, 1) if t1.eos_to_first_audio_ms else None
@@ -643,8 +700,18 @@ async def _mode_concurrency(base_url: str, access_code: str, clips: dict[str, by
         print(f"  concurrent text chat turns (ms): {text_times}")
 
 
-async def _mode_shutdown(base_url: str, access_code: str, *, hold_seconds: int = 120) -> None:
-    print(f"=== Mode: shutdown (holding open up to {hold_seconds} s for SIGTERM / deploy) ===")
+async def _mode_shutdown(
+    base_url: str,
+    access_code: str,
+    clips: dict[str, bytes],
+    *,
+    hold_seconds: int = 120,
+    yes_delay_seconds: float = 0.0,
+) -> None:
+    print(
+        f"=== Mode: shutdown (write in progress during SIGTERM / rollout, "
+        f"hold up to {hold_seconds} s) ==="
+    )
     async with httpx.AsyncClient(timeout=30.0) as client:
         _, cookie = await _create_session(client, base_url=base_url, access_code=access_code)
         ws_client = _VoiceWsClient(base_url=base_url, cookie=cookie)
@@ -652,7 +719,37 @@ async def _mode_shutdown(base_url: str, access_code: str, *, hold_seconds: int =
         try:
             g_ms, _ = await ws_client.wait_greeting()
             g_str = f"{g_ms:.0f} ms" if g_ms is not None else "failed"
-            print(f"  call open, greeting={g_str} — trigger deploy now!", flush=True)
+            print(f"  step 1 greeting={g_str}", flush=True)
+
+            t1 = await ws_client.say_and_wait_reply(clips["ask_slots"], expect_tool=True)
+            print(f"  step 2 slots caption={t1.caption[:70]!r}", flush=True)
+
+            t2 = await ws_client.say_and_wait_reply(clips["give_info"], expect_tool=True)
+            print(
+                f"  step 3 proposal={t2.saw_proposal} caption={t2.caption[:70]!r}",
+                flush=True,
+            )
+            if not t2.saw_proposal:
+                print("  WARNING: proposal was not received; aborting shutdown write test.")
+                return
+
+            if yes_delay_seconds > 0.0:
+                print(
+                    f"  waiting {yes_delay_seconds:.1f} s before sending confirming 'yes' "
+                    "(start Cloud Run deploy / SIGTERM so it lands during commit)...",
+                    flush=True,
+                )
+                await asyncio.sleep(yes_delay_seconds)
+
+            print(
+                "  step 4 sending confirming 'yes' now — trigger deploy / SIGTERM immediately!",
+                flush=True,
+            )
+            yes_sent_at = await ws_client.send_speech(clips["confirm_yes"])
+            outcome_payload: dict[str, Any] | None = None
+            outcome_elapsed_s: float | None = None
+            close_elapsed_s: float | None = None
+
             deadline = _now() + hold_seconds
             while _now() < deadline:
                 try:
@@ -660,15 +757,46 @@ async def _mode_shutdown(base_url: str, access_code: str, *, hold_seconds: int =
                 except TimeoutError:
                     continue
                 if kind == "closed":
+                    close_elapsed_s = _now() - yes_sent_at
                     print(
                         f"  socket closed: code={ws_client._close_code} "
-                        f"reason={ws_client._close_reason!r}"
+                        f"reason={ws_client._close_reason!r} "
+                        f"elapsed_from_yes={close_elapsed_s:.2f} s",
+                        flush=True,
                     )
-                    return
+                    break
                 if kind == "json":
-                    _, payload = data
-                    if payload.get("type") in ("ending", "error"):
-                        print(f"  event: {payload}")
+                    ts, payload = data
+                    msg_type = payload.get("type")
+                    if msg_type == "outcome":
+                        outcome_payload = payload.get("outcome")
+                        outcome_elapsed_s = ts - yes_sent_at
+                        status = (outcome_payload or {}).get("status")
+                        code_val = str((outcome_payload or {}).get("confirmation_code") or "")
+                        masked_code = f"****-{code_val[-4:]}" if len(code_val) >= 4 else "(none)"
+                        print(
+                            f"  write outcome received: status={status} code={masked_code} "
+                            f"elapsed_from_yes={outcome_elapsed_s:.2f} s "
+                            f"within_10s_sigterm_window={outcome_elapsed_s <= 10.0}",
+                            flush=True,
+                        )
+                    elif msg_type in ("ending", "error"):
+                        print(f"  event ({ts - yes_sent_at:.2f} s from yes): {payload}", flush=True)
+
+            outcome_s = round(outcome_elapsed_s, 2) if outcome_elapsed_s is not None else None
+            close_s = round(close_elapsed_s, 2) if close_elapsed_s is not None else None
+            print(
+                f"  summary: write_finished={outcome_payload is not None} "
+                f"outcome_status={(outcome_payload or {}).get('status')} "
+                f"outcome_elapsed_s={outcome_s} "
+                f"close_code={ws_client._close_code} "
+                f"close_elapsed_s={close_s} "
+                f"within_10s_window={(outcome_elapsed_s is not None and outcome_elapsed_s <= 10.0)}"
+            )
+            print(
+                "  verify in Cloud Logging: voice_call_result has result='disconnected' "
+                "(excluded from voice_call_error_rate alert)."
+            )
         finally:
             await ws_client.end_call()
 
@@ -757,9 +885,6 @@ async def _amain(args: argparse.Namespace) -> None:
     if args.mode == "cold-start":
         await _mode_cold_start(base_url, access_code)
         return
-    if args.mode == "shutdown":
-        await _mode_shutdown(base_url, access_code, hold_seconds=args.hold_seconds)
-        return
 
     with tempfile.TemporaryDirectory(prefix="v6-voice-") as tmp:
         clips = _prepare_clips(Path(tmp))
@@ -769,6 +894,14 @@ async def _amain(args: argparse.Namespace) -> None:
             await _mode_latency(base_url, access_code, clips, pairs=args.pairs)
         elif args.mode == "concurrency":
             await _mode_concurrency(base_url, access_code, clips)
+        elif args.mode == "shutdown":
+            await _mode_shutdown(
+                base_url,
+                access_code,
+                clips,
+                hold_seconds=args.hold_seconds,
+                yes_delay_seconds=args.shutdown_yes_delay,
+            )
         elif args.mode == "long-call":
             await _mode_long_call(base_url, access_code, clips)
 
@@ -793,6 +926,12 @@ def main() -> None:
     )
     parser.add_argument("--pairs", type=int, default=30, help="Tool+direct pairs for latency mode.")
     parser.add_argument("--hold-seconds", type=int, default=120, help="Max wait for shutdown mode.")
+    parser.add_argument(
+        "--shutdown-yes-delay",
+        type=float,
+        default=0.0,
+        help="Optional pause (s) after readback before sending confirming 'yes' in shutdown mode.",
+    )
     parser.add_argument(
         "--access-code-env",
         default="CHAT_ACCESS_CODE",
