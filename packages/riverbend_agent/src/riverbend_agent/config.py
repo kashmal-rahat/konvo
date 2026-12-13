@@ -93,6 +93,7 @@ class AgentSettings(BaseSettings):
     voice_resume_seconds: float = Field(default=2.5, gt=0.0, le=30.0)
     voice_silence_prompt_seconds: float = Field(default=8.0, gt=0.0, le=60.0)
     voice_silence_end_seconds: float = Field(default=8.0, gt=0.0, le=60.0)
+    voice_phrase_bank_min_interval_seconds: float = Field(default=4.0, ge=0.0, le=60.0)
 
     @field_validator(
         "k_service",

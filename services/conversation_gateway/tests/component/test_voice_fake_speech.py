@@ -220,10 +220,10 @@ def test_fake_speech_mode_starts_with_no_gcp_project_and_completes_booking(
 
 
 @pytest.mark.unit
-def test_fake_speech_idle_zero_turn_cascade_close_ends_with_silence_not_error(
+def test_fake_speech_idle_zero_turn_cascade_close_ends_with_error_and_named_type(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """V6 §0.2: Idle 0-turn CascadeLive 1000 OK close over WS ends cleanly with silence/ok."""
+    """V6 §0.2 (B1): Idle 0-turn STT 1000 OK close reports error/SttSessionClosed."""
     from collections.abc import AsyncGenerator, AsyncIterator
 
     import structlog
@@ -304,7 +304,7 @@ def test_fake_speech_idle_zero_turn_cascade_close_ends_with_silence_not_error(
             _recv_until(ws, lambda m: m.get("type") == "reply_end")
             _recv_until(ws, lambda m: m.get("type") == "state" and m.get("state") == "listening")
 
-            # Stream silent frames with zero speech until CascadeLive closes with 1000 OK.
+            # Stream silent frames with zero speech until STT raises APIError(1000).
             silence = _pcm16_silence(64)
             for _ in range(4):
                 ws.send_bytes(silence)
@@ -319,17 +319,20 @@ def test_fake_speech_idle_zero_turn_cascade_close_ends_with_silence_not_error(
                 if raw.get("text") is not None:
                     received_json.append(json.loads(raw["text"]))
 
-            assert close_code == 1000
-            assert not any(m.get("type") == "error" for m in received_json)
+            assert close_code == 1011
             assert any(
-                m.get("type") == "ending" and m.get("reason") == "silence" for m in received_json
+                m.get("type") == "error" and m.get("code") == "voice_unavailable"
+                for m in received_json
+            )
+            assert any(
+                m.get("type") == "ending" and m.get("reason") == "error" for m in received_json
             )
 
     result_logs = [entry for entry in logs if entry.get("event") == "voice_call_result"]
     assert len(result_logs) == 1
-    assert result_logs[0]["result"] == "ok"
-    assert result_logs[0]["reason"] == "silence"
+    assert result_logs[0]["result"] == "error"
+    assert result_logs[0]["reason"] == "error"
     ended_logs = [entry for entry in logs if entry.get("event") == "voice_call_ended"]
     assert len(ended_logs) == 1
-    assert ended_logs[0]["reason"] == "silence"
-    assert ended_logs[0]["error_type"] is None
+    assert ended_logs[0]["reason"] == "error"
+    assert ended_logs[0]["error_type"] == "SttSessionClosed"

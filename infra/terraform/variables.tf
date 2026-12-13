@@ -331,3 +331,14 @@ variable "voice_max_minutes_per_day" {
     error_message = "voice_max_minutes_per_day must be an integer between 1 and 100000."
   }
 }
+
+variable "voice_phrase_bank_min_interval_seconds" {
+  description = "Minimum spacing (seconds) between PhraseBank TTS synthesis starts in live mode (default 4.0 s for ~15 RPM observed TTS limit; verify during V6 cold-start run)."
+  type        = number
+  default     = 4.0
+
+  validation {
+    condition     = var.voice_phrase_bank_min_interval_seconds >= 0 && var.voice_phrase_bank_min_interval_seconds <= 60
+    error_message = "voice_phrase_bank_min_interval_seconds must be between 0 and 60."
+  }
+}

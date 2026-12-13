@@ -31,6 +31,7 @@ EXPECTED_VOICE_TF_VARS: tuple[str, ...] = (
     "voice_max_calls_per_session_per_day",
     "voice_max_minutes_per_session_per_day",
     "voice_max_minutes_per_day",
+    "voice_phrase_bank_min_interval_seconds",
 )
 
 
@@ -57,6 +58,8 @@ def _extract_tf_var_defaults(text: str) -> dict[str, object]:
             defaults[name] = False
         elif raw.isdigit():
             defaults[name] = int(raw)
+        elif re.fullmatch(r"\d+\.\d+", raw):
+            defaults[name] = float(raw)
         else:
             defaults[name] = raw
     return defaults
@@ -191,3 +194,83 @@ def test_terraform_monitoring_voice_metrics_alerts_and_text_only_breaker() -> No
 
     # 4. Dashboard excludes 1xx WebSocket requests from HTTP request latency panel.
     assert 'metric.labels.response_code_class!=\\"1xx\\"' in monitoring
+
+
+@pytest.mark.unit
+async def test_voice_runtime_default_factory_uses_4s_pacing_live_and_0s_fake() -> None:
+    """I2 cond. 4: VoiceRuntime.build uses 4.0 s PhraseBank pacing in live mode, 0.0 s in fake."""
+    import json
+    from datetime import UTC, datetime
+
+    import httpx
+    from google.adk.sessions import InMemorySessionService
+    from pydantic import SecretStr
+
+    from conversation_gateway.config import ClientIpMode, LlmMode, VoiceSpeechMode
+    from conversation_gateway.voice.runtime import VoiceRuntime
+    from riverbend_agent.client import NoopIdTokenProvider, SchedulingApiClient
+    from riverbend_agent.clock import FixedClock
+    from riverbend_contracts import SeedData
+
+    seed_path = REPO_ROOT / "config" / "seed" / "riverbend-seed-data.json"
+    seed = SeedData.model_validate(json.loads(seed_path.read_text(encoding="utf-8")))
+    clock = FixedClock(datetime(2026, 12, 1, 9, 0, tzinfo=UTC))
+    api_client = SchedulingApiClient(
+        base_url="https://scheduling-api.internal.example",
+        http_client=httpx.AsyncClient(base_url="https://scheduling-api.internal.example"),
+        id_token_provider=NoopIdTokenProvider(),
+    )
+
+    live_settings = GatewaySettings(
+        app_env="production",
+        llm_mode=LlmMode.LIVE,
+        voice_enabled=True,
+        google_genai_use_enterprise=True,
+        google_cloud_project="test-project",
+        google_cloud_location="global",
+        gcp_region="us-central1",
+        model_armor_template_id="riverbend-armor",
+        scheduling_api_url="https://scheduling-api.internal.example",
+        id_token_audience="https://scheduling-api.internal.example",
+        hash_hmac_key=SecretStr("test-hash-key-minimum-length"),
+        session_cookie_key=SecretStr("test-cookie-key-minimum-len"),
+        client_ip_mode=ClientIpMode.DIRECT_CLOUD_RUN,
+        chat_access_code=SecretStr("TEST-CODE-0000-0000"),
+    )
+    fake_settings = GatewaySettings(
+        app_env="local",
+        llm_mode=LlmMode.STUB,
+        voice_enabled=True,
+        voice_speech_mode=VoiceSpeechMode.FAKE,
+        google_cloud_project=None,
+        google_cloud_location=None,
+        chat_access_mode="disabled",
+        scheduling_api_url="http://127.0.0.1:8001",
+        hash_hmac_key=SecretStr("test-hash-key-minimum-length"),
+        session_cookie_key=SecretStr("test-cookie-key-minimum-len"),
+        client_ip_mode=ClientIpMode.LOCAL_PEER,
+    )
+
+    live_runtime = VoiceRuntime.build(
+        settings=live_settings,
+        api_client=api_client,
+        clock=clock,
+        session_service=InMemorySessionService(),
+        seed_data=seed,
+    )
+    fake_runtime = VoiceRuntime.build(
+        settings=fake_settings,
+        api_client=api_client,
+        clock=clock,
+        session_service=InMemorySessionService(),
+        seed_data=seed,
+    )
+    try:
+        assert live_runtime.phrase_bank is not None
+        assert live_runtime.phrase_bank.min_interval_seconds == 4.0
+        assert fake_runtime.phrase_bank is not None
+        assert fake_runtime.phrase_bank.min_interval_seconds == 0.0
+    finally:
+        await live_runtime.aclose()
+        await fake_runtime.aclose()
+        await api_client.aclose()

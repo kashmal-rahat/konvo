@@ -96,11 +96,17 @@ class HeldTurnIngress(LiveIngress):
         self._out: asyncio.Queue[object] | None = None
         self._hold_wake: asyncio.Event = asyncio.Event()
         self._stt_ended: bool = False
+        self._stt_error_type: str | None = None
 
         self._reader_task: asyncio.Task[None] | None = None
         self._releaser_task: asyncio.Task[None] | None = None
         self._screen_task: asyncio.Task[None] | None = None
         self._active_stream: AsyncGenerator[IngressEvent] | None = None
+
+    @property
+    def stt_error_type(self) -> str | None:
+        """Return the exception type name if the wrapped STT ingress failed, else None."""
+        return self._stt_error_type
 
     def hold(self) -> None:
         """Start holding finished caller turns while a tool call and its reply are active."""
@@ -242,6 +248,7 @@ class HeldTurnIngress(LiveIngress):
             raise
         except Exception as exc:
             self._stt_ended = True
+            self._stt_error_type = type(exc).__name__
             self._hold_wake.set()
             self._cancel_background_screen()
             self._log_lifecycle("stt_error", error_type=type(exc).__name__)

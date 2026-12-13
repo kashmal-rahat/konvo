@@ -62,7 +62,12 @@ class CascadeVoicePipelineFactory:
         self._tts = tts
         self._services = services
         if isinstance(phrase_bank, _DefaultPhraseBank):
-            self._phrase_bank: PhraseBank | None = PhraseBank(tts)
+            self._phrase_bank: PhraseBank | None = PhraseBank(
+                tts,
+                min_interval_seconds=settings.voice_phrase_bank_min_interval_seconds,
+                monotonic_fn=monotonic_fn,
+                sleep_fn=sleep_fn,
+            )
         elif phrase_bank is None:
             if not settings.is_local:
                 msg = "phrase_bank cannot be disabled outside APP_ENV=local."

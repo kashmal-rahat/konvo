@@ -96,15 +96,40 @@ class _RequestPacer:
         )
 
 
-def _ordered_phrase_work() -> list[tuple[PhraseKey, str]]:
-    """Return required phrases first so greeting/trouble synthesize before optional fillers."""
-    required: list[tuple[PhraseKey, str]] = []
-    optional: list[tuple[PhraseKey, str]] = []
-    for key, variants in PHRASE_TEXTS.items():
-        bucket = required if key in REQUIRED_PHRASE_KEYS else optional
-        for text in variants:
-            bucket.append((key, text))
-    return [*required, *optional]
+_REQUIRED_PHRASE_ORDER: tuple[PhraseKey, ...] = (
+    PhraseKey.GREETING,
+    PhraseKey.TROUBLE,
+)
+_LIFECYCLE_PHRASE_ORDER: tuple[PhraseKey, ...] = (
+    PhraseKey.STILL_THERE,
+    PhraseKey.GOODBYE_SILENCE,
+    PhraseKey.SLOW,
+    PhraseKey.TIME_WARNING,
+    PhraseKey.GOODBYE_TIME,
+)
+_FILLER_PHRASE_ORDER: tuple[PhraseKey, ...] = (
+    PhraseKey.LOOKUP,
+    PhraseKey.INSURANCE,
+    PhraseKey.WRITE,
+)
+
+
+def _ordered_required_work() -> list[tuple[PhraseKey, str]]:
+    """Return required phrases (greeting, trouble) in synthesis priority order."""
+    return [(key, text) for key in _REQUIRED_PHRASE_ORDER for text in PHRASE_TEXTS[key]]
+
+
+def _ordered_optional_work() -> list[tuple[PhraseKey, str]]:
+    """Return optional phrases in priority order: lifecycle, filler[0], then filler[1:]."""
+    items: list[tuple[PhraseKey, str]] = [
+        (key, text) for key in _LIFECYCLE_PHRASE_ORDER for text in PHRASE_TEXTS[key]
+    ]
+    for key in _FILLER_PHRASE_ORDER:
+        items.append((key, PHRASE_TEXTS[key][0]))
+    for key in _FILLER_PHRASE_ORDER:
+        for text in PHRASE_TEXTS[key][1:]:
+            items.append((key, text))
+    return items
 
 
 async def _synthesize_once(
@@ -241,6 +266,7 @@ class PhraseBank:
         self._loaded: bool = False
         self._cached: dict[tuple[PhraseKey, str], CachedPhrase] = {}
         self._phrases: dict[PhraseKey, tuple[CachedPhrase, ...]] = {}
+        self._required_ready: asyncio.Event = asyncio.Event()
         self._load_task: asyncio.Task[None] | None = None
         self._last_error: VoiceUnavailableError | None = None
 
@@ -249,12 +275,18 @@ class PhraseBank:
         """Return True once all required phrases are cached in memory."""
         return self._loaded
 
+    @property
+    def min_interval_seconds(self) -> float:
+        """Minimum start-to-start spacing between TTS synthesis requests."""
+        return self._min_interval_seconds
+
     def start_loading(self) -> None:
-        """Start loading all phrases in the background if not already loaded or in flight."""
+        """Start loading required then optional phrases in the background if not running."""
         if self._loaded:
             return
         if self._load_task is None or self._load_task.done():
             self._last_error = None
+            self._required_ready = asyncio.Event()
             self._load_task = asyncio.create_task(self._load_all())
 
     async def wait_ready(
@@ -262,17 +294,14 @@ class PhraseBank:
         *,
         timeout_seconds: float = DEFAULT_PHRASE_WAIT_TIMEOUT_SECONDS,
     ) -> None:
-        """Wait for phrases to finish loading (starting a load if needed), up to timeout."""
+        """Wait for required phrases to load (starting a load if needed), up to timeout."""
         if self._loaded:
             return
         self.start_loading()
-        task = self._load_task
-        if task is None:
-            raise VoiceUnavailableError("Voice phrase bank failed to start loading.")
 
         try:
             async with asyncio.timeout(timeout_seconds):
-                await asyncio.shield(task)
+                await self._required_ready.wait()
         except TimeoutError as exc:
             raise VoiceUnavailableError("Voice phrase bank load timed out.") from exc
 
@@ -280,6 +309,22 @@ class PhraseBank:
             raise self._last_error or VoiceUnavailableError(
                 "Required voice phrases are unavailable."
             )
+
+    async def wait_all_loaded(
+        self,
+        *,
+        timeout_seconds: float = DEFAULT_PHRASE_WAIT_TIMEOUT_SECONDS,
+    ) -> None:
+        """Wait for all required and optional phrases to finish loading (or stop on aclose)."""
+        task = self._load_task
+        if task is None:
+            return
+        async with asyncio.timeout(timeout_seconds):
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                if not task.cancelled():
+                    raise
 
     def get(self, key: PhraseKey) -> CachedPhrase | None:
         """Return the first cached phrase for ``key``, or None if missing."""
@@ -304,6 +349,46 @@ class PhraseBank:
         if task is not None:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+        self._required_ready.set()
+
+    def _rebuild_phrases(self) -> tuple[int, int]:
+        grouped: dict[PhraseKey, list[CachedPhrase]] = {}
+        loaded_count = 0
+        missing_count = 0
+        for key, variants in PHRASE_TEXTS.items():
+            for text in variants:
+                cached = self._cached.get((key, text))
+                if cached is None:
+                    missing_count += 1
+                    continue
+                loaded_count += 1
+                grouped.setdefault(key, []).append(cached)
+        self._phrases = {key: tuple(items) for key, items in grouped.items()}
+        return loaded_count, missing_count
+
+    async def _synthesize_one(
+        self,
+        key: PhraseKey,
+        text: str,
+        *,
+        semaphore: asyncio.Semaphore,
+        pacer: _RequestPacer,
+        publish: bool,
+    ) -> None:
+        phrase = await _synthesize_phrase(
+            self._tts,
+            key=key,
+            text=text,
+            semaphore=semaphore,
+            pacer=pacer,
+            synthesis_timeout_seconds=self._synthesis_timeout_seconds,
+            rate_limit_retry_delays=self._rate_limit_retry_delays,
+            monotonic_fn=self._monotonic,
+        )
+        if phrase is not None:
+            self._cached[(phrase.key, phrase.text)] = phrase
+            if publish:
+                self._rebuild_phrases()
 
     async def _load_all(self) -> None:
         started_at = self._monotonic()
@@ -313,39 +398,27 @@ class PhraseBank:
             monotonic_fn=self._monotonic,
             sleep_fn=self._sleep,
         )
-        ordered_work = _ordered_phrase_work()
-        pending = [item for item in ordered_work if item not in self._cached]
 
-        results = await asyncio.gather(
+        # Phase 1: Required phrases (greeting, trouble) — mark ready as soon as both are cached.
+        pending_required = [item for item in _ordered_required_work() if item not in self._cached]
+        await asyncio.gather(
             *(
-                _synthesize_phrase(
-                    self._tts,
-                    key=key,
-                    text=text,
+                self._synthesize_one(
+                    key,
+                    text,
                     semaphore=semaphore,
                     pacer=pacer,
-                    synthesis_timeout_seconds=self._synthesis_timeout_seconds,
-                    rate_limit_retry_delays=self._rate_limit_retry_delays,
-                    monotonic_fn=self._monotonic,
+                    publish=False,
                 )
-                for key, text in pending
+                for key, text in pending_required
             )
         )
-        for phrase in results:
-            if phrase is not None:
-                self._cached[(phrase.key, phrase.text)] = phrase
 
-        grouped: dict[PhraseKey, list[CachedPhrase]] = {}
-        missing_count = 0
-        for key, variants in PHRASE_TEXTS.items():
-            for text in variants:
-                cached = self._cached.get((key, text))
-                if cached is None:
-                    missing_count += 1
-                    continue
-                grouped.setdefault(key, []).append(cached)
-
-        missing_required = sorted(key.value for key in REQUIRED_PHRASE_KEYS if not grouped.get(key))
+        missing_required = sorted(
+            key.value
+            for key in REQUIRED_PHRASE_KEYS
+            if not any((key, text) in self._cached for text in PHRASE_TEXTS[key])
+        )
         if missing_required:
             # Keep self._cached intact so the next retry only synthesizes missing phrases.
             self._phrases = {}
@@ -357,16 +430,39 @@ class PhraseBank:
                 "voice_phrase_bank_unavailable",
                 missing_required=missing_required,
                 cached_count=len(self._cached),
-                missing_count=missing_count,
             )
+            self._required_ready.set()
             return
 
-        self._phrases = {key: tuple(items) for key, items in grouped.items()}
+        ready_loaded_count, _ = self._rebuild_phrases()
         self._loaded = True
         self._last_error = None
         logger.info(
+            "voice_phrase_bank_ready",
+            loaded_count=ready_loaded_count,
+            required_count=len(REQUIRED_PHRASE_KEYS),
+            duration_ms=round(max(0.0, (self._monotonic() - started_at) * 1000.0), 1),
+        )
+        self._required_ready.set()
+
+        # Phase 2: Optional lifecycle & filler phrases continue in the background in priority order.
+        pending_optional = [item for item in _ordered_optional_work() if item not in self._cached]
+        await asyncio.gather(
+            *(
+                self._synthesize_one(
+                    key,
+                    text,
+                    semaphore=semaphore,
+                    pacer=pacer,
+                    publish=True,
+                )
+                for key, text in pending_optional
+            )
+        )
+        total_loaded, total_missing = self._rebuild_phrases()
+        logger.info(
             "voice_phrase_bank_loaded",
-            loaded_count=len(ordered_work) - missing_count,
-            missing_count=missing_count,
+            loaded_count=total_loaded,
+            missing_count=total_missing,
             duration_ms=round(max(0.0, (self._monotonic() - started_at) * 1000.0), 1),
         )

@@ -3649,17 +3649,20 @@ async def test_v32_emergency_during_goodbye_silence_keeps_warn_and_time_limit() 
         await rig2.stop()
 
 
-async def test_idle_zero_turn_cascade_close_1000_ends_with_silence() -> None:
-    """V6 §0.2: Idle 0-caller-turn CascadeLive 1000 OK close ends with SILENCE (error_type=None)."""
+async def test_idle_zero_turn_cascade_close_1000_reports_stt_error_unless_in_silence_closing() -> (
+    None
+):
+    """V6 §0.2 (B1): Clean 1000 OK close is ERROR with named type unless in ClosingKind.SILENCE."""
     import structlog
     from google.genai.errors import APIError
     from websockets.exceptions import ConnectionClosedOK
     from websockets.frames import Close
 
+    from riverbend_agent.voice.call_timers import ClosingKind
     from riverbend_agent.voice.phrases import PHRASE_TEXTS, PhraseKey
 
-    # 1. Idle 0-caller-turn call where STT exhausts reconnects with APIError(1000) before
-    #    CallTimers enters ClosingKind.SILENCE (ADK _live_llm_flow returns cleanly on code 1000).
+    # 1. Idle 0-caller-turn call where STT fails with APIError(1000) before CallTimers reaches
+    #    ClosingKind.SILENCE -> EndReason.ERROR with error_type="SttSessionClosed" (never SILENCE).
     rig1 = await build_pipeline_rig(
         text_model=ScriptedLlm(model="fake-voice", steps=[]),
         enable_phrases=True,
@@ -3674,21 +3677,21 @@ async def test_idle_zero_turn_cascade_close_1000_ends_with_silence() -> None:
             await _wait_greeting_and_ack(rig1)
             rig1.stt.fail(APIError(1000, {"error": {"code": 1000, "message": "Normal closure"}}))
             ended1 = await rig1.wait_for(CallEnded, timeout=5.0, start_index=0)
-            assert ended1 == CallEnded(reason=EndReason.SILENCE)
-            assert CallEnding(reason=EndReason.SILENCE) in rig1.events
+            assert ended1 == CallEnded(reason=EndReason.ERROR)
+            assert CallEnding(reason=EndReason.ERROR) in rig1.events
         finally:
             await rig1.stop()
 
     ended_logs1 = [entry for entry in logs1 if entry.get("event") == "voice_call_ended"]
     assert len(ended_logs1) == 1
-    assert ended_logs1[0]["reason"] == EndReason.SILENCE.value
+    assert ended_logs1[0]["reason"] == EndReason.ERROR.value
     assert ended_logs1[0]["turns"] == 0
-    assert ended_logs1[0]["error_type"] is None
+    assert ended_logs1[0]["error_type"] == "SttSessionClosed"
 
     from .test_call_timers import FakeMonotonicClock
 
-    # 2. Idle 0-caller-turn call already in ClosingKind.SILENCE when CascadeLive closes (1000 OK):
-    #    goodbye_silence finishes playing and the call ends with EndReason.SILENCE.
+    # 2a. Idle 0-caller-turn call already in ClosingKind.SILENCE (goodbye emitted) when
+    #     CascadeLive closes (1000 OK): goodbye_silence finishes playing -> EndReason.SILENCE.
     clock2 = FakeMonotonicClock(start=0.0)
     rig2 = await build_pipeline_rig(
         text_model=ScriptedLlm(model="fake-voice", steps=[]),
@@ -3736,8 +3739,34 @@ async def test_idle_zero_turn_cascade_close_1000_ends_with_silence() -> None:
     assert ended_logs2[0]["reason"] == EndReason.SILENCE.value
     assert ended_logs2[0]["error_type"] is None
 
-    # 3. Active call (>= 1 caller turn) where CascadeLive closes cleanly (1000 OK) mid-call:
-    #    still ends with EndReason.ERROR and logs a non-null error_type="LiveStreamClosed".
+    # 2b. ClosingKind.SILENCE entered while closing reply has not yet emitted ReplyEnd:
+    #     clean close ends immediately with EndReason.SILENCE and error_type=None.
+    rig2b = await build_pipeline_rig(
+        text_model=ScriptedLlm(model="fake-voice", steps=[]),
+        enable_phrases=False,
+        settings_overrides={
+            "voice_silence_prompt_seconds": 30.0,
+            "voice_silence_end_seconds": 30.0,
+        },
+    )
+    with structlog.testing.capture_logs() as logs2b:
+        await rig2b.start()
+        try:
+            assert rig2b.pipeline is not None
+            rig2b.pipeline._timers.enter_closing(ClosingKind.SILENCE, reply_id=999)
+            rig2b.stt.fail(APIError(1000, {"error": {"code": 1000, "message": "Normal closure"}}))
+            ended2b = await rig2b.wait_for(CallEnded, timeout=5.0, start_index=0)
+            assert ended2b == CallEnded(reason=EndReason.SILENCE)
+        finally:
+            await rig2b.stop()
+
+    ended_logs2b = [entry for entry in logs2b if entry.get("event") == "voice_call_ended"]
+    assert len(ended_logs2b) == 1
+    assert ended_logs2b[0]["reason"] == EndReason.SILENCE.value
+    assert ended_logs2b[0]["error_type"] is None
+
+    # 3. Active call (>= 1 caller turn) where STT closes cleanly (1000 OK) mid-call:
+    #    ends with EndReason.ERROR and error_type="SttSessionClosed".
     rig3 = await build_pipeline_rig(
         text_model=ScriptedLlm(
             model="fake-voice", steps=[lambda _r, _t: text_response("Parking is in Lot B.")]
@@ -3770,10 +3799,10 @@ async def test_idle_zero_turn_cascade_close_1000_ends_with_silence() -> None:
     ended_logs3 = [entry for entry in logs3 if entry.get("event") == "voice_call_ended"]
     assert len(ended_logs3) == 1
     assert ended_logs3[0]["reason"] == EndReason.ERROR.value
-    assert ended_logs3[0]["error_type"] == "LiveStreamClosed"
+    assert ended_logs3[0]["error_type"] == "SttSessionClosed"
 
-    # 4. Call in ClosingKind.TURN_LIMIT whose closing reply never emitted ReplyEnd before
-    #    CascadeLive closes cleanly (1000 OK): ends immediately with EndReason.TURN_LIMIT.
+    # 4. Non-STT clean run_live exit (no STT exception, not in ClosingKind.SILENCE):
+    #    ends with EndReason.ERROR and error_type="LiveStreamClosed" (not SttSessionClosed).
     rig4 = await build_pipeline_rig(
         text_model=ScriptedLlm(model="fake-voice", steps=[]),
         enable_phrases=True,
@@ -3787,14 +3816,80 @@ async def test_idle_zero_turn_cascade_close_1000_ends_with_silence() -> None:
         try:
             assert rig4.pipeline is not None
             await _wait_greeting_and_ack(rig4)
-            rig4.pipeline.on_turn_limit()
-            rig4.stt.fail(APIError(1000, {"error": {"code": 1000, "message": "Normal closure"}}))
+            # Close the underlying live queue without calling request_end -> clean run_live exit
+            # with no STT error.
+            rig4.pipeline._close_live_queue()
             ended4 = await rig4.wait_for(CallEnded, timeout=5.0, start_index=0)
-            assert ended4 == CallEnded(reason=EndReason.TURN_LIMIT)
+            assert ended4 == CallEnded(reason=EndReason.ERROR)
         finally:
             await rig4.stop()
 
     ended_logs4 = [entry for entry in logs4 if entry.get("event") == "voice_call_ended"]
     assert len(ended_logs4) == 1
-    assert ended_logs4[0]["reason"] == EndReason.TURN_LIMIT.value
-    assert ended_logs4[0]["error_type"] is None
+    assert ended_logs4[0]["reason"] == EndReason.ERROR.value
+    assert ended_logs4[0]["error_type"] == "LiveStreamClosed"
+
+
+async def test_call_starts_before_optional_fillers_cached_and_tool_turn_replies_normally() -> None:
+    """I2 cond. 2(a): Call starts before fillers finish; tool turn with no filler still replies."""
+    from google.adk.live import AgentSpokenOutput, AudioChunk, LiveEgress
+    from google.genai import types
+
+    from riverbend_agent.policy.voice_messages import VOICE_TROUBLE_MESSAGE
+    from riverbend_agent.voice.phrase_bank import PhraseBank
+    from riverbend_agent.voice.phrases import GREETING_TEXT, PhraseKey
+
+    optional_gate = asyncio.Event()
+
+    class _GatedOptionalTts(LiveEgress):
+        async def __call__(
+            self,
+            text: AsyncIterator[str],
+            *,
+            cancel: asyncio.Event,
+        ) -> AsyncGenerator[EgressEvent]:
+            full = "".join([chunk async for chunk in text])
+            if full not in (GREETING_TEXT, VOICE_TROUBLE_MESSAGE):
+                await optional_gate.wait()
+            if cancel.is_set():
+                return
+            pcm = b"\x01\x02" * max(240, len(full) * 24)
+            yield AudioChunk(blob=types.Blob(data=pcm, mime_type="audio/pcm;rate=24000"))
+            yield AgentSpokenOutput(text=full)
+
+    gated_bank = PhraseBank(_GatedOptionalTts())
+    text_model = ScriptedLlm(
+        model="fake-voice",
+        steps=[
+            lambda _req, _t: call_response("get_clinic_info", {"topic": "parking"}, "c-nofiller"),
+            lambda _req, _t: text_response("Free patient parking is in Lot B."),
+        ],
+    )
+    rig = await build_pipeline_rig(
+        text_model=text_model,
+        phrase_bank=gated_bank,
+        settings_overrides={
+            "voice_silence_prompt_seconds": 30.0,
+            "voice_silence_end_seconds": 30.0,
+        },
+    )
+    try:
+        # start() calls factory.start_call() -> phrase_bank.wait_ready(), which must NOT block
+        # on optional fillers.
+        await rig.start()
+        assert gated_bank.is_loaded is True
+        assert gated_bank.pick(PhraseKey.LOOKUP) is None
+
+        await _wait_greeting_and_ack(rig)
+        rig.stt.say("Where do I park?")
+        reply = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and "Lot B" in ev.text,
+            timeout=5.0,
+            start_index=0,
+        )
+        assert "Lot B" in reply.text
+    finally:
+        optional_gate.set()
+        await rig.stop()
+        await gated_bank.aclose()

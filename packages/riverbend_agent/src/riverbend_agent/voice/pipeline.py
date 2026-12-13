@@ -30,7 +30,6 @@ from riverbend_agent.voice.call_timers import (
     PLAYBACK_DONE_FALLBACK_SECONDS,
     CallTimers,
     ClosingKind,
-    end_reason_for_closing,
 )
 from riverbend_agent.voice.events import (
     AgentCaption,
@@ -689,22 +688,19 @@ class CascadeVoicePipeline:
                 await self._handle_run_live_exit(clean_exit=clean_exit)
 
     async def _handle_run_live_exit(self, *, clean_exit: bool) -> None:
-        if clean_exit and self._timers.closing_kind is not None:
+        if clean_exit and self._timers.closing_kind is ClosingKind.SILENCE:
             closing_reply_id = self._timers.closing_reply_id
             if closing_reply_id is not None and closing_reply_id in self._ended_replies:
                 self._close_live_queue()
                 return
-            reason = end_reason_for_closing(self._timers.closing_kind)
-        elif (
-            clean_exit
-            and self._turn.turn == 0
-            and not self._open_tool_calls
-            and not self._reply_in_flight
-        ):
             reason = EndReason.SILENCE
         else:
             if clean_exit and self._error_type is None:
-                self._error_type = "LiveStreamClosed"
+                self._error_type = (
+                    "SttSessionClosed"
+                    if self._ingress.stt_error_type is not None
+                    else "LiveStreamClosed"
+                )
             reason = EndReason.ERROR
 
         self._end_reason = reason
