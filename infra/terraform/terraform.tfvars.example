@@ -29,3 +29,6 @@ alert_email = "ops-alerts@example.com"
 
 # Optional GCS Terraform state bucket (grants read-only objectViewer to ci-nightly SA)
 tf_state_bucket = "replace-with-your-gcp-project-id-tfstate"
+
+# Part 2 voice feature flag (default false; enable only after text smoke checks pass)
+voice_enabled = false
