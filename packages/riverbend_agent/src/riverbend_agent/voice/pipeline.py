@@ -822,10 +822,26 @@ class CascadeVoicePipeline:
             self._commit_outcome_sent = True
             self._emit(Outcome(payload=payload))
 
+    def _discard_incomplete_replies(self) -> None:
+        """Drop replies that streamed partial audio before a turn failure or cut without ending."""
+        aborted = self._unplayed_replies - self._ended_replies
+        if not aborted:
+            return
+        cut_limit = max(self._cut_up_to, max(aborted))
+        self._cut_up_to = cut_limit
+        self._unplayed_replies = {rid for rid in self._unplayed_replies if rid > cut_limit}
+        self._ended_replies = {rid for rid in self._ended_replies if rid > cut_limit}
+        self._reply_audio_end_at = {
+            rid: ts for rid, ts in self._reply_audio_end_at.items() if rid > cut_limit
+        }
+        self._estimated_playback_end_at = self._monotonic()
+        self._out.drop_audio_and_clear(cut_limit)
+
     def _handle_control_flags(self, event: Event) -> None:
         if not (event.interrupted or event.turn_complete or event.error_code):
             return
         self._reply_in_flight = False
+        self._discard_incomplete_replies()
         if event.error_code == _CASCADE_TURN_FAILED_CODE and not self._ending:
             trouble_id = self._play_phrase_key(PhraseKey.TROUBLE)
             if self._timers.is_closing and self._timers.closing_kind in (

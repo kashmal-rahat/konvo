@@ -210,7 +210,9 @@ async def _create_session(
     if not cookie_pair:
         raise RuntimeError("Missing session cookie on /v1/chat/sessions response")
     data = resp.json()
-    return str(data["session_id"]), cookie_pair
+    if data.get("session_active") is not True:
+        raise RuntimeError(f"Unexpected /v1/chat/sessions payload: {sorted(data)}")
+    return "active", cookie_pair
 
 
 async def _run_text_turn(
@@ -246,7 +248,7 @@ async def _run_text_turn(
             elif line.startswith("data:"):
                 payload = json.loads(line.split(":", 1)[1].strip())
                 if event_name == "token":
-                    tokens.append(str(payload.get("delta", "")))
+                    tokens.append(str(payload.get("text", payload.get("delta", ""))))
                 elif event_name == "done":
                     done_payload = payload
     return (_now() - started) * 1000.0, "".join(tokens), done_payload
@@ -293,7 +295,7 @@ class _VoiceWsClient:
         origin = _origin_for(self.base_url)
         self.ws = await websockets.connect(
             ws_url,
-            origin=origin,
+            origin=websockets.Origin(origin),
             additional_headers={"Cookie": self.cookie},
             open_timeout=30.0,
             close_timeout=15.0,
@@ -378,14 +380,8 @@ class _VoiceWsClient:
                     return first_audio_ms, rid
         raise TimeoutError("Timed out waiting for greeting reply_end")
 
-    async def say_and_wait_reply(
-        self,
-        pcm: bytes,
-        *,
-        expect_tool: bool = False,
-        timeout_s: float = TURN_TIMEOUT_S,
-    ) -> _TurnResult:
-        """Stream ``pcm`` at 64 ms cadence, measure eos -> first audio, ack playback_done."""
+    async def send_speech(self, pcm: bytes) -> float:
+        """Stream ``pcm`` in 64 ms (2,048-byte) frames while pausing silence; return eos time."""
         ws = self._require_ws()
         while not self._events.empty():
             kind, _data = self._events.get_nowait()
@@ -400,17 +396,27 @@ class _VoiceWsClient:
                     chunk = chunk + b"\x00" * (FRAME_BYTES - len(chunk))
                 await ws.send(chunk)
                 await asyncio.sleep(FRAME_MS / 1000.0)
-            eos_ts = _now()
+            return _now()
         finally:
             self._sending_speech = False
 
+    async def say_and_wait_reply(
+        self,
+        pcm: bytes,
+        *,
+        expect_tool: bool = False,
+        timeout_s: float = TURN_TIMEOUT_S,
+    ) -> _TurnResult:
+        """Stream ``pcm`` at 64 ms cadence, measure eos -> first audio, ack playback_done."""
+        _ = expect_tool  # completion is driven by server state returning to listening
+        eos_ts = await self.send_speech(pcm)
+
         res = _TurnResult()
         deadline = eos_ts + timeout_s
-        seen_audio_replies: set[int] = set()
-        saw_working = False
-        filler_reply_id: int | None = None
-        final_reply_id: int | None = None
-        waiting_for_listening = False
+        reply_first_audio_ms: dict[int, float] = {}
+        reply_order: list[int] = []
+        reply_captions: dict[int, str] = {}
+        ended_replies: set[int] = set()
 
         while _now() < deadline:
             kind, data = await asyncio.wait_for(
@@ -421,31 +427,20 @@ class _VoiceWsClient:
                 break
             if kind == "audio":
                 ts, rid, _nbytes = data
-                if rid not in seen_audio_replies:
-                    seen_audio_replies.add(rid)
+                if rid not in reply_first_audio_ms:
                     elapsed_ms = (ts - eos_ts) * 1000.0
+                    reply_first_audio_ms[rid] = elapsed_ms
+                    reply_order.append(rid)
                     if res.eos_to_first_audio_ms is None:
                         res.eos_to_first_audio_ms = elapsed_ms
                         res.reply_id = rid
                         await self.send_latency(rid, elapsed_ms)
-                        if saw_working:
-                            res.first_was_filler = True
-                            filler_reply_id = rid
-                        else:
-                            res.eos_to_non_filler_ms = elapsed_ms
-                            final_reply_id = rid
-                    elif rid != filler_reply_id and res.eos_to_non_filler_ms is None:
-                        res.eos_to_non_filler_ms = elapsed_ms
-                        final_reply_id = rid
                 continue
 
             _ts, payload = data
             msg_type = payload.get("type")
             if msg_type == "state":
-                st = payload.get("state")
-                if st == "working":
-                    saw_working = True
-                elif st == "listening" and waiting_for_listening:
+                if payload.get("state") == "listening" and ended_replies:
                     break
             elif msg_type == "proposal":
                 res.saw_proposal = True
@@ -453,21 +448,20 @@ class _VoiceWsClient:
                 res.outcome = payload.get("outcome")
             elif msg_type == "agent_caption" and payload.get("final") is True:
                 rid = int(payload.get("reply_id", 0))
-                if rid != filler_reply_id:
-                    res.caption = str(payload.get("text", ""))
+                reply_captions[rid] = str(payload.get("text", ""))
             elif msg_type == "reply_end":
                 rid = int(payload["reply_id"])
+                ended_replies.add(rid)
                 await self.send_playback_done(rid)
-                if rid == filler_reply_id and expect_tool:
-                    continue
-                is_final_end = rid == final_reply_id or not (
-                    expect_tool and saw_working and rid == filler_reply_id
-                )
-                if is_final_end:
-                    waiting_for_listening = True
             elif msg_type == "ending":
                 res.ending_reason = str(payload.get("reason", ""))
                 break
+
+        if reply_order:
+            final_rid = reply_order[-1]
+            res.first_was_filler = len(reply_order) > 1
+            res.eos_to_non_filler_ms = reply_first_audio_ms[final_rid]
+            res.caption = reply_captions.get(final_rid, "")
 
         return res
 
@@ -540,8 +534,8 @@ async def _mode_booking(base_url: str, access_code: str, clips: dict[str, bytes]
                 f"non_filler={t3.eos_to_non_filler_ms} outcome={outcome_summary}"
             )
         finally:
-            code = await ws_client.end_call()
-            print(f"  close_code={code} errors={ws_client._errors}")
+            close_code = await ws_client.end_call()
+            print(f"  close_code={close_code} errors={ws_client._errors}")
 
 
 async def _mode_latency(
@@ -875,9 +869,82 @@ def _prepare_clips(workdir: Path) -> dict[str, bytes]:
     return clips
 
 
+def _run_dry_run(args: argparse.Namespace, *, base_url: str) -> None:
+    """Validate URLs, client methods, and local PCM clip synthesis without network calls."""
+    required_methods = (
+        "connect",
+        "wait_greeting",
+        "send_speech",
+        "say_and_wait_reply",
+        "send_playback_done",
+        "send_latency",
+        "end_call",
+    )
+    missing = [
+        name for name in required_methods if not callable(getattr(_VoiceWsClient, name, None))
+    ]
+    if missing:
+        raise RuntimeError(f"_VoiceWsClient is missing required methods: {missing}")
+
+    ws_url = _ws_url_for(base_url)
+    origin = _origin_for(base_url)
+    print(f"=== DRY RUN: mode={args.mode} (0 network / paid calls) ===")
+    print(f"  base_url={base_url} origin={origin} ws_url={ws_url}")
+    print(f"  client_methods_verified={', '.join(required_methods)}")
+
+    if args.mode in ("text-smoke", "cold-start"):
+        if args.mode == "text-smoke":
+            print("  plan: GET /health/ready, GET /v1/voice/config, 1 session, 1 text SSE turn")
+        else:
+            print(
+                "  plan: 1 session, up to 6 WS attempts (2 s apart) waiting for greeting reply_end"
+            )
+        return
+
+    with tempfile.TemporaryDirectory(prefix="v6-voice-dry-") as tmp:
+        clips = _prepare_clips(Path(tmp))
+        mode_clip_keys: dict[str, tuple[str, ...]] = {
+            "booking": ("ask_slots", "give_info", "confirm_yes"),
+            "latency": tuple(k for k, _ in (*TOOL_UTTERANCES, *DIRECT_UTTERANCES)),
+            "concurrency": ("parking", "thanks1"),
+            "shutdown": ("ask_slots", "give_info", "confirm_yes"),
+            "long-call": ("still_here",),
+        }
+        keys = mode_clip_keys[args.mode]
+        for key in keys:
+            pcm = clips[key]
+            if not pcm:
+                raise RuntimeError(f"Synthesized PCM clip '{key}' is empty")
+            frames = math.ceil(len(pcm) / FRAME_BYTES)
+            dur_s = len(pcm) / (SAMPLE_RATE * 2)
+            print(f"  clip[{key:<11}]: {len(pcm):6d} bytes ({dur_s:4.2f} s, {frames:2d} frames)")
+
+        if args.mode == "booking":
+            print("  plan: 1 voice call, 3 turns (ask_slots -> give_info -> confirm_yes)")
+        elif args.mode == "latency":
+            calls = math.ceil(args.pairs / 10)
+            print(
+                f"  plan: {calls} voice calls, {args.pairs} tool + {args.pairs} direct turns "
+                f"({args.pairs * 2} voice turns total)"
+            )
+        elif args.mode == "concurrency":
+            print("  plan: 4 concurrent voice calls (2 turns each) + 1 text chat (2 turns)")
+        elif args.mode == "shutdown":
+            print(
+                f"  plan: 1 voice call (ask_slots -> give_info -> send_speech(confirm_yes)), "
+                f"hold_seconds={args.hold_seconds}, yes_delay_seconds={args.shutdown_yes_delay}"
+            )
+        elif args.mode == "long-call":
+            print("  plan: 1 voice call up to 600 s answering after silence prompts")
+
+
 async def _amain(args: argparse.Namespace) -> None:
-    access_code = os.environ.get(args.access_code_env, "").strip()
     base_url = args.base_url.rstrip("/")
+    if args.dry_run:
+        _run_dry_run(args, base_url=base_url)
+        return
+
+    access_code = os.environ.get(args.access_code_env, "").strip()
 
     if args.mode == "text-smoke":
         await _mode_text_smoke(base_url, access_code)
@@ -923,6 +990,11 @@ def main() -> None:
             "shutdown",
             "long-call",
         ),
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate URLs, client methods, and local PCM clip synthesis without network calls.",
     )
     parser.add_argument("--pairs", type=int, default=30, help="Tool+direct pairs for latency mode.")
     parser.add_argument("--hold-seconds", type=int, default=120, help="Max wait for shutdown mode.")
