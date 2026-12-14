@@ -38,7 +38,9 @@ from riverbend_agent.voice.events import (
     Outcome,
     Proposal,
     ReplyEnd,
+    StateChanged,
     VoiceCallContext,
+    VoiceCallState,
     VoiceEvent,
     VoicePipeline,
 )
@@ -4005,3 +4007,146 @@ async def test_clean_cascade_close_during_turn_limit_and_time_limit_closings() -
     assert len(ended_logs3) == 1
     assert ended_logs3[0]["reason"] == EndReason.TIME_LIMIT.value
     assert ended_logs3[0]["error_type"] is None
+
+
+async def test_v6_mid_reply_tts_failure_clears_aborted_reply_and_returns_to_listening() -> None:
+    """Mid-reply TTS failure after partial audio clears aborted reply and recovers to LISTENING."""
+    from riverbend_agent.policy.voice_messages import VOICE_TROUBLE_MESSAGE
+
+    class _FailMidReplyEgress(LiveEgress):
+        def __init__(self) -> None:
+            self.fail_mid_reply = False
+
+        async def __call__(
+            self, text: AsyncIterator[str], *, cancel: asyncio.Event
+        ) -> AsyncGenerator[EgressEvent]:
+            full = "".join([chunk async for chunk in text])
+            if cancel.is_set():
+                return
+            yield AudioChunk(
+                blob=types.Blob(data=b"\x01\x02" * 240, mime_type="audio/pcm;rate=24000")
+            )
+            if self.fail_mid_reply:
+                raise RuntimeError("tts_429_second_sentence")
+            yield AgentSpokenOutput(text=full)
+
+    tts = _FailMidReplyEgress()
+    llm = ScriptedLlm(
+        model="fake-voice",
+        steps=[
+            lambda _r, _t: text_response("First sentence. Second sentence."),
+            lambda _r, _t: text_response("Parking is free in Lot B."),
+        ],
+    )
+    rig = await build_pipeline_rig(text_model=llm, tts=tts, enable_phrases=True)
+    await rig.start()
+    try:
+        assert rig.pipeline is not None
+        await _wait_greeting_and_ack(rig)
+
+        tts.fail_mid_reply = True
+        idx1 = len(rig.events)
+        rig.stt.say("Tell me about hours.")
+
+        trouble_cap = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and ev.text == VOICE_TROUBLE_MESSAGE,
+            timeout=5.0,
+            start_index=idx1,
+        )
+        trouble_end = await rig.wait_for(
+            ReplyEnd,
+            lambda ev: ev.reply_id == trouble_cap.reply_id,
+            timeout=5.0,
+            start_index=idx1,
+        )
+
+        # Partial reply must be cleared before TROUBLE and must never emit ReplyEnd.
+        turn_events = rig.events[idx1:]
+        assert any(isinstance(ev, ClearAudio) for ev in turn_events)
+        aborted_reply_ids = {
+            ev.reply_id
+            for ev in turn_events
+            if isinstance(ev, AudioOut) and ev.reply_id != trouble_cap.reply_id
+        }
+        assert not any(
+            isinstance(ev, ReplyEnd) and ev.reply_id in aborted_reply_ids for ev in turn_events
+        )
+
+        # After acknowledging TROUBLE, pipeline must return to LISTENING (not stay in SPEAKING).
+        idx_ack = len(rig.events)
+        rig.pipeline.playback_done(trouble_end.reply_id)
+        await rig.wait_for(
+            StateChanged,
+            lambda ev: ev.state is VoiceCallState.LISTENING,
+            timeout=3.0,
+            start_index=idx_ack,
+        )
+
+        # Follow-up turn succeeds normally once TTS recovers.
+        tts.fail_mid_reply = False
+        idx2 = len(rig.events)
+        rig.stt.say("Where do I park?")
+        reply_cap = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.final and "Lot B" in ev.text,
+            timeout=5.0,
+            start_index=idx2,
+        )
+        reply_end = await rig.wait_for(
+            ReplyEnd,
+            lambda ev: ev.reply_id == reply_cap.reply_id,
+            timeout=5.0,
+            start_index=idx2,
+        )
+        idx_ack2 = len(rig.events)
+        rig.pipeline.playback_done(reply_end.reply_id)
+        await rig.wait_for(
+            StateChanged,
+            lambda ev: ev.state is VoiceCallState.LISTENING,
+            timeout=3.0,
+            start_index=idx_ack2,
+        )
+    finally:
+        await rig.stop()
+
+
+async def test_v6_mid_reply_tts_failure_without_phrase_bank_returns_to_listening() -> None:
+    """Mid-reply TTS failure with no PhraseBank clears aborted reply and returns to LISTENING."""
+
+    class _FailMidReplyEgress(LiveEgress):
+        async def __call__(
+            self, text: AsyncIterator[str], *, cancel: asyncio.Event
+        ) -> AsyncGenerator[EgressEvent]:
+            _ = "".join([chunk async for chunk in text])
+            if cancel.is_set():
+                return
+            yield AudioChunk(
+                blob=types.Blob(data=b"\x01\x02" * 240, mime_type="audio/pcm;rate=24000")
+            )
+            raise RuntimeError("tts_429_second_sentence")
+
+    llm = ScriptedLlm(
+        model="fake-voice",
+        steps=[lambda _r, _t: text_response("First sentence. Second sentence.")],
+    )
+    rig = await build_pipeline_rig(
+        text_model=llm,
+        tts=_FailMidReplyEgress(),
+        enable_phrases=False,
+    )
+    await rig.start()
+    try:
+        assert rig.pipeline is not None
+        idx = len(rig.events)
+        rig.stt.say("Tell me about hours.")
+        await rig.wait_for(ClearAudio, timeout=5.0, start_index=idx)
+        await rig.wait_for(
+            StateChanged,
+            lambda ev: ev.state is VoiceCallState.LISTENING,
+            timeout=3.0,
+            start_index=idx,
+        )
+        assert not any(isinstance(ev, ReplyEnd) for ev in rig.events[idx:])
+    finally:
+        await rig.stop()
