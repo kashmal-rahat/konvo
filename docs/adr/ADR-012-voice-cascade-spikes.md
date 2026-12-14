@@ -790,3 +790,114 @@ Total consumerQuotaMetrics: 418
 * **Verified ADK `2.15.1` code path:** `google.adk.live._gemini_stt.GeminiSTT` treats close code `1000` as transient (`_TRANSIENT_CLOSE_CODES`), reopens a session at most `_MAX_RECONNECTS = 2` consecutive times (resetting the counter only after a session lasts `_STABLE_SESSION_S = 30.0` s), and re-raises `APIError(1000)` on the third consecutive close. `CascadeLiveConnection._pump_ingress` closes the live connection on ingress error, and `_live_llm_flow.py` (lines 859, 891) catches `ConnectionClosedOK` / `APIError(code=1000)` with no resumption handle and returns normally without raising. Because `CascadeVoicePipeline._consume_run_live` saw a clean exit with no exception, it ended with `EndReason.ERROR` and `error_type=None`.
 * **Live root cause (unverified):** The raw V5.2 local server logs for `voice-210b1b0316bc4eaf9f10dbd84f4a8237` (ADK `GeminiSTT` reconnect warnings and individual STT session durations) are not present locally, so whether Vertex AI `gemini-3.5-transcribe-live` actually closed three consecutive idle sessions in ~31.2 s is **unverified**.
 * **Pipeline fix:** `CascadeVoicePipeline._handle_run_live_exit` keeps the planned closing end reason for any active `CallTimers` closing (`ClosingKind.SILENCE`, `ClosingKind.TIME_LIMIT`, or `ClosingKind.TURN_LIMIT`, letting an already-emitted closing reply finish playing before ending). Every other unexpected clean `run_live` exit — when no closing is in progress, at any turn count, including `turns == 0` — ends with `EndReason.ERROR` and a named `error_type` (`"SttSessionClosed"` when `HeldTurnIngress` caught an STT exception, `"LiveStreamClosed"` otherwise), keeping STT failures visible in `voice_call_result=error` and the `voice_call_error_rate` alert. Any change to keep STT sessions alive across idle closes awaits owner decision if observed live (options in `docs/PROGRESS.md`).
+
+## V6 Cloud Run Live Measurements (2026-12-13 / 2026-12-14)
+
+Measured against the deployed single-project `conversation-gateway` Cloud Run service (`1 vCPU`, `1 GiB`, `timeout_seconds = 900`, `VOICE_ENABLED = true`, live `ModelArmorRestClient`, live `FlashLiteSafetyClassifier`, `gemini-3.5-flash-lite` voice text/retry fallback, `gemini-3.5-transcribe-live` STT, `gemini-3.8-flash-lite-tts` TTS, `voice_phrase_bank_min_interval_seconds = 4.0`) using `docs/adr/spikes/v6_cloud_run_voice_measure.py` (access code read from Secret Manager in memory only) plus Cloud Logging and Cloud Monitoring queries.
+
+### Summary Table
+
+| V6 §4 Item | Target | Measured | Verdict | Source |
+|---|---|---|---|---|
+| Text checks (voice off & on) | Pass | Voice off: owner verified live text chat on `00015-sx2` + local Playwright `6/6`. Voice on (`00016-lzb`): `/health/ready` `200`, `/v1/voice/config` `{"enabled":true}`, text turn `4,803 ms` (`Lot B` reply). | **Met** | `v6_cloud_run_voice_measure.py --mode text-smoke` + owner check |
+| Manual browser voice booking | Complete booking | Owner completed live voice booking on `00016-lzb`: latency fine, insurance answer accurate. | **Met** | Owner live browser check (2026-12-13) |
+| Latency (direct & tool turns, eos → first audio) | `<= 2.5 s` p50, `<= 4.0 s` p95 | Direct (`n=23` all): **`p50 = 2,151 ms`**, **`p95 = 3,183 ms`** (excl. 5 TTS-429 trouble turns, `n=18`: `p50 = 2,084 ms`, `p95 = 2,644 ms`). Tool prompts (`n=24` all): **`p50 = 2,158 ms`**, **`p95 = 2,467 ms`**; turns where `tool_ran=true` (`n=9`): first audio (filler) **`p50 = 1,919 ms`**, **`p95 = 2,374 ms`**, non-filler answer `p50 = 3,236 ms`, `p95 = 3,480 ms`. *(Partial run kept by owner decision after pair `[23]` hit a mid-reply TTS 429 bug fixed in PR #20 `a2205d9`.)* | **Met** (on 47 completed turns; TTS 429s hit at rapid-fire cadence) | `--mode latency --pairs 30` + Cloud Logging `voice_turn_latency` |
+| Real Model Armor & screening latency | Measured live | `model_armor_latency` (`n=32`, `0` matched): **`p50 = 39 ms`**, **`p95 = 67 ms`**, max `91 ms`. `voice_screening_latency` (`n=32`, `32/32` `allow`): **`p50 = 751 ms`**, **`p95 = 1,495 ms`**, max `3,002 ms`. | **Met** | Cloud Logging (`00016-lzb`) |
+| Cold start from 0 instances to greeting | `< 10 s` (3 runs planned; **1 run made** by owner decision) | **`31.94 s`** total (`31,944 ms` on `00017-s5q` from confirmed 0 instances): **`23.9 s`** container boot / Python+ADK imports, `27.40 s` cold `POST /v1/chat/sessions`, **`4.72 s`** `voice_phrase_bank_ready` (`greeting` `2,345 ms`, `trouble` `720 ms`), `4.55 s` WS-to-greeting (attempt 1, `0` `voice_unavailable`); full `16/16` `PhraseBank` load `92.2 s`. Text chat is also hit (`27.40 s` session create) when `min_instances = 0`. | **Missed** (`31.9 s > 10 s`; container boot is the bottleneck, not `PhraseBank`) | `--mode cold-start` + Cloud Logging (`00017-s5q`) |
+| 4 concurrent voice calls + 1 text chat on 1 instance | Fits 1 CPU / 1 GiB; latency & text OK | Single instance confirmed (`min=1, max=1`, identical `labels.instanceId` on `00018-nkx`). **CPU peak `7.25%`** (idle `0.48%`), **RAM peak `22.35%`** (~229 MiB, `+~21 MiB`). Greetings `8.29–8.32 s` (lazy post-deploy `PhraseBank` recovery under `cpu-throttling: true`, `voice_phrase_bank_ready = 4.77 s`). Turn 1 `3.50–5.63 s`; turn 2 `2.63–4.10 s` hit **TTS `429 ClientError`** causing 4 failed turns (`Cascade reasoning turn failed`), all 4 recovered cleanly via `TROUBLE` (`a2205d9` fix verified: `0` hangs, `0` silent turns, `4/4` `result="ok"`). Concurrent text chat `[16,153.6 ms, 5,169.7 ms]` (turn 1 `capacity_exhausted` on `gemini-3.8-flash` was **unrelated** Vertex capacity, not voice sharing model quota). | **CPU/RAM met; TTS 429 concurrency limit observed** | `--mode concurrency` + Cloud Logging + Cloud Monitoring (`00018-nkx`) |
+| Shutdown / rollout during a call | Confirm `1012`, write within 10 s SIGTERM, excluded from error ratio | **No synthetic booking created (`write_finished=False`)**: `--shutdown-yes-delay 15` collided with the 15 s `STILL_THERE` prompt, so Invariant 4 blocked `"yes"` (`agent_commit_gate_blocked`, `reason="readback_required"`). Open call continued uninterrupted across the `00018-nkx` → `00019-dfs` rollout until silence timeout (`close_code=1000`, `result="ok"`). Cloud Run traffic-shifting deploys do not forcibly SIGTERM active WebSockets; `1012` and `result="disconnected"` are verified by integration tests only, and live instance SIGTERM eviction during a call is **unverified live**. | **Partially verified** (open-call continuity verified live; SIGTERM/`1012` integration-only) | `--mode shutdown` + Cloud Logging (`00018-nkx`) |
+| 10-minute long call | Hits 600 s `time_limit` (not 900 s), crosses 480 s STT rotation | **`603.8 s`** client elapsed (`600.4 s` server `voice_call_result` duration), **`37` turns**, `0` dropped frames, `0` `error` logs, crossed 480 s STT rotation seamlessly, `TIME_WARNING` at `543.2 s`, ended with `ending_reason="time_limit"`, `close_code=1000`, `result="ok"`. | **Met** | `--mode long-call` + Cloud Logging (`00019-dfs`) |
+
+### Detailed Outputs & Server-Side Evidence
+
+#### 1. Step 1 (`text-smoke`, voice ON) & Step 2 (`latency --pairs 30`, partial run kept)
+
+- **Step 1 (`conversation-gateway-00016-lzb`, 2026-12-14):**
+  ```text
+  === Mode: text-smoke ===
+    /health/ready: HTTP 200 {"status":"ok","service":"conversation-gateway"}
+    /v1/voice/config: HTTP 200 {"enabled":true}
+    text turn: 4803 ms | done_keys=['degraded', 'pending_active'] | reply='Free patient parking is available in **Lot B**, located directly in front of the outpatien'
+  ```
+- **Step 2 (`conversation-gateway-00016-lzb`, 2026-12-14 `06:44:47Z`–`06:49:26Z`):** Completed 47 turns (24 tool prompts + 23 direct turns across 3 calls; warm greetings `1,532 ms`, `1,481 ms`, `1,485 ms`) before pair `[23]` (`direct(thanks3)`) timed out after a second-sentence TTS `429 ClientError` left orphaned `reply_id=15` in `CascadeVoicePipeline._unplayed_replies` (fixed in PR #20 `a2205d9` via `_discard_incomplete_replies()`).
+  - **Client-side (`eos -> first audio`):**
+    - `tool -> first audio (all 24)`: `min=1,859`, `p50=2,158`, `p95=2,467`, `max=2,722 ms`
+    - `tool -> first audio (tool_ran=true with filler, n=9)`: `min=1,859`, `p50=1,919`, `p95=2,374`, `max=2,433 ms`
+    - `tool -> non-filler audio (tool_ran=true, n=9)`: `min=2,721`, `p50=3,236`, `p95=3,480`, `max=3,536 ms`
+    - `direct -> first audio (all 23)`: `min=1,021`, `p50=2,151`, `p95=3,183`, `max=4,127 ms`
+    - `direct -> first audio (excl. 5 TTS-429 trouble turns, n=18)`: `min=1,021`, `p50=2,084`, `p95=2,644`, `max=3,206 ms`
+  - **Server-side Cloud Logging:**
+    - `voice_turn_latency` (`tool_ran=true`, `n=9`): `first_audio_ms` `p50=847`, `p95=1,206`, `max=1,242 ms`; `first_non_filler_audio_ms` `p50=2,115`, `p95=2,370`, `max=2,371 ms`
+    - `voice_turn_latency` (`tool_ran=false`, `n=39`): `first_audio_ms` `p50=1,070`, `p95=1,626`, `max=3,001 ms`
+    - `model_armor_latency` (`n=32`, `0` matched): `min=15`, `p50=39`, `p95=67`, `max=91 ms`
+    - `voice_screening_latency` (`n=32`, `32/32` `allow`): `min=594`, `p50=751`, `p95=1,495`, `max=3,002 ms`
+    - `voice_client_latency` (`n=48`): `min=1,021`, `p50=2,153`, `p95=2,885`, `max=4,127 ms`
+  - **TTS quota observation:** 11 rapid-fire turns hit `Gemini TTS request failed; retrying. ClientError` → `Cascade reasoning turn failed. ClientError` (playing `TROUBLE`), confirming `gemini-3.8-flash-lite-tts` enforces ~10–15 RPM in practice. Also verified startup `PhraseBank` pacing (`4.0 s` interval) on `00016-lzb`: `voice_phrase_bank_ready` = `10,490.1 ms` (`greeting` `1,945.9 ms`, `trouble` `6,488.9 ms`), 7 optional phrases hit `429` and succeeded on attempt 2, `voice_phrase_bank_loaded` = `98,092.9 ms` (`16/16`, `missing_count=0`).
+
+#### 2. Step 3 (`cold-start`, 1 run from 0 instances; runs #2–#3 skipped by owner decision)
+
+- **Script output (`conversation-gateway-00017-s5q`, `minScale=0`, confirmed `Finished server process [1]` prior to run, 2026-12-14 `18:31:47Z`):**
+  ```text
+  === Mode: cold-start ===
+    session created: 27398 ms
+    attempt 1: OK greeting_from_ws=4545 ms total_from_cold_req=31944 ms reply_id=1
+  ```
+- **Cloud Logging breakdown (`18:31:47Z`–`18:33:48Z`):**
+  - Cold request → Cloud Run starts instance: `~3.6 s` (`18:31:47.0` → `18:31:50.6`)
+  - Container boot & Python/ADK/GenAI/OTel/SQLAlchemy imports (`Starting new instance` → `Started server process [1]`): **`23.9 s`** (`18:31:50.6` → `18:32:14.5`; `/health/ready` succeeded on startup probe attempt 12 at `18:32:16.98`)
+  - FastAPI lifespan + `POST /v1/chat/sessions` `201`: `2.6 s` (`18:32:14.5` → `18:32:17.07`)
+  - `voice_phrase_bank_ready` (`is_loaded`, `greeting` + `trouble`): **`4,721.1 ms`** (`greeting` `2,345.2 ms` attempt 1; `trouble` `720.0 ms` attempt 1 after 4.0 s pacing slot)
+  - Lifecycle phrases (`still_there` `1,704.1 ms`, `goodbye_silence` `3,972.0 ms`, `slow` `2,102.1 ms`, `time_warning` `3,001.2 ms`): all attempt 1 within ~23 s of startup
+  - `voice_phrase_bank_loaded` (`16/16`, `missing_count=0`): **`92,204.4 ms`** (6 filler phrases hit `429` and succeeded on attempt 2; `0` `error` logs)
+- **Impact & boot-time options (no code changes made):** At `min_instances = 0`, text chat is also hit (`27.40 s` cold session create). `UV_COMPILE_BYTECODE=1` and `startup-cpu-boost: true` are already enabled. Options presented to owner: (A) keep `gateway_min_instances = 1` (~$13/mo idle, 0 s boot, owner decision for this week); (B) lazy-import ADK/GenAI/OTel after binding port 8080 ($0/mo, medium 0.5–1 day effort, drops session create to ~2–4 s while first cold turn still pays part of import); (C) 2 vCPU container and/or prune transitive deps (2× active CPU, low–medium effort, ~20–40% boot reduction, still > 10 s alone); (D) accept ~27–32 s cold start at `min_instances = 0` with a widget "Connecting…" state ($0/mo, low 1–2 h effort).
+
+#### 3. Step 4 (`concurrency`, 4 voice calls + 1 text chat on 1 instance)
+
+- **Script output (`conversation-gateway-00018-nkx`, `minScale=1`, `maxScale=1`, 2026-12-14 `19:05:54Z`–`19:06:29Z`):**
+  ```text
+  === Mode: concurrency (4 voice calls + 1 text chat simultaneously) ===
+    voice[0]: {'idx': 0, 'greeting_ms': 8322.2, 'tool_first_ms': 3499.5, 'tool_non_filler_ms': 3499.5, 'direct_ms': 3009.0, 'errors': []}
+    voice[1]: {'idx': 1, 'greeting_ms': 8300.6, 'tool_first_ms': 3663.4, 'tool_non_filler_ms': 3663.4, 'direct_ms': 4102.6, 'errors': []}
+    voice[2]: {'idx': 2, 'greeting_ms': 8291.2, 'tool_first_ms': 4468.6, 'tool_non_filler_ms': 4468.6, 'direct_ms': 3477.2, 'errors': []}
+    voice[3]: {'idx': 3, 'greeting_ms': 8299.7, 'tool_first_ms': 5632.5, 'tool_non_filler_ms': 5632.5, 'direct_ms': 2627.9, 'errors': []}
+    concurrent text chat turns (ms): [16153.6, 5169.7]
+  ```
+- **Cloud Logging & Cloud Monitoring evidence:**
+  - Single-instance verified: all 4 `voice_call_result` entries (`result="ok"`, `reason="caller_ended"`, durations `13.1–13.8 s`) and the text chat request shared identical `labels.instanceId` (`00589257eb0c1761...`).
+  - Cloud Monitoring `run.googleapis.com/container/cpu/utilizations`: idle `0.48%` (`0.0048`) → peak **`7.25%`** (`0.0725` of 1 vCPU).
+  - Cloud Monitoring `run.googleapis.com/container/memory/utilizations`: baseline `20.28%` (`~208 MiB`) → peak **`22.35%`** (`~229 MiB`, `+~21 MiB` for 4 voice calls + 1 text chat).
+  - **TTS concurrency limit:** 4 simultaneous calls + background `PhraseBank` synthesis exceeded `gemini-3.8-flash-lite-tts` ~15 RPM, producing `Gemini TTS request failed; retrying. ClientError` and 4 `Cascade reasoning turn failed. ClientError` events (`19:06:27.2Z`–`19:06:28.7Z`, 1 per call on turn 2); all 4 played `TROUBLE` and recovered cleanly (`a2205d9` fix verified: `0` hung calls, `0` silent turns).
+  - **~8.3 s first greeting after deploy (`cpu-throttling: true`):** On `00018-nkx` startup (`18:51:27Z`) with no incoming request after `/health/ready`, Cloud Run throttled idle CPU so `greeting`/`trouble` hit their 15 s `TimeoutError` (`voice_phrase_bank_unavailable`). When the 4 calls arrived at `19:05:54Z` (restoring full CPU), they shared `PhraseBank.wait_ready()` (`voice_phrase_bank_ready = 4,768.7 ms`), delivering all 4 greetings together at `8,291–8,322 ms`.
+  - **Text turn 1 `capacity_exhausted` (`19:06:21.307Z`):** `model_circuit_breaker_transition` (`channel="web"`, `primary_model="gemini-3.8-flash"`, `fallback_model="gemini-3.5-flash-lite"`, `reason="capacity_exhausted"`) came from **unrelated Vertex AI `gemini-3.8-flash` capacity**, NOT voice sharing quota: Cloud Logging confirms the text turn (`19:06:13.364Z`) was the only request to `gemini-3.8-flash`, while all 4 voice calls used `gemini-3.5-flash-lite` exclusively.
+
+#### 4. Step 5 (`shutdown` during `00018-nkx` → `00019-dfs` rollout)
+
+- **Script output (2026-12-14 `19:14:17Z`–`19:15:43Z`, paired with `terraform apply` restoring `max_instance_count: 1 -> 5` which completed at `19:16:16Z`):**
+  ```text
+  === Mode: shutdown (write in progress during SIGTERM / rollout, hold up to 90 s) ===
+    step 1 greeting=1572 ms
+    step 2 slots caption=''
+    step 3 proposal=True caption=''
+    waiting 15.0 s before sending confirming 'yes' (start Cloud Run deploy / SIGTERM so it lands during commit)...
+    step 4 sending confirming 'yes' now — trigger deploy / SIGTERM immediately!
+    event (35.23 s from yes): {'type': 'ending', 'reason': 'silence'}
+    socket closed: code=1000 reason='' elapsed_from_yes=35.49 s
+    summary: write_finished=False outcome_status=None outcome_elapsed_s=None close_code=1000 close_elapsed_s=35.49 within_10s_window=False
+  ```
+- **Honest record:** No synthetic booking was created (`write_finished = False`); confirming `"yes"` was correctly blocked by Invariant 4 (`agent_commit_gate_blocked`, `reason="readback_required"` at `19:15:10.703Z`) because the 15 s delay collided with `STILL_THERE`. Open calls continued uninterrupted across the rollout (`close_code = 1000`, `voice_call_result` `result="ok"`, `reason="silence"`). Because Cloud Run traffic-shifting deploys do not forcibly SIGTERM active WebSockets, `1012` and `result="disconnected"` are verified by integration tests (`test_voice_route.py`) only, and live instance SIGTERM eviction during a call remains **unverified live**.
+
+#### 5. Step 6 (`long-call`, 10-minute call on `conversation-gateway-00019-dfs`)
+
+- **Script output (2026-12-14 `19:22:04Z`–`19:32:19Z`):**
+  ```text
+  === Mode: long-call (10-minute call crossing 480 s STT rotation to 600 s limit) ===
+    t=  4.1s greeting=3332 ms max_seconds=600
+    t= 19.1s turn= 1 first= 4042 ms ... t=469.9s turn=29 first= 3799 ms
+    t=487.0s turn=30 first= 2787 ms ... t=533.2s turn=33 first= 2443 ms
+    t=543.2s TIME WARNING: 'We have about one minute left on this call.'
+    t=548.1s turn=34 first= 2173 ms ... t=593.8s turn=37 first= 2775 ms
+    t=603.5s ENDING reason=time_limit
+    t=603.8s closed code=1000 turns=37 warning=True
+    summary: elapsed=603.8s turns=37 saw_warning=True ending_reason=time_limit close_code=1000
+  ```
+- **Cloud Logging verification (`00019-dfs`):** `voice_call_ended` (`reason="time_limit"`, `turns=37`, `dropped_audio_frames=0`, `error_type=null`), `voice_call_result` (`result="ok"`, `reason="time_limit"`, `duration_ms=600380.9`), **`0` `error` logs**. Crossed the 480 s STT session rotation seamlessly (`turn=30` at `487.0 s` in `2,787 ms`). A transient `capacity_exhausted` at `19:27:10Z` tripped `model_circuit_breaker_transition` (`channel="voice"`), fell back via `model_capacity_fallback`, and self-healed via `half_open_probe_succeeded` at `19:27:29Z`.
