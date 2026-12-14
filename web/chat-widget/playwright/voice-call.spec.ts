@@ -528,4 +528,66 @@ test.describe("Riverbend Voice Call Screen — Browser E2E (V5.2)", () => {
 
     await assertNoAxeViolations(page, "voice disabled DOM check");
   });
+
+  test("renders Start voice call as a phone icon in the widget header, disabled during a call, with unchanged composer and Part 1 header when disabled", async ({
+    page,
+  }) => {
+    await installVoiceTestHarness(page);
+    await page.goto("/");
+
+    const widget = page.locator("riverbend-chat-widget");
+    await unlockAccessCodeIfRequired(page, widget);
+
+    const headerActions = widget.locator("header.widget-header .header-actions");
+    const headerChildTags = await headerActions.evaluate((el) =>
+      Array.from(el.children).map((c) => `${c.tagName.toLowerCase()}.${c.className}`)
+    );
+    expect(headerChildTags).toEqual(["button.voice-start-btn", "button.end-chat-btn"]);
+
+    const composerChildTags = await widget.locator("form.composer").evaluate((form) =>
+      Array.from(form.children).map((el) => `${el.tagName.toLowerCase()}.${el.className}`)
+    );
+    expect(composerChildTags).toEqual(["label.composer-label", "button.send-btn"]);
+
+    const startVoiceBtn = headerActions.locator('[data-testid="start-voice-btn"]');
+    await expect(startVoiceBtn).toHaveAttribute("aria-label", "Start voice call");
+    await expect(startVoiceBtn).toHaveAttribute("title", "Start voice call");
+    await expect(startVoiceBtn.locator('svg[data-icon="phone"]')).toHaveCount(1);
+    await expect(startVoiceBtn.locator("svg rect")).toHaveCount(0);
+
+    const box = await startVoiceBtn.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeGreaterThanOrEqual(44);
+    expect(box!.height).toBeGreaterThanOrEqual(44);
+
+    await assertNoAxeViolations(page, "header phone button before call");
+
+    // During a call, the header button stays visible but disabled, then re-enables and regains focus after
+    await startVoiceBtn.click();
+    const callView = widget.locator("riverbend-voice-call-view");
+    await expect(callView).toBeVisible();
+    await expect(startVoiceBtn).toBeVisible();
+    await expect(startVoiceBtn).toBeDisabled();
+    await assertNoAxeViolations(page, "header phone button during call");
+
+    await callView.locator('[data-testid="voice-end-btn"]').click();
+    await expect(callView).toBeHidden();
+    await expect(startVoiceBtn).toBeEnabled();
+    await expect(startVoiceBtn).toBeFocused();
+
+    // With voice disabled, header-actions matches Part 1 (End chat only)
+    await page.route("**/v1/voice/config", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ enabled: false }),
+      });
+    });
+    await page.reload();
+    await unlockAccessCodeIfRequired(page, widget);
+    const disabledHeaderTags = await headerActions.evaluate((el) =>
+      Array.from(el.children).map((c) => `${c.tagName.toLowerCase()}.${c.className}`)
+    );
+    expect(disabledHeaderTags).toEqual(["button.end-chat-btn"]);
+  });
 });
