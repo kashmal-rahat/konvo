@@ -803,4 +803,198 @@ describe("voice call view helpers & widget integration (V5.2)", () => {
       w.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="more-times-btn"]')!.disabled
     ).toBe(false);
   });
+
+  it("places Start voice call in the widget header with a phone icon and keeps the composer unchanged (2026-12-14)", async () => {
+    const w = await mountWidgetWithVoice({ voiceEnabled: true });
+
+    const headerActions = w.shadowRoot!.querySelector("header.widget-header .header-actions")!;
+    expect(headerActions).not.toBeNull();
+    const headerChildren = Array.from(headerActions.children).map(
+      (el) => `${el.tagName.toLowerCase()}.${el.className}`
+    );
+    expect(headerChildren).toEqual(["button.voice-start-btn", "button.end-chat-btn"]);
+
+    const startBtn = headerActions.querySelector<HTMLButtonElement>(
+      '[data-testid="start-voice-btn"]'
+    )!;
+    expect(startBtn).not.toBeNull();
+    expect(startBtn.getAttribute("aria-label")).toBe("Start voice call");
+    expect(startBtn.getAttribute("title")).toBe("Start voice call");
+
+    const svgEl = startBtn.querySelector("svg")!;
+    expect(svgEl).not.toBeNull();
+    expect(svgEl.getAttribute("data-icon")).toBe("phone");
+    expect(svgEl.getAttribute("aria-hidden")).toBe("true");
+    expect(svgEl.getAttribute("focusable")).toBe("false");
+    expect(svgEl.querySelectorAll("path").length).toBeGreaterThanOrEqual(1);
+    expect(svgEl.querySelector("rect")).toBeNull();
+
+    // Composer stays identical to Part 1 even when voice is enabled
+    const composer = w.shadowRoot!.querySelector("form.composer")!;
+    const composerChildren = Array.from(composer.children).map(
+      (el) => `${el.tagName.toLowerCase()}.${el.className}`
+    );
+    expect(composerChildren).toEqual(["label.composer-label", "button.send-btn"]);
+    expect(composer.querySelector('[data-testid="start-voice-btn"]')).toBeNull();
+
+    const axeResults = await axe.run(w.shadowRoot as unknown as Element, {
+      rules: { "color-contrast": { enabled: false } },
+    });
+    expect(axeResults.violations).toEqual([]);
+  });
+
+  it("keeps header actions identical to Part 1 when voice is off and hides Start voice call on access-code, ended, and expired screens", async () => {
+    // 1. Voice disabled -> header-actions has only End chat
+    const disabled = await mountWidgetWithVoice({ voiceEnabled: false });
+    const disabledActions = disabled.shadowRoot!.querySelector(".header-actions")!;
+    expect(
+      Array.from(disabledActions.children).map((el) => el.getAttribute("data-testid"))
+    ).toEqual(["end-chat-btn"]);
+    disabled.remove();
+
+    // 2. Access-code screen -> no header call button until unlocked, even with voice enabled
+    fetchMock.mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/v1/voice/config")) {
+        return Promise.resolve(jsonResponse({ enabled: true }));
+      }
+      if (url.endsWith("/v1/chat/sessions/current/history")) {
+        return Promise.resolve(jsonResponse({ code: "session_expired" }, 401));
+      }
+      if (url.endsWith("/v1/chat/sessions")) {
+        if (!init?.body) {
+          return Promise.resolve(
+            jsonResponse({ code: "access_code_required", detail: "Access code required." }, 403)
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({ session_active: true, idle_timeout_seconds: 900 }, 201)
+        );
+      }
+      if (url.endsWith("/v1/chat/sessions/current:end")) {
+        return Promise.resolve(jsonResponse({ session_active: false }, 200));
+      }
+      return Promise.resolve(jsonResponse({ detail: "Not mocked" }, 500));
+    });
+
+    const gated = document.createElement("riverbend-chat-widget");
+    gated.checkVoiceSupported = () => true;
+    gated.createVoiceClient = () => fakeClient;
+    widget = gated;
+    document.body.appendChild(gated);
+    await flush(gated);
+
+    expect(gated.shadowRoot!.querySelector('[data-testid="access-code-screen"]')).not.toBeNull();
+    expect(gated.shadowRoot!.querySelector('[data-testid="start-voice-btn"]')).toBeNull();
+
+    // Unlock access code -> header phone call button appears and is enabled
+    const codeInput = gated.shadowRoot!.querySelector<HTMLInputElement>(
+      '[data-testid="access-code-input"]'
+    )!;
+    codeInput.value = "TEST-CODE-0000";
+    gated.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="access-code-submit"]')!.click();
+    await flush(gated);
+
+    const headerBtn = gated.shadowRoot!.querySelector<HTMLButtonElement>(
+      'header.widget-header .header-actions [data-testid="start-voice-btn"]'
+    )!;
+    expect(headerBtn).not.toBeNull();
+    expect(headerBtn.disabled).toBe(false);
+
+    // 3. Session ended -> header call button hidden
+    gated.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="end-chat-btn"]')!.click();
+    await flush(gated);
+    gated.shadowRoot!
+      .querySelector<HTMLButtonElement>('[data-testid="confirm-end-chat-btn"]')!
+      .click();
+    await flush(gated);
+    expect(gated.shadowRoot!.querySelector('[data-testid="start-voice-btn"]')).toBeNull();
+    gated.remove();
+
+    // 4. Session expired -> header call button hidden
+    const expiring = await mountWidgetWithVoice({ voiceEnabled: true });
+    expect(
+      expiring.shadowRoot!.querySelector(
+        'header.widget-header .header-actions [data-testid="start-voice-btn"]'
+      )
+    ).not.toBeNull();
+    expiring.shadowRoot!
+      .querySelector<HTMLButtonElement>('[data-testid="start-voice-btn"]')!
+      .click();
+    await flush(expiring);
+    fakeClient.emitError({ code: "session_expired", message: "Expired" });
+    fakeClient.emitStatus({ status: "ended" });
+    await flush(expiring);
+    expect(expiring.shadowRoot!.querySelector('[data-testid="session-closed-card"]')).not.toBeNull();
+    expect(expiring.shadowRoot!.querySelector('[data-testid="start-voice-btn"]')).toBeNull();
+  });
+
+  it("disables the header Start voice call button while streaming and during an active call, then re-enables and restores focus after", async () => {
+    const w = await mountWidgetWithVoice({ voiceEnabled: true });
+    const headerStartBtn = (): HTMLButtonElement =>
+      w.shadowRoot!.querySelector<HTMLButtonElement>(
+        'header.widget-header .header-actions [data-testid="start-voice-btn"]'
+      )!;
+
+    // 1. Hold text SSE stream open -> header call button is disabled and ignores clicks
+    let finishStream!: () => void;
+    const heldStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const enc = new TextEncoder();
+        controller.enqueue(enc.encode('event: token\ndata: {"text":"Working..."}\n\n'));
+        finishStream = () => {
+          controller.enqueue(enc.encode('event: done\ndata: {"degraded":false}\n\n'));
+          controller.close();
+        };
+      },
+    });
+    fetchMock.mockImplementationOnce(() =>
+      Promise.resolve(
+        new Response(heldStream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        })
+      )
+    );
+
+    const input = w.shadowRoot!.querySelector<HTMLTextAreaElement>('[data-testid="chat-input"]')!;
+    input.value = "Check availability";
+    input.dispatchEvent(new Event("input"));
+    await w.updateComplete;
+    w.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="send-btn"]')!.click();
+    await flush(w);
+
+    expect(headerStartBtn().disabled).toBe(true);
+    headerStartBtn().click();
+    await flush(w);
+    expect(fakeClient.startCount).toBe(0);
+
+    finishStream();
+    await flush(w);
+    expect(headerStartBtn().disabled).toBe(false);
+
+    // 2. Active voice call -> header call button stays in header, disabled across connecting/live/ending
+    headerStartBtn().click();
+    await flush(w);
+    expect(fakeClient.startCount).toBe(1);
+    expect(headerStartBtn()).not.toBeNull();
+    expect(headerStartBtn().disabled).toBe(true);
+
+    fakeClient.emitStatus({ status: "live", max_seconds: 600 });
+    await flush(w);
+    expect(headerStartBtn().disabled).toBe(true);
+    headerStartBtn().click();
+    await flush(w);
+    expect(fakeClient.startCount).toBe(1);
+
+    fakeClient.emitStatus({ status: "ending", reason: "caller_ended" });
+    await flush(w);
+    expect(headerStartBtn().disabled).toBe(true);
+
+    // 3. Call ended -> header call button re-enabled and receives focus
+    fakeClient.emitStatus({ status: "ended" });
+    await flush(w);
+    expect(headerStartBtn().disabled).toBe(false);
+    expect(w.shadowRoot!.activeElement).toBe(headerStartBtn());
+  });
 });

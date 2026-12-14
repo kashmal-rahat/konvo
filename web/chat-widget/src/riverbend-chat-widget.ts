@@ -35,8 +35,14 @@ function nextId(prefix: string): string {
 const DEFAULT_CLINIC_TIME_ZONE = "America/Denver";
 
 /** Decorative inline SVG icons (no icon library; CSP-safe, no style attributes). */
-function icon(paths: TemplateResult): TemplateResult {
-  return html`<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+function icon(paths: TemplateResult, name?: string): TemplateResult {
+  return html`<svg
+    class="icon"
+    viewBox="0 0 24 24"
+    data-icon=${name ?? nothing}
+    aria-hidden="true"
+    focusable="false"
+  >
     ${paths}
   </svg>`;
 }
@@ -59,9 +65,10 @@ const ICONS = {
   copy: () =>
     icon(svg`<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>`),
   arrowUp: () => icon(svg`<path d="M12 19V5M5 12l7-7 7 7"/>`),
-  mic: () =>
+  phone: () =>
     icon(
-      svg`<rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4M8 21h8"/>`
+      svg`<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/>`,
+      "phone"
     ),
 };
 
@@ -1321,6 +1328,27 @@ export class RiverbendChatWidget extends LitElement {
     );
   }
 
+  private renderVoiceCallButton(): TemplateResult | typeof nothing {
+    if (!this.canEndChat || !this.canShowVoiceButton) {
+      return nothing;
+    }
+    return html`
+      <button
+        type="button"
+        class="voice-start-btn"
+        data-testid="start-voice-btn"
+        aria-label="Start voice call"
+        title="Start voice call"
+        ?disabled=${this.composerDisabled || this.pendingAction !== null}
+        @click=${() => {
+          this.startVoiceCall();
+        }}
+      >
+        ${ICONS.phone()}
+      </button>
+    `;
+  }
+
   private renderHeader(): TemplateResult {
     const canEndChat = this.canEndChat;
     return html`
@@ -1338,6 +1366,7 @@ export class RiverbendChatWidget extends LitElement {
           </div>
         </div>
         <div class="header-actions">
+          ${this.renderVoiceCallButton()}
           ${canEndChat
             ? html`
                 <button
@@ -1500,23 +1529,6 @@ export class RiverbendChatWidget extends LitElement {
             }}
           ></textarea>
         </label>
-        ${this.canShowVoiceButton
-          ? html`
-              <button
-                type="button"
-                class="voice-start-btn"
-                data-testid="start-voice-btn"
-                aria-label="Start voice call"
-                title="Start voice call"
-                ?disabled=${composerDisabled || this.pendingAction !== null}
-                @click=${() => {
-                  this.startVoiceCall();
-                }}
-              >
-                ${ICONS.mic()}
-              </button>
-            `
-          : nothing}
         <button
           type="submit"
           class="send-btn"

@@ -219,12 +219,12 @@ export const voiceCallStyles = css`
   }
 `;
 
-/** Small voice additions merged into RiverbendChatWidget's stylesheet (mic button, badges, notices). */
+/** Small voice additions merged into RiverbendChatWidget's stylesheet (header call button, badges, notices). */
 export const voiceWidgetStyles = css`
   .voice-start-btn {
-    width: 46px;
-    height: 46px;
-    min-height: 46px;
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
     padding: 0;
     flex-shrink: 0;
     display: inline-flex;
@@ -242,8 +242,8 @@ export const voiceWidgetStyles = css`
   }
 
   .voice-start-btn .icon {
-    width: 1.25rem;
-    height: 1.25rem;
+    width: 1.125rem;
+    height: 1.125rem;
     stroke-width: 2;
   }
 
