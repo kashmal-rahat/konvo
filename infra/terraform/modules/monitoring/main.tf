@@ -820,7 +820,6 @@ resource "google_monitoring_dashboard" "riverbend_ops" {
           }
         },
         {
-          xPos   = 0
           yPos   = 8
           width  = 6
           height = 4
