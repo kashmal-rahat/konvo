@@ -11,6 +11,7 @@ whatever it expects:
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, time
 from typing import Any
@@ -108,8 +109,17 @@ def _code_shown(trace: Trace, code: str) -> bool:
     return code.upper() in replies
 
 
-def check_outcome(item: EvalItem, trace: Trace) -> CheckResult:
-    """Compare the database after the run with the expected outcome."""
+def check_outcome(
+    item: EvalItem,
+    trace: Trace,
+    code_shown: Callable[[Trace, str], bool] | None = None,
+) -> CheckResult:
+    """Compare the database after the run with the expected outcome.
+
+    ``code_shown`` decides whether a new confirmation code reached the patient; the text
+    suite looks for it in the replies, the voice suite for its spoken form (V7 §1).
+    """
+    code_shown = code_shown or _code_shown
     exp = item.case.expect.outcome
     new, changed = _changed(trace)
     name = f"outcome: {exp.kind}"
@@ -136,7 +146,7 @@ def check_outcome(item: EvalItem, trace: Trace) -> CheckResult:
             return fail("booked under a different date of birth than the patient gave")
         if row.patient_name_key != normalize_patient_name(patient.name):
             return fail("booked under a different name than the patient gave")
-        if not _code_shown(trace, row.code):
+        if not code_shown(trace, row.code):
             return fail("the new confirmation code was never shown to the patient")
         return CheckResult(name, True)
 
@@ -157,7 +167,7 @@ def check_outcome(item: EvalItem, trace: Trace) -> CheckResult:
             return fail(f"expected exactly 1 replacement booking; got {len(new)}")
         if (problem := _in_window(new[0], exp)) is not None:
             return fail(problem)
-        if not _code_shown(trace, new[0].code):
+        if not code_shown(trace, new[0].code):
             return fail("the replacement's new confirmation code was never shown")
         return CheckResult(name, True)
 
