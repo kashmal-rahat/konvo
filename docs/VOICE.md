@@ -59,6 +59,7 @@ flowchart LR
 - **Identity:** the agent reads back the name (spelled if spelled) and date of birth, or the confirmation code letter by letter, and waits for a yes before looking anything up, so a mishearing doesn't count toward lockout.
 - **Emergencies:** crisis phrases short-circuit to the 911 or 988 message before any model call, including during a lookup, a readback or a goodbye. A write already in progress still finishes and its result is shown. The call stays open.
 - **The emergency wording is a placeholder until clinical sign-off.** Text is in `policy/voice_messages.py`.
+- **Red flags without a crisis keyword (owner decision, V7).** Well-known red flags (turning blue, blue lips, collapsed, won't wake up, unresponsive, no pulse, swallowed poison or bleach, choking) are on the tier-1 crisis list in `policy/screening.py`, shared with text chat. A directly negated mention ("he is not unresponsive") goes to the classifier and fails closed. Other sentences with no keyword still depend on the classifier, and fail open if it errors. The list is a placeholder until clinical sign-off, like the wording.
 - **No audio is stored.** Transcripts are text in the ADK session, with the same redaction as text chat.
 
 ## Latency
@@ -112,7 +113,7 @@ Owner-run live checks, copied from `docs/PROGRESS.md` (not run again in V7). Eve
 ## Known limitations
 
 - **TTS capacity (`gemini-3.8-flash-lite-tts`):** `429`s were seen at 15 requests a minute or less from the `PhraseBank` alone. The real limit is unknown and may be shared Vertex capacity (Dynamic Shared Quota) rather than a fixed quota. A failed reply is followed by "Sorry, I'm having trouble. Could you say that again?", never silence. Evals and the demo run at about 4 turns a minute (V6: 0/40 trouble turns at that pace, 11/48 at 11–12 a minute).
-- **Text-model stalls (`gemini-3.5-flash-lite`).** At times the streaming text model returns nothing at all: no first response within the 3 s first-token limit, and none from the fallback within its 6 s limit. The caller then hears "One moment, please." and the apology. In the V7 eval this caused every apology in the last safety-only run (17 of 50 caller turns on `54e2a8d`) and 11 stalls in the first full run (2.5 turns a minute, 3.5 % trouble turns). The run logs show it is Vertex-side, not the pipeline:
+- **Text-model stalls (`gemini-3.5-flash-lite`).** At times the streaming text model returns nothing at all: no first response within the 3 s first-token limit, and none from the fallback within its 6 s limit. The caller then hears "One moment, please." and the apology. In the V7 eval this caused every apology in one safety-only run (17 of 50 caller turns on `54e2a8d`), every text-model request for 14 minutes of the `cdac747` run (21 in a row, just before the machine's credentials expired, so that run is inconclusive) and 11 stalls in the first full run (2.5 turns a minute, 3.5 % trouble turns). The run logs show it is Vertex-side, not the pipeline:
   - the stalls bunch into time windows (for example 18:47–18:51, 19:07–19:13 and 20:05–20:20 PKT on 2026-12-15);
   - they hit flagged and unflagged turns alike (`booking`, `spelled-name` and `voice-indian-english` as well as `injection` and `medical-advice`);
   - they occur with identical agent code on `acb57c2` and `dc030dc`;
