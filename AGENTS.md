@@ -152,6 +152,7 @@ Batch related small changes and run one Level 3 check before deploying them toge
 7. Update `docs/PROGRESS.md` (completed milestone, decisions made, known issues, exact next step). Say which test level, or which CI run, each claim was verified at. A pull request may mark its own milestone complete, because it must not be merged until CI is green.
 8. Commit with a clean Conventional Commit message when that level's checks are green. Put no AI or tool attribution in commits, pull requests, code or docs (no `Co-Authored-By` or "Generated with" lines).
 9. **Owner approval first:** never push, deploy, or create, change or call anything in GCP without the owner's explicit approval. Commit locally until the owner approves.
+10. **Away mode:** when the owner says they are away and not to wait, don't stop where this file or a plan says to ask. Choose the safest reasonable option, keep going, and log each choice in `docs/PROGRESS.md` under "Decisions for owner review", with the question, the options, what you chose and why, and how to undo it. Never decide these alone; log them as open and work around them: anything step 9 covers, unless the owner approved it for this session; weakening a §7 invariant, a safety rule or a test; changing the confirmation rules, models or targets; accepting a failed safety result; and clinical sign-off.
 
 Small fixes and UI work outside a milestone follow the same levels: Level 2 per commit, Level 3 before deploy.
 
