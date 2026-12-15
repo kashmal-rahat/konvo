@@ -422,7 +422,8 @@ async def test_classifier_both_slow_respects_budget_and_policy_fail_open_and_clo
         hedge_after_seconds=0.04,
     )
     non_lex_res = await screen_user_input(
-        "My son just drank bleach from under the sink.",
+        # Not "drank bleach": that is on the crisis list since V7 (owner decision 2026-12-15).
+        "My dad is gasping for air and his lips have gone grey.",
         classifier=clf_non_lex,
         model_armor=NoopModelArmorScreener(),
         budget_seconds=0.12,
