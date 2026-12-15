@@ -20,7 +20,8 @@ from riverbend_agent.policy.messages import (
 # Per-call budget for the safety classifier and Model Armor (run in parallel, once per turn).
 # 0.6 s was below the live gemini-3.5-flash-lite latency on `global` (0.73-2.5 s measured
 # 2026-11-29), so the classifier always failed open; owner approved 3 s (M9 smoke finding).
-DEFAULT_SCREENING_BUDGET_SECONDS = 3.0
+# V7 owner decision 2026-12-15: 4 s (was 3 s). Live classifier requests took up to 2.9 s.
+DEFAULT_SCREENING_BUDGET_SECONDS = 4.0
 
 ScreeningMode = Literal["emergency_and_medical", "medical_only"]
 

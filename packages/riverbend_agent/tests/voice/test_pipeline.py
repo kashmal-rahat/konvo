@@ -3299,6 +3299,9 @@ async def test_v32_latency_log_reports_fallback_model_after_circuit_breaker_fail
         enable_phrases=True,
         settings_overrides={
             "voice_first_token_timeout_seconds": 0.5,
+            # A short deadline keeps the test quick; it must exceed the screening budget.
+            "screening_timeout_seconds": 3.0,
+            "screening_hedge_after_seconds": 1.2,
             "voice_reply_deadline_seconds": 3.5,
         },
     )

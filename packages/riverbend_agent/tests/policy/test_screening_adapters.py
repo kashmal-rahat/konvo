@@ -313,7 +313,7 @@ def test_build_default_screeners_returns_noop_locally_and_live_when_configured()
     live_clf, live_ma = build_default_screeners(gcp_cfg)
     assert isinstance(live_clf, FlashLiteSafetyClassifier)
     assert isinstance(live_ma, ModelArmorRestClient)
-    assert live_clf.hedge_after_seconds == gcp_cfg.screening_hedge_after_seconds == 1.2
+    assert live_clf.hedge_after_seconds == gcp_cfg.screening_hedge_after_seconds == 0.4
 
 
 def test_build_default_screeners_sends_classifier_backup_requests_to_fallback_location() -> None:

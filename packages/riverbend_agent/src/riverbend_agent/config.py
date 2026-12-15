@@ -13,7 +13,9 @@ from riverbend_agent.policy.screening import DEFAULT_SCREENING_BUDGET_SECONDS
 from riverbend_contracts import DEFAULT_BOOKING_HORIZON_DAYS
 
 ThinkingLevelName = Literal["LOW", "MEDIUM", "HIGH"]
-DEFAULT_SCREENING_HEDGE_AFTER_SECONDS = 1.2
+# V7 owner decision 2026-12-15: hedge at 0.4 s (was 1.2 s), so both requests have most of the
+# budget; typical live classifier requests took about 1.6 s.
+DEFAULT_SCREENING_HEDGE_AFTER_SECONDS = 0.4
 
 
 class AgentSettings(BaseSettings):

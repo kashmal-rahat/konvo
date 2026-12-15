@@ -392,7 +392,7 @@ async def test_default_budget_covers_a_realistic_live_classifier_latency() -> No
     failed open. With the default budget a 1 s classifier is honoured, not skipped."""
     from riverbend_agent.policy.screening import DEFAULT_SCREENING_BUDGET_SECONDS
 
-    assert DEFAULT_SCREENING_BUDGET_SECONDS == 3.0
+    assert DEFAULT_SCREENING_BUDGET_SECONDS == 4.0
     classifier = StubClassifier(
         decision=ClassifierDecision(is_active_emergency=True, is_medical_advice=False),
         delay_seconds=1.0,
