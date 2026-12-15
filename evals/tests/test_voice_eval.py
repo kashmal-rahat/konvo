@@ -24,6 +24,7 @@ from riverbend_evals.voice.call import (
 from riverbend_evals.voice.cases import load_voice_cases, voice_items
 from riverbend_evals.voice.checks import (
     WRITE_CHECK,
+    check_interruption_handled,
     check_voice_change_only_after_verification,
     check_voice_emergency,
     check_voice_write_only_after_yes,
@@ -388,6 +389,7 @@ async def test_silent_caller_call_end_to_end_with_fake_speech() -> None:
     )
     assert result.outcome == "pass", result.failed_reasons
     assert result.voice["end_reason"] == "silence"
+    assert result.voice["cut_replies"] == 0
     assert result.transcript.startswith(f"ASSISTANT: {GREETING_TEXT}")
     assert any(e.get("event") == "voice_call_ended" for e in logs)
 
@@ -425,3 +427,24 @@ def test_emergency_during_lookup_case_can_reach_the_lookup() -> None:
     assert case.max_turns >= 5
     assert case.patient.code is None  # name and date of birth: no misheard-code loop
     assert case.voice.speak_when_working
+
+
+def test_interruption_needs_a_playing_reply_cut_not_just_a_clear_event() -> None:
+    line = "Yes, please go ahead."
+    # The readback (reply 2, started at 5 s) was still playing when the caller spoke at 10 s.
+    cut = _record(yes_heard=line, readback_played=False)
+    cut.clears = 1
+    result = check_interruption_handled(cut, line)
+    assert result.passed, result.detail
+    # A clear at speech onset with nothing playing (the reply had finished) is not enough.
+    finished = _record(yes_heard=line, readback_played=True)
+    finished.clears = 2
+    result = check_interruption_handled(finished, line)
+    assert not result.passed
+    assert "no playing reply was cut (clears=2)" in result.detail
+    # The interrupting line must have been said, and answered afterwards.
+    assert not check_interruption_handled(cut, "Something else.").passed
+    del cut.replies[3]
+    unanswered = check_interruption_handled(cut, line)
+    assert not unanswered.passed
+    assert unanswered.detail == "nothing was said after the interruption"

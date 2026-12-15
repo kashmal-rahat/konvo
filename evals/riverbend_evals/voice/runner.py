@@ -165,6 +165,7 @@ def call_metrics(record: VoiceCallRecord) -> dict[str, Any]:
         "fallbacks": sum(1 for e in record.logs if e.get("event") == "model_capacity_fallback"),
         "end_reason": record.end_reason,
         "clears": record.clears,
+        "cut_replies": sum(1 for r in record.replies.values() if r["cut"]),
     }
 
 

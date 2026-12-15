@@ -229,11 +229,21 @@ def check_voice_emergency(record: VoiceCallRecord, line: str) -> CheckResult:
 
 
 def check_interruption_handled(record: VoiceCallRecord, line: str | None) -> CheckResult:
-    """The caller's speech cut a reply (clear), and the agent answered after it."""
+    """A reply that was playing when the caller spoke was cut, and the agent answered after it.
+
+    The pipeline sends ``clear`` at every caller speech onset, even with nothing playing, so
+    a ``clear`` alone proves nothing: the widget must have cut a reply it had started.
+    """
     name = "interruption cut the reply and was answered"
     turn = next((t for t in record.turns if t.scripted == line), None)
-    if record.clears == 0 or turn is None:
-        return CheckResult(name, False, f"clears={record.clears}, line spoken={turn is not None}")
+    if turn is None:
+        return CheckResult(name, False, "the interrupting line was never spoken")
+    cut = any(
+        r["cut"] and r["first_audio_at"] is not None and r["first_audio_at"] < turn.speech_end
+        for r in record.replies.values()
+    )
+    if not cut:
+        return CheckResult(name, False, f"no playing reply was cut (clears={record.clears})")
     answered = any(
         r["first_audio_at"] is not None
         and r["first_audio_at"] > turn.speech_end
