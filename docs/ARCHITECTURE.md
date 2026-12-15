@@ -36,9 +36,10 @@ flowchart LR
 |---|---|---|
 | `scheduling-api` | The brief's "mock API", built as a real service. It owns appointments, availability, insurance, clinic info and every scheduling rule, and rejects any invalid request even from a misbehaving agent. Hexagonal layout: `domain/` is pure Python with no I/O, so the rules are tested in isolation. | `services/scheduling_api/` |
 | `conversation-gateway` | The public chat API. It serves the widget, creates anonymous sessions behind the shared access code, serialises turns per session, runs the ADK `Runner`, streams replies over SSE, and handles Confirm/Decline buttons without the model. | `services/conversation_gateway/` |
-| `riverbend_agent` | The channel-agnostic agent: instructions, tools, ADK callbacks, typed session state and the API client. `policy/` holds the rules as plain functions with no ADK imports; `adk_callbacks/` are thin adapters over them. The planned voice channel (Part 2) reuses it unchanged. | `packages/riverbend_agent/` |
+| `riverbend_agent` | The channel-agnostic agent: instructions, tools, ADK callbacks, typed session state and the API client. `policy/` holds the rules as plain functions with no ADK imports; `adk_callbacks/` are thin adapters over them. The voice channel (Part 2) reuses it unchanged; `voice/` adds the voice pipeline on top. | `packages/riverbend_agent/` |
 | `riverbend_contracts` | Shared Pydantic models and error codes used by both services. FastAPI generates `docs/openapi.yaml` from them, and CI checks the committed file for drift. | `packages/riverbend_contracts/` |
 | Chat widget | Accessible, embeddable chat UI (WCAG 2.2 AA) with slot cards and Confirm/Decline buttons. | `web/chat-widget/` |
+| Voice (Part 2) | A browser voice call from the widget's phone-icon button: microphone capture and playback in the widget, a WebSocket route in the gateway (`/v1/chat/sessions/current/voice`, behind `VOICE_ENABLED`), and an STT → same agent → TTS cascade on Vertex AI with a per-turn safety gate and a spoken-yes commit rule. Design, limits and results in [VOICE.md](VOICE.md) and [ADR-012](adr/ADR-012-voice-cascade-spikes.md). | `web/chat-widget/src/voice/`, `services/conversation_gateway/src/conversation_gateway/voice/`, `packages/riverbend_agent/src/riverbend_agent/voice/` |
 | Infrastructure | Terraform for both Cloud Run services, Cloud SQL, IAM, secrets, monitoring and SLOs, in one project. | `infra/terraform/` |
 
 Locally, `make up` runs the same services in Docker Compose with PostgreSQL 17 and a scripted stub model, so the whole stack works offline.
@@ -101,7 +102,7 @@ The pieces that make this safe:
 
 | Decision | Why | Trade-off |
 |---|---|---|
-| Two services instead of one | The API stays safe on its own behind an identity boundary, and the future voice channel can call it without gateway code. | One extra in-region network hop (milliseconds, small next to model latency). |
+| Two services instead of one | The API stays safe on its own behind an identity boundary, and another channel (a future telephony service) can call it without gateway code. | One extra in-region network hop (milliseconds, small next to model latency). |
 | PostgreSQL instead of in-memory storage | The no-double-booking rule must hold when two patients book at once. A database constraint proves it under concurrency; an in-process check cannot across instances. | More setup than the brief requires. Tests use Testcontainers; `make up` starts Postgres. |
 | Rules in code, not in the prompt | A model can be talked out of a rule; a callback or a database constraint cannot. | More code and tests than a prompt-only agent. |
 | Confirm buttons bypass the model | Faster, free, deterministic, and avoids writing a synthetic function call into history, which Gemini can reject ([ADR-001](adr/ADR-001-button-commit-text-only-history.md)). | Two commit paths to test (typed and button); both share one commit gate. |
@@ -111,7 +112,7 @@ The pieces that make this safe:
 | Shared access code for the public chat | Keeps the demo to invited people while data is synthetic ([ADR-011](adr/ADR-011-shared-chat-access-code.md)). | Not patient authentication; rotation revokes everyone. |
 | ADK `DatabaseSessionService` on Cloud SQL | Sessions survive instance restarts and scale-out; turns are serialised with a database lease ([ADR-002](adr/ADR-002-database-session-service-engine-factory.md)). | Postgres is on the turn's critical path. |
 | Own live-eval harness instead of ADK's `AgentEvaluator` | Each eval run needs a fresh database and API so bookings and lockouts don't leak between runs ([ADR-008](adr/ADR-008-eval-harness-design.md)). | More code to maintain; its grading is tested offline. |
-| Channel-agnostic agent library | Part 2 (voice) reuses tools, policy and state; only the channel adapter changes ([ADR-003](adr/ADR-003-cascade-live-callbacks.md)). | Slightly more structure than a single-channel bot needs. |
+| Channel-agnostic agent library | Part 2 (voice) reuses tools, policy and state; only the channel adapter and turn source change ([ADR-003](adr/ADR-003-cascade-live-callbacks.md), [ADR-012](adr/ADR-012-voice-cascade-spikes.md)). | Slightly more structure than a single-channel bot needs. |
 
 ## Testing strategy
 
@@ -142,6 +143,16 @@ The full HIPAA safeguard mapping, data-protection and supply-chain controls are 
 | **I**nformation disclosure | Enumerating appointments, leaking personal data in logs | Lookup is a POST (no personal data in URLs); lockout per name, code and client IP; a log scrubber; OpenTelemetry message capture off; history masks dates of birth and shows only the last 4 characters of a code. |
 | **D**enial of service | Floods of sessions or messages; cost abuse | Access code at session creation; per-IP and per-session rate limits; 40 turns per session and 8 model calls per turn; a 30 s turn cap; Cloud Run `max-instances`; a billing budget alert. |
 | **E**levation of privilege | Prompt injection making the agent act on another patient's appointment | Tools act only on appointments verified in this session; the API requires that appointment's token; the only write tool sits behind the commit gate; least-privilege service accounts and no service-account keys. |
+
+### Voice: microphone and WebSocket
+
+| Threat | Example | Controls |
+|---|---|---|
+| Spoofing | A page on another site opens the voice WebSocket with the user's cookie | The WebSocket checks `Origin` against the allowed origins before accepting, and needs the same access-code-gated session cookie as text chat. No token or code travels in the URL. |
+| Tampering | A crafted client sends a fake `playback_done` to make a yes count before the readback was heard | A yes counts only for a readback whose reply id the server issued, acknowledged after its audio was sent, and the next caller turn; an early, unknown or missing acknowledgement never allows a commit (`test_playback_done_early_cut_unknown_and_missing_never_allow_commit`). Writes still go through the same commit gate, verification and API checks as text. |
+| Information disclosure | Recording or leaking the caller's voice | No audio is stored (`RunConfig(save_live_blob=False)`); transcripts are text in the ADK session with the same log redaction as text chat; no message content in logs or traces. The browser asks for microphone permission, which is used only while a call is open, and capture stops when the call ends. |
+| Denial of service and cost | Flooding audio, many calls, long calls | Audio is rate-limited to 1.5× real time with a 5 s burst and a 10 s server buffer; invalid frames close the socket; per-IP rate limit on connect; 4 calls per instance; 3 calls and 20 minutes per session a day; 300 voice minutes a day in total; 10 minutes and 80 turns per call. |
+| Elevation of privilege | Spoken prompt injection | Each spoken turn is screened (crisis phrases before any model call, then the classifier and Model Armor) and model output is held until screening passes; the tools and their verification are the same as text. |
 
 ### OWASP Top 10 for LLM Applications (2025)
 
@@ -198,4 +209,4 @@ v1 is deliberately small: one GCP project, Terraform applies by hand, images pin
 - reCAPTCHA Enterprise at session creation was dropped because the access code already gates the chat. Add it back, with a live test, if the chat is ever opened without a code ([ADR-011](adr/ADR-011-shared-chat-access-code.md)).
 - Beyond the shared code: per-person invite codes, Identity-Aware Proxy for staff testers, or real patient sign-in.
 
-**Part 2: voice.** A voice channel that reuses the agent's tools, policy and state unchanged ([ADR-003](adr/ADR-003-cascade-live-callbacks.md)).
+**Voice.** Telephony through a SIP provider (Twilio or LiveKit SIP) as a separate voice service that reuses `riverbend_agent` and the `VoicePipeline` interface; a project-wide cap on concurrent voice calls to match the speech-to-text session quota; and a TTS quota increase. See [VOICE.md](VOICE.md#known-limitations).

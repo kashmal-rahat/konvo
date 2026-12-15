@@ -3,6 +3,7 @@
 * **Status:** Accepted (owner decisions 2026-12-10, based on spikes 4 and 5)
 * **Date:** 2026-12-10
 * **Deciders:** Project Owner, Engineering
+* **"Owner":** in this repository, "owner" and "owner decision" mean the candidate's own decisions as the project's builder, not the hiring manager's.
 * **Related Docs:** [ADR-003](ADR-003-cascade-live-callbacks.md), [ADR-004](ADR-004-agent-model-choice.md), [ADR-005](ADR-005-gemini-location.md), `docs/PLAN.md` §5.6, [ADK Cascade](https://adk.dev/live/architectures/cascade/index.md)
 
 ## Context and Problem Statement

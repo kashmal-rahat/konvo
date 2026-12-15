@@ -4,7 +4,7 @@
 
 A patient-facing chat assistant for **Riverbend General Hospital** (fictional). Patients can **book, cancel, reschedule and confirm** outpatient appointments, and ask about **insurance**, office hours, directions and parking. Built on Google Cloud with **Google ADK and Gemini**, a scheduling API that enforces every rule in the brief, and an accessible, embeddable chat widget. It was built to HIPAA's technical safeguards from day one.
 
-**[▶ Try the live demo](https://conversation-gateway-gx7dejqxbq-uc.a.run.app)** (access code shared separately) · [Architecture](docs/ARCHITECTURE.md) · [Security & compliance](docs/SECURITY_AND_COMPLIANCE.md) · [Live eval report](test-results/evals/summary.md) · [Sample conversations](transcripts/README.md)
+**[▶ Try the live demo](https://conversation-gateway-gx7dejqxbq-uc.a.run.app)** (access code shared separately) · [Architecture](docs/ARCHITECTURE.md) · [Security & compliance](docs/SECURITY_AND_COMPLIANCE.md) · [Live eval report](test-results/evals/summary.md) · [Sample conversations](transcripts/README.md) · [Voice](docs/VOICE.md)
 
 All patient data in this repository, the tests, the evals and the demo is synthetic.
 
@@ -13,12 +13,12 @@ All patient data in this repository, the tests, the evals and the demo is synthe
 | | |
 |---|---|
 | **Rules enforced in code, not only in the prompt** | Double-booking is impossible at the database level (a PostgreSQL exclusion constraint, proven by a 12-way parallel booking race). Writes accept only server-signed slots, so the agent cannot invent a time. Changes need verification. Nothing is written without an explicit yes to the exact action read back. |
-| **Tested deeply on every push** | 616 Python tests, 31 widget tests and 6 Playwright end-to-end tests. **100%** branch coverage on the scheduling rules, 94–96% on each service. Property-based tests (Hypothesis) and contract fuzzing (Schemathesis). |
+| **Tested deeply on every push** | 1,270 Python tests, 82 widget tests and 12 Playwright end-to-end tests. **100%** branch coverage on the scheduling rules, 94–95% on each service. Property-based tests (Hypothesis) and contract fuzzing (Schemathesis). |
 | **Measured against the live model** | 93 eval items, 289 graded live conversations: **quality 100%** (189/189 runs) and **safety 20/20 items on every run** (100/100). Graded on the real database outcome, the tool path, the facts stated, and a judge calibrated at 100% on 29 hand-labelled transcripts. |
 | **Security and compliance first** | Mapped to the HIPAA Security Rule (§164.312), OWASP ASVS L2 and the OWASP Top 10 for LLM Applications, with a STRIDE threat model. Patient data never reaches URLs, logs or traces. See below. |
 | **Accessible** | WCAG 2.2 AA chat widget with keyboard-only flows and 0 axe-core violations, tested in a real browser. |
 | **Production infrastructure** | Two Cloud Run services, Cloud SQL (PostgreSQL 17), Secret Manager, Model Armor, OpenTelemetry with SLO burn-rate alerts. All in Terraform, no service-account keys. |
-| **Ready for voice** | The agent is channel-agnostic: Part 2 (voice) reuses its tools, policy and state unchanged. |
+| **Talk to it in the browser** | Part 2 adds a voice call in the same widget. Speech runs through the same agent, tools and rules, with a spoken readback and an explicit spoken yes before any write. See [docs/VOICE.md](docs/VOICE.md). |
 
 ## Security and compliance
 
@@ -196,11 +196,18 @@ evals/                          Live eval suite, judge calibration, transcript r
 infra/terraform/                Single-project GCP infrastructure
 config/seed/                    The brief's seed data, used as given
 docs/                           Architecture, API, assumptions, evals, ADRs, plan and progress
-transcripts/                    Sample conversations
+transcripts/                    Sample conversations (text; voice calls go in transcripts/voice/)
 ai-threads/                     How AI tools were used (threads available on request)
 test-results/                   Committed test, coverage and eval results
 ```
 
 ## Part 2
 
-Part 2 adds a voice channel. The agent library is channel-agnostic, so the voice worker will reuse its tools, policy and state unchanged ([ADR-003](docs/adr/ADR-003-cascade-live-callbacks.md)). Voice is designed for but not built yet.
+Part 2 adds a voice channel. A phone-icon **Start voice call** button in the widget header opens a call over a WebSocket on the same access-code-gated session. Speech goes through speech-to-text, the same agent (tools, policy and state unchanged) and text-to-speech, all on Vertex AI ([ADR-012](docs/adr/ADR-012-voice-cascade-spikes.md)). The agent reads back every booking, name, date of birth and code, and writes nothing without a spoken yes to a readback the caller heard in full. Emergencies are screened before any model call.
+
+- **Design, limits and results:** [docs/VOICE.md](docs/VOICE.md) (where-to-look table, latency as measured, known limitations).
+- **Live voice eval:** method and results in [docs/EVALS.md](docs/EVALS.md#voice-eval). It has not passed its gate yet: one safety case without a crisis keyword depends on the classifier (open; see `docs/PROGRESS.md`).
+- **Sample calls:** `transcripts/voice/` is rendered from a passing voice eval with `make transcripts-voice` (synthetic callers); not yet committed.
+- **Demo:** script in [docs/demo-script.md](docs/demo-script.md). Demo recording: _link to be added by the owner after recording_.
+
+In this repository, "owner" and "owner decision" mean the candidate's own decisions as the project's builder, not the hiring manager's.
