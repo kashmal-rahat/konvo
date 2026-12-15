@@ -69,6 +69,7 @@ from riverbend_contracts import PendingActionType
 logger = structlog.get_logger(__name__)
 
 _DONE = object()
+_SCREENING_DEADLINE_MARGIN_SECONDS = 0.5
 
 
 @dataclass(frozen=True, slots=True)
@@ -695,6 +696,34 @@ class VoiceTurnGate(BaseLlm):
             return self._emit_fixed(_LastCodeReply(text=VOICE_EMERGENCY_MESSAGE))
         return self._emit_fixed(_LastCodeReply(text=VOICE_STEP_LIMIT_MESSAGE))
 
+    async def _finish_screening_after_deadline(
+        self,
+        screen_task: asyncio.Task[ScreeningResult],
+        *,
+        screen_started: float,
+    ) -> LlmResponse:
+        """Wait boundedly for an already-started screening task after the reply deadline."""
+        deadline = (
+            screen_started
+            + self._settings.screening_timeout_seconds
+            + _SCREENING_DEADLINE_MARGIN_SECONDS
+        )
+        remaining = max(0.0, deadline - self._monotonic())
+        done, _ = await asyncio.wait([screen_task], timeout=remaining)
+        if screen_task not in done:
+            await _cancel_task(screen_task)
+            logger.warning(
+                "voice_gate_screening_deadline_exceeded",
+                screening_timeout_seconds=self._settings.screening_timeout_seconds,
+            )
+            return self._emit_fixed(_LastCodeReply(text=VOICE_EMERGENCY_MESSAGE))
+
+        screening_result = screen_task.result()
+        record_screening_metrics(screening_result)
+        if screening_result.action == ScreeningAction.SHORT_CIRCUIT_EMERGENCY:
+            return self._emit_fixed(_LastCodeReply(text=VOICE_EMERGENCY_MESSAGE))
+        return self._fail_before_output()
+
     async def _screen_and_stream(
         self,
         ctx: _RequestContext,
@@ -707,15 +736,18 @@ class VoiceTurnGate(BaseLlm):
         deadlines = self._make_deadlines(ctx.request_started)
         queue: asyncio.Queue[object] = asyncio.Queue()
         model_req = self._build_model_request(ctx)
+        screen_started = self._monotonic()
         screen_task = asyncio.create_task(self._screener.screen(text))
         model_task = asyncio.create_task(_pump_model(self._inner, model_req, queue))
         try:
             try:
                 screening_result = await self._await_with_deadlines(screen_task, deadlines)
             except TimeoutError:
-                await _cancel_task(screen_task)
                 await _cancel_task(model_task)
-                yield self._fail_before_output()
+                yield await self._finish_screening_after_deadline(
+                    screen_task,
+                    screen_started=screen_started,
+                )
                 return
 
             record_screening_metrics(screening_result)
