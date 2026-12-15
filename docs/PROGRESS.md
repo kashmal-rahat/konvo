@@ -722,7 +722,23 @@ Update this file at the end of every milestone session before committing.
 * **Project-wide STT concurrency cap (`10`) vs Cloud Run defaults (`20`) (V6 I3 — accepted for now and carried to V7, owner decision 2026-12-15):** `gemini-3.5-transcribe-live` is capped at `10` concurrent requests per project (`global`, `us-central1`, `asia-southeast1`), and 480 s STT rotation briefly doubles sessions per call, while `gateway_max_instances = 5 × voice_max_calls_per_instance = 4` allows `20` calls. Owner accepted for now on 2026-12-15 because testing runs at most one call at a time, so the limit cannot be reached; document in `docs/VOICE.md` as a known limitation, and the owner will decide on a fix in V7 before `min_instances` goes to `0` among: (1) enforcing a project-wide voice-call cap via the existing `voice_calls` table failing fast with `voice_unavailable`, (2) lowering `voice_max_calls_per_instance` or `gateway_max_instances`, or (3) requesting a Vertex AI quota increase.
 
 
+## Pre-V7 manual checks
+
+Owner-run live checks before V7 began (`V7.md` §6), on the deployed build from `main` after PRs #23 and #24. Results are owner-reported. Every call was started from the phone-icon "Start voice call" button in the widget header.
+
+| Date | Check | Browser | Local or deployed | Pass or fail | Note |
+|---|---|---|---|---|---|
+| 2026-12-15 | Pause and cough | Chrome | deployed | pass | Laptop speakers, no headphones; a short pause or cough didn't derail the call or commit anything |
+| 2026-12-15 | 2.5 s resume wait | Chrome | deployed | pass | Felt right in a real conversation |
+| 2026-12-15 | Safari | Safari | deployed | pass | Short call worked |
+| 2026-12-15 | Firefox | Firefox | deployed | pass | Short call worked |
+| 2026-12-15 | Unknown answer | Chrome | deployed | pass | Said it didn't know, offered a hand-off; nothing booked |
+| 2026-12-15 | Extra: booking, cancelling, rescheduling, insurance and parking questions | Chrome | deployed | pass | All flows behaved as expected |
+
+No setting change or browser limitation came out of these checks.
+
+
 ## Next Step
 
 * **V7 plan updated (`docs/voice-v7-plan-update`, docs only, `make lint` verified):** updated [docs/plans/voice/V7.md](plans/voice/V7.md) and [docs/plans/voice/README.md](plans/voice/README.md) — moved the live manual checks to the owner before V7 starts, added an unknown-answer hand-off case and a clean-tree (`dirty: false`) rule to the voice eval, added medical-advice refusal and unknown-fact hand-off cases to the rendered voice transcripts, and added final-doc updates (`docs/ASSUMPTIONS.md:11`, short `docs/VOICE.md` with a "where to look" table).
-* **Exact next step:** both clean-up pull requests (`fix/voice-cleanup` PR #23 `510e2b2` and `fix/voice-screening-deadline` PR #24 `5eca45c`) are merged on `main`; next come the **owner's pre-V7 manual checks** (on that build, locally in live mode or after a Level 3 run and owner-approved deploy; record results in `docs/PROGRESS.md` under `Pre-V7 manual checks`), then **Part 2 (voice) — V7 ([docs/plans/voice/V7.md](plans/voice/V7.md))** (voice live evals from a clean tree, billing check, rendered transcripts, `docs/VOICE.md`, demo recording, final doc updates, and Level 3 verification).
+* **Exact next step:** both clean-up pull requests (`fix/voice-cleanup` PR #23 `510e2b2` and `fix/voice-screening-deadline` PR #24 `5eca45c`) are merged on `main`, and the owner's pre-V7 manual checks all passed (see "Pre-V7 manual checks" above); next is **Part 2 (voice) — V7 ([docs/plans/voice/V7.md](plans/voice/V7.md))** (voice live evals from a clean tree, billing check, rendered transcripts, `docs/VOICE.md`, demo recording, final doc updates, and Level 3 verification).
