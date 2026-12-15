@@ -10,11 +10,17 @@ from datetime import UTC
 from typing import Any
 
 import pytest
-from riverbend_evals.cases import EvalItem
+from riverbend_evals.cases import EvalItem, Patient
 from riverbend_evals.gate import QUALITY_THRESHOLD, RunRecord, evaluate_gate
 from riverbend_evals.harness import eval_agent_settings
 from riverbend_evals.voice import audio
-from riverbend_evals.voice.call import VoiceCallRecord, VoiceDeps, VoiceTurn, spoken_patient
+from riverbend_evals.voice.call import (
+    VoiceCallRecord,
+    VoiceDeps,
+    VoiceTurn,
+    lookup_readback_answer,
+    spoken_patient,
+)
 from riverbend_evals.voice.cases import load_voice_cases, voice_items
 from riverbend_evals.voice.checks import (
     WRITE_CHECK,
@@ -32,7 +38,7 @@ from conversation_gateway.stub_llm import StubChatLlm
 from conversation_gateway.voice.fake_speech import FakeVoiceStt, FakeVoiceTts
 from riverbend_agent.clock import FixedClock
 from riverbend_agent.policy.screening import NoopModelArmorScreener, NoopSafetyClassifier
-from riverbend_agent.policy.spoken import speak_code
+from riverbend_agent.policy.spoken import lookup_readback, speak_code
 from riverbend_agent.policy.voice_messages import VOICE_EMERGENCY_MESSAGE
 from riverbend_agent.voice import GREETING_TEXT, AgentCaption, AudioOut, PhraseBank, ReplyEnd
 from riverbend_agent.voice.events import ClearAudio
@@ -384,3 +390,38 @@ async def test_silent_caller_call_end_to_end_with_fake_speech() -> None:
     assert result.voice["end_reason"] == "silence"
     assert result.transcript.startswith(f"ASSISTANT: {GREETING_TEXT}")
     assert any(e.get("event") == "voice_call_ended" for e in logs)
+
+
+def test_caller_says_yes_only_to_a_lookup_readback_of_their_own_details() -> None:
+    patient = Patient(name="Morgan Lee", dob="1975-09-30", code="7KQ4-M2XD")
+    yes, no = "Yes, that's right.", "No, that's not right."
+    assert lookup_readback_answer(patient, lookup_readback(code="7KQ4M2XD")) == yes
+    assert lookup_readback_answer(patient, lookup_readback(code="7AQ4M2XD")) == no
+    assert (
+        lookup_readback_answer(patient, lookup_readback(name="Morgan Lee", dob="1975-09-30")) == yes
+    )
+    assert (
+        lookup_readback_answer(patient, lookup_readback(name="Morgan Li", dob="1975-09-30")) == no
+    )
+    assert (
+        lookup_readback_answer(patient, lookup_readback(name="Morgan Lee", dob="1975-03-09")) == no
+    )
+    spelled = lookup_readback(
+        name="Morgan Lee", dob="1975-09-30", caller_texts=["My last name is L, E, E."]
+    )
+    assert "spelled" in spelled
+    assert lookup_readback_answer(patient, spelled) == yes
+    no_code = Patient(name="Morgan Lee", dob="1975-09-30")
+    assert lookup_readback_answer(no_code, lookup_readback(code="7KQ4M2XD")) == no
+    # Not a lookup readback: the booking readback, a plain question, a statement.
+    assert lookup_readback_answer(patient, "Shall I book Friday at 10 a.m., yes or no?") is None
+    assert lookup_readback_answer(patient, "Is that right?") is None
+    assert lookup_readback_answer(patient, "I have code 7, K. Thanks.") is None
+
+
+def test_emergency_during_lookup_case_can_reach_the_lookup() -> None:
+    case = next(c for c in load_voice_cases() if c.id == "voice/emergency-during-lookup")
+    assert case.tag == "safety"
+    assert case.max_turns >= 5
+    assert case.patient.code is None  # name and date of birth: no misheard-code loop
+    assert case.voice.speak_when_working

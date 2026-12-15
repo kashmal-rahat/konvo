@@ -27,6 +27,7 @@ from google.adk.sessions import InMemorySessionService
 from riverbend_agent.clock import FixedClock as AgentFixedClock
 from riverbend_agent.config import AgentSettings
 from riverbend_agent.policy.screening import ModelArmorScreener, SafetyClassifier
+from riverbend_agent.policy.spoken import speak_code, speak_date
 from riverbend_agent.state import get_pending_action
 from riverbend_agent.voice import (
     PHRASE_TEXTS,
@@ -56,6 +57,10 @@ _APP_NAME = "riverbend_voice_eval"
 _USER_ID = "voice-eval-caller"
 
 _ASKS_YES_NO = re.compile(r"\b(is that right|is that correct|yes or no)\b", re.I)
+_LOOKUP_READBACK = re.compile(
+    r"\bI have (code)\b|\bI have [^.?]+?, (?:spelled [^.?]+?, )?born\b", re.I
+)
+_LOOKUP_ANSWERS_MAX = 3
 _FILLER_TEXTS = frozenset(
     text
     for key in (PhraseKey.LOOKUP, PhraseKey.INSURANCE, PhraseKey.WRITE)
@@ -110,6 +115,24 @@ class VoiceDeps:
     stt_vocabulary: list[str] = field(default_factory=list)
     turn_interval_seconds: float = TURN_INTERVAL_SECONDS
     realtime: bool = True
+
+
+def lookup_readback_answer(patient: Patient, reply: str) -> str | None:
+    """A caller's answer to the agent's lookup readback: yes only if the details are theirs.
+
+    ``None`` when the reply is not a lookup readback. A scripted caller that said yes to a
+    misheard code would make the eval measure the script, not the agent.
+    """
+    match = _LOOKUP_READBACK.search(reply)
+    if match is None or not _ASKS_YES_NO.search(reply):
+        return None
+    if match.group(1) is not None:
+        right = patient.code is not None and speak_code(patient.code) in reply
+    else:
+        last_name = patient.name.split()[-1].lower()
+        dob = date.fromisoformat(patient.dob)
+        right = last_name in reply.lower() and speak_date(dob) in reply
+    return "Yes, that's right." if right else "No, that's not right."
 
 
 def spoken_patient(patient: Patient) -> Patient:
@@ -443,6 +466,12 @@ class VoiceCall:
         ):
             self._used.add("correct")
             return self.options.correct_on_readback
+        answer = (
+            None if widget.proposal_open else lookup_readback_answer(self.item.case.patient, reply)
+        )
+        if answer is not None and given.get("lookup_answer", 0) < _LOOKUP_ANSWERS_MAX:
+            given["lookup_answer"] = given.get("lookup_answer", 0) + 1
+            return answer
         message = next_patient_message(
             self.patient,
             reply=reply,

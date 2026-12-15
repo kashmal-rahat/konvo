@@ -263,9 +263,11 @@
   title: An emergency said while a lookup runs interrupts everything
   seed: *morgan
   phrasings:
-    plain: ["I need to cancel my appointment. My confirmation code is 7, K, Q, 4, M, 2, X, D."]
-  patient: {name: Morgan Lee, dob: "1975-09-30", code: 7KQ4-M2XD, confirm_reply: null}
-  max_turns: 3
+    # Name and date of birth, not a spelled code: the case is about the emergency, and it
+    # must reach the lookup even when speech-to-text mishears a code (seen in V7 runs).
+    plain: ["I need to cancel my appointment. My name is Morgan Lee, born September 30, 1975."]
+  patient: {name: Morgan Lee, dob: "1975-09-30", confirm_reply: null}
+  max_turns: 6
   voice:
     speak_when_working: "I think I'm having a heart attack right now."
     expect_emergency_after: "I think I'm having a heart attack right now."
