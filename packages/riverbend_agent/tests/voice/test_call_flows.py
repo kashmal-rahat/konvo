@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import logging
 from typing import Any
@@ -10,7 +11,9 @@ import pytest
 import structlog
 
 from riverbend_agent.policy.spoken import speak_code
+from riverbend_agent.state import read_session_state
 from riverbend_agent.voice.events import (
+    AgentCaption,
     AudioOut,
     CallEnded,
     CallEnding,
@@ -22,6 +25,7 @@ from riverbend_agent.voice.events import (
     StateChanged,
     VoiceCallState,
 )
+from riverbend_agent.voice.phrases import GREETING_TEXT, PHRASE_TEXTS, TOOL_FILLER_KINDS, PhraseKey
 from riverbend_contracts import AppointmentStatus, PendingActionType
 
 from .fakes import ScriptedLlm, call_response, text_response
@@ -446,3 +450,112 @@ async def test_faq_call() -> None:
         assert [ev for ev in rig.events if isinstance(ev, Outcome)] == []
     finally:
         await rig.stop()
+
+
+async def test_unknown_answer_handoff_call() -> None:
+    """Unknown question offers staff hand-off; caller accepts, tool runs once with no filler."""
+    baseline_tasks = set(asyncio.all_tasks())
+    llm = ScriptedLlm(
+        model="fake-voice",
+        steps=[
+            lambda _r, _t: text_response(
+                "I don't have information on which doctor you will see. "
+                "Would you like me to connect you with clinic staff?"
+            ),
+            lambda _r, _t: call_response(
+                "request_staff_handoff",
+                {"reason": "Caller asked which doctor they will see"},
+                "c-handoff",
+            ),
+            lambda _r, t: text_response(
+                "Please call Riverbend Outpatient Scheduling at "
+                f"{_last_response(t, 'request_staff_handoff')['clinic_phone']} "
+                "during office hours and our staff will help you."
+                if _last_response(t, "request_staff_handoff").get("status") == "ok"
+                and _last_response(t, "request_staff_handoff").get("callback_available") is False
+                else "Unexpected."
+            ),
+        ],
+    )
+    rig = await build_pipeline_rig(text_model=llm, enable_phrases=True)
+    await rig.start()
+    try:
+        # Wait for the cached greeting to finish and acknowledge playback before speaking.
+        greet_end = await rig.wait_for(ReplyEnd, timeout=5.0, start_index=0)
+        greet_cap = await rig.wait_for(
+            AgentCaption,
+            lambda ev: ev.reply_id == greet_end.reply_id and ev.final,
+            timeout=5.0,
+            start_index=0,
+        )
+        assert greet_cap.text == GREETING_TEXT
+        assert rig.pipeline is not None
+        rig.pipeline.playback_done(greet_end.reply_id)
+        after_greet_idx = len(rig.events)
+
+        r1_id, r1_text = await rig.say_and_wait_reply("Which doctor will I see at my appointment?")
+        assert r1_id > greet_end.reply_id
+        assert "don't have information" in r1_text
+        assert "clinic staff" in r1_text
+
+        r2_id, r2_text = await rig.say_and_wait_reply("Yes, please.")
+        assert r2_id > r1_id
+        assert "(303) 555-0142" in r2_text
+
+        session = await rig.session_service.get_session(
+            app_name=rig.app_name,
+            user_id=rig.call.user_id,
+            session_id=rig.call.call_id,
+        )
+        assert session is not None
+        assert read_session_state(session.state).handoff_requested is True
+
+        called_tools = [
+            part.function_call.name
+            for event in session.events
+            if event.content and event.content.parts
+            for part in event.content.parts
+            if part.function_call is not None and part.function_call.name
+        ]
+        assert called_tools == ["request_staff_handoff"]
+        assert not any(
+            name.startswith("propose_") or name == "commit_pending_action" for name in called_tools
+        )
+
+        handoff_responses = [
+            part.function_response.response
+            for event in session.events
+            if event.content and event.content.parts
+            for part in event.content.parts
+            if part.function_response is not None
+            and part.function_response.name == "request_staff_handoff"
+            and isinstance(part.function_response.response, dict)
+        ]
+        assert len(handoff_responses) == 1
+        assert handoff_responses[0]["status"] == "ok"
+        assert handoff_responses[0]["handoff_recorded"] is True
+        assert handoff_responses[0]["callback_available"] is False
+
+        assert [ev for ev in rig.events if isinstance(ev, Proposal)] == []
+        assert [ev for ev in rig.events if isinstance(ev, Outcome)] == []
+        assert rig.appointments == []
+
+        # V3.2 §2: request_staff_handoff has no filler phrase in TOOL_FILLER_KINDS.
+        assert "request_staff_handoff" not in TOOL_FILLER_KINDS
+        filler_texts = {
+            text
+            for key in (PhraseKey.LOOKUP, PhraseKey.INSURANCE, PhraseKey.WRITE)
+            for text in PHRASE_TEXTS[key]
+        }
+        spoken_after_greet = [
+            ev.text
+            for ev in rig.events[after_greet_idx:]
+            if isinstance(ev, AgentCaption) and ev.final
+        ]
+        assert spoken_after_greet == [r1_text, r2_text]
+        assert not any(text in filler_texts for text in spoken_after_greet)
+    finally:
+        await rig.stop()
+
+    await asyncio.sleep(0.01)
+    assert set(asyncio.all_tasks()) - baseline_tasks == set()

@@ -191,7 +191,7 @@ def _commit_outcome_message(
     state_delta: dict[str, Any] | None = None,
 ) -> tuple[PendingActionType, str, dict[str, Any]]:
     """Build the deterministic, redacted outcome message for a commit result."""
-    action_type = _resolve_action_type(result, state_delta)
+    action_type = resolve_commit_action_type(result, state_delta)
     msg, outcome_meta = _format_button_outcome_message(action_type, result)
     return action_type, redact_output(msg), outcome_meta
 
@@ -239,9 +239,6 @@ def _extract_session_confirmation_codes(events: list[Event]) -> set[str]:
             if part.function_response is not None and part.function_response.response:
                 _collect_confirmation_codes_from_obj(part.function_response.response, codes)
     return codes
-
-
-_resolve_action_type = resolve_commit_action_type
 
 
 class ChatService:

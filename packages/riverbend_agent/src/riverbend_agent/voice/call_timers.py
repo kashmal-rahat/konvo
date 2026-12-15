@@ -133,7 +133,7 @@ class CallTimers:
 
     @property
     def is_time_limit_waiting_for_write(self) -> bool:
-        """Alias for ``is_time_limit_waiting``."""
+        """Test hook: alias for ``is_time_limit_waiting`` used by timer tests."""
         return self._time_limit_waiting
 
     def start(self) -> None:

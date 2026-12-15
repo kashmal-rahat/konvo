@@ -8,6 +8,7 @@ from typing import Any
 from google.adk.tools.tool_context import ToolContext
 from pydantic import ValidationError
 
+from riverbend_agent.policy.guards import clean_lookup_args
 from riverbend_agent.state import (
     get_temp_request_context,
     increment_failed_verifications,
@@ -18,7 +19,6 @@ from riverbend_agent.tools._common import (
     ToolDependencies,
     format_appointment_for_model,
     map_api_error,
-    parse_iso_date,
 )
 from riverbend_contracts import (
     ErrorCode,
@@ -77,37 +77,35 @@ def build_verification_tools(deps: ToolDependencies) -> list[ToolFunc]:
             patient_dob: Optional patient date of birth in YYYY-MM-DD format (paired with name).
             include_recent: If True on name+DOB lookup, also include recent past/cancelled visits.
         """
-        cleaned_code = confirmation_code.strip() if confirmation_code else None
-        cleaned_name = patient_name.strip() if patient_name else None
-        cleaned_dob_str = patient_dob.strip() if patient_dob else None
-
-        parsed_dob = None
-        if cleaned_dob_str is not None:
-            parsed_dob = parse_iso_date(cleaned_dob_str)
-            if parsed_dob is None:
-                return {
-                    "status": "error",
-                    "code": ErrorCode.VALIDATION_ERROR.value,
-                    "retryable": False,
-                    "message": "patient_dob must be a valid date in YYYY-MM-DD format.",
-                }
+        cleaned = clean_lookup_args(
+            code=confirmation_code,
+            name=patient_name,
+            dob=patient_dob,
+        )
+        if cleaned.dob_str is not None and cleaned.dob is None:
+            return {
+                "status": "error",
+                "code": ErrorCode.VALIDATION_ERROR.value,
+                "retryable": False,
+                "message": "patient_dob must be a valid date in YYYY-MM-DD format.",
+            }
 
         # A code-only attempt that is still malformed after normalization is a failed
         # verification attempt like any wrong code, so it counts toward the handoff (F-09).
         # The API is not called: there is nothing it could match.
-        code_only = cleaned_code is not None and cleaned_name is None and parsed_dob is None
+        code_only = cleaned.code is not None and cleaned.name is None and cleaned.dob is None
         if (
             code_only
-            and cleaned_code is not None
-            and not is_valid_confirmation_code(normalize_confirmation_code(cleaned_code))
+            and cleaned.code is not None
+            and not is_valid_confirmation_code(normalize_confirmation_code(cleaned.code))
         ):
             return _not_found(tool_context, malformed_code=True)
 
         try:
             search_req = SearchAppointmentsRequest(
-                code=cleaned_code,
-                name=cleaned_name,
-                dob=parsed_dob,
+                code=cleaned.code,
+                name=cleaned.name,
+                dob=cleaned.dob,
                 include_recent=include_recent,
             )
         except ValidationError:
