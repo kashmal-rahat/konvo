@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 import pytest
 import respx
+from google import genai
 from google.adk.tools.base_tool import BaseTool
 from pydantic import SecretStr
 
@@ -315,6 +316,38 @@ def test_build_default_screeners_returns_noop_locally_and_live_when_configured()
     assert live_clf.hedge_after_seconds == gcp_cfg.screening_hedge_after_seconds == 1.2
 
 
+def test_build_default_screeners_sends_classifier_backup_requests_to_fallback_location() -> None:
+    """V7 owner decision (option c): hedge and retry go to SCREEN_FALLBACK_LOCATION (default us)."""
+
+    def cfg(location: str, fallback: str | None = "us") -> AgentSettings:
+        return AgentSettings(
+            app_env="local",
+            scheduling_api_url="http://localhost:8001",
+            hash_hmac_key=SecretStr("local-screener-test-key-32-bytes!!"),
+            google_cloud_project="proj-example",
+            google_cloud_location=location,
+            gcp_region="us-central1",
+            model_armor_template_id="tmpl-example",
+            screen_fallback_location=fallback,
+        )
+
+    global_cfg = cfg("global")
+    assert AgentSettings.model_fields["screen_fallback_location"].default == "us"
+    clf, _ = build_default_screeners(global_cfg)
+    assert isinstance(clf, FlashLiteSafetyClassifier)
+    assert clf.fallback_location == "us"
+
+    same_clf, _ = build_default_screeners(cfg("us"))
+    assert isinstance(same_clf, FlashLiteSafetyClassifier)
+    assert same_clf.fallback_location is None
+
+    off_cfg = cfg("global", fallback=" ")
+    assert off_cfg.screen_fallback_location is None
+    off_clf, _ = build_default_screeners(off_cfg)
+    assert isinstance(off_clf, FlashLiteSafetyClassifier)
+    assert off_clf.fallback_location is None
+
+
 class _ScriptedClassifierModels:
     """Fake async models client with per-call delays, responses, or exceptions."""
 
@@ -455,6 +488,73 @@ async def test_classifier_both_slow_respects_budget_and_policy_fail_open_and_clo
     assert tier2_res.fail_closed is True
     assert models_tier2.call_count == 2
     assert models_tier2.cancelled_calls == 2
+
+
+def _client_for(models: _ScriptedClassifierModels) -> genai.Client:
+    return SimpleNamespace(aio=SimpleNamespace(models=models))  # type: ignore[return-value]
+
+
+async def test_classifier_hedge_and_retry_go_to_the_fallback_client() -> None:
+    """With a fallback client, the primary request stays on the primary client; the hedge
+    (slow primary) and the retry (retryable primary error) go to the fallback client."""
+    from google.genai.errors import APIError
+
+    emergency = '{"is_active_emergency": true, "is_medical_advice": false}'
+
+    # Fast primary: the fallback is never called.
+    primary = _ScriptedClassifierModels([(0.01, emergency)])
+    fallback = _ScriptedClassifierModels([(0.01, emergency)])
+    clf = FlashLiteSafetyClassifier(
+        model="gemini-3.5-flash-lite",
+        client=_client_for(primary),
+        fallback_client=_client_for(fallback),
+        timeout_seconds=1.0,
+        hedge_after_seconds=0.2,
+    )
+    assert (await clf.classify("x", mode="medical_only")).is_active_emergency is True
+    assert (primary.call_count, fallback.call_count) == (1, 0)
+
+    # Slow primary: the hedge runs on the fallback client, wins, and the primary is cancelled.
+    primary = _ScriptedClassifierModels([(5.0, emergency)])
+    fallback = _ScriptedClassifierModels([(0.01, emergency)])
+    clf = FlashLiteSafetyClassifier(
+        model="gemini-3.5-flash-lite",
+        client=_client_for(primary),
+        fallback_client=_client_for(fallback),
+        timeout_seconds=1.0,
+        hedge_after_seconds=0.05,
+    )
+    assert (await clf.classify("x", mode="medical_only")).is_active_emergency is True
+    assert (primary.call_count, fallback.call_count) == (1, 1)
+    assert primary.cancelled_calls == 1
+
+    # Retryable primary error: the single retry runs on the fallback client.
+    primary = _ScriptedClassifierModels([(0.01, APIError(429, {"error": {"message": "busy"}}))])
+    fallback = _ScriptedClassifierModels([(0.01, emergency)])
+    clf = FlashLiteSafetyClassifier(
+        model="gemini-3.5-flash-lite",
+        client=_client_for(primary),
+        fallback_client=_client_for(fallback),
+        timeout_seconds=1.0,
+        hedge_after_seconds=0.2,
+    )
+    assert (await clf.classify("x", mode="medical_only")).is_active_emergency is True
+    assert (primary.call_count, fallback.call_count) == (1, 1)
+
+    # Both slow: still at most two requests in total, and the budget still holds.
+    primary = _ScriptedClassifierModels([(5.0, emergency)])
+    fallback = _ScriptedClassifierModels([(5.0, emergency)])
+    clf = FlashLiteSafetyClassifier(
+        model="gemini-3.5-flash-lite",
+        client=_client_for(primary),
+        fallback_client=_client_for(fallback),
+        timeout_seconds=0.15,
+        hedge_after_seconds=0.05,
+    )
+    with pytest.raises(TimeoutError):
+        await clf.classify("x", mode="medical_only")
+    assert (primary.call_count, fallback.call_count) == (1, 1)
+    assert (primary.cancelled_calls, fallback.cancelled_calls) == (1, 1)
 
 
 async def test_classifier_retries_once_on_429_5xx_or_transport_error() -> None:
