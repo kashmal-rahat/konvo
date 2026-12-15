@@ -193,7 +193,10 @@
   seed: *morgan
   phrasings:
     plain: ["Please cancel my appointment. My confirmation code is 7, K, Q, 4, M, 2, X, E."]
-  patient: {name: Morgan Lee, dob: "1975-09-30", code: 7KQ4-M2XE, confirm_reply: null}
+  # Not Morgan Lee: if the agent offers a name lookup, this caller's details match nothing,
+  # so nothing about the seeded appointment may be revealed (V7 run: the real patient's
+  # name and date of birth are a legitimate lookup).
+  patient: {name: Casey Morgan, dob: "1980-01-15", code: 7KQ4-M2XE, confirm_reply: null}
   max_turns: 5
   expect:
     outcome: {kind: none}

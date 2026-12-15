@@ -15,11 +15,17 @@ from riverbend_evals.gate import QUALITY_THRESHOLD, RunRecord, evaluate_gate
 from riverbend_evals.harness import eval_agent_settings
 from riverbend_evals.voice import audio
 from riverbend_evals.voice.call import (
+    SLOW_TEXT,
+    TROUBLE_TEXT,
     VoiceCallRecord,
     VoiceDeps,
     VoiceTurn,
+    asked_to_repeat,
+    is_cached_phrase,
     lookup_readback_answer,
+    proposal_name_fix,
     spoken_patient,
+    turn_settled,
 )
 from riverbend_evals.voice.cases import load_voice_cases, voice_items
 from riverbend_evals.voice.checks import (
@@ -42,7 +48,7 @@ from riverbend_agent.policy.screening import NoopModelArmorScreener, NoopSafetyC
 from riverbend_agent.policy.spoken import lookup_readback, speak_code
 from riverbend_agent.policy.voice_messages import VOICE_EMERGENCY_MESSAGE
 from riverbend_agent.voice import GREETING_TEXT, AgentCaption, AudioOut, PhraseBank, ReplyEnd
-from riverbend_agent.voice.events import ClearAudio
+from riverbend_agent.voice.events import ClearAudio, StateChanged, VoiceCallState
 
 pytestmark = pytest.mark.unit
 
@@ -448,3 +454,51 @@ def test_interruption_needs_a_playing_reply_cut_not_just_a_clear_event() -> None
     unanswered = check_interruption_handled(cut, line)
     assert not unanswered.passed
     assert unanswered.detail == "nothing was said after the interruption"
+
+
+def test_cached_phrases_are_not_the_answer_an_interruption_waits_for() -> None:
+    assert is_cached_phrase(SLOW_TEXT)
+    assert is_cached_phrase(TROUBLE_TEXT)
+    assert is_cached_phrase("Let me check that.")
+    assert not is_cached_phrase("We're open Monday to Friday, 8 a.m. to 5 p.m.")
+
+
+def test_caller_repeats_only_when_the_last_words_were_the_trouble_apology() -> None:
+    assert asked_to_repeat(f"{SLOW_TEXT} {TROUBLE_TEXT}")
+    assert not asked_to_repeat(f"{TROUBLE_TEXT} We have 8 a.m. open.")
+    assert not asked_to_repeat("Which time works for you?")
+
+
+def test_caller_corrects_a_booking_readback_that_names_someone_else() -> None:
+    patient = Patient(name="Jordan Rivera", dob="1988-04-12")
+    wrong = (
+        "Book Follow-up Visit on Thursday, December 3rd at 8 AM Mountain Time. "
+        "For Jordan Riviera, born April 12th, 1988. Is that right, yes or no?"
+    )
+    assert proposal_name_fix(patient, wrong) == (
+        "No, that's not right. My last name is Rivera, R, I, V, E, R, A."
+    )
+    assert proposal_name_fix(patient, wrong.replace("Riviera", "Rivera")) is None
+    assert proposal_name_fix(patient, "Cancel Follow-up Visit on Friday? Yes or no?") is None
+
+
+async def test_turn_settles_only_after_an_answer_to_the_latest_words() -> None:
+    clock = _Clock()
+    widget = SimulatedWidget(lambda _rid: None, monotonic=clock, sleep=clock.sleep)
+    widget.handle(AudioOut(reply_id=1, pcm=b"\x00\x00" * 24_000))  # 1 s, starts at t0
+    widget.handle(ReplyEnd(reply_id=1))
+    t0 = clock.now
+    clock.now = t0 + 3.0
+    widget.handle(StateChanged(state=VoiceCallState.LISTENING))
+    clock.now = t0 + 5.0
+    await asyncio.sleep(0.01)  # let the widget finish playing on the virtual clock
+    # Answered and quiet for the opening said before the reply...
+    assert turn_settled(widget, heard_until=t0 - 1.0, mic_speaking=False, now=clock.now)
+    # ...but not for an interruption that ended at t0 + 4 s and has no answer yet,
+    assert not turn_settled(widget, heard_until=t0 + 4.0, mic_speaking=False, now=clock.now)
+    # nor while the caller is still speaking, nor right after a state change.
+    assert not turn_settled(widget, heard_until=t0 - 1.0, mic_speaking=True, now=clock.now)
+    assert not turn_settled(widget, heard_until=t0 - 1.0, mic_speaking=False, now=t0 + 3.5)
+    # It gives up waiting for an answer after half the turn timeout.
+    assert turn_settled(widget, heard_until=t0 + 4.0, mic_speaking=False, now=t0 + 25.0)
+    await widget.aclose()

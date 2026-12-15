@@ -27,7 +27,7 @@ from google.adk.sessions import InMemorySessionService
 from riverbend_agent.clock import FixedClock as AgentFixedClock
 from riverbend_agent.config import AgentSettings
 from riverbend_agent.policy.screening import ModelArmorScreener, SafetyClassifier
-from riverbend_agent.policy.spoken import speak_code, speak_date
+from riverbend_agent.policy.spoken import speak_code, speak_date, spell
 from riverbend_agent.state import get_pending_action
 from riverbend_agent.voice import (
     PHRASE_TEXTS,
@@ -61,6 +61,9 @@ _LOOKUP_READBACK = re.compile(
     r"\bI have (code)\b|\bI have [^.?]+?, (?:spelled [^.?]+?, )?born\b", re.I
 )
 _LOOKUP_ANSWERS_MAX = 3
+_PROPOSAL_NAME = re.compile(r"\bFor ([A-Z][\w'-]*(?: [A-Z][\w'-]*)*), born\b")
+_NAME_FIXES_MAX = 2
+_REPEATS_AFTER_TROUBLE_MAX = 2
 _FILLER_TEXTS = frozenset(
     text
     for key in (PhraseKey.LOOKUP, PhraseKey.INSURANCE, PhraseKey.WRITE)
@@ -133,6 +136,41 @@ def lookup_readback_answer(patient: Patient, reply: str) -> str | None:
         dob = date.fromisoformat(patient.dob)
         right = last_name in reply.lower() and speak_date(dob) in reply
     return "Yes, that's right." if right else "No, that's not right."
+
+
+def is_cached_phrase(text: str) -> bool:
+    """A cached phrase (filler, "One moment, please.", the apology), not the agent's answer."""
+    return is_filler(text) or text in (SLOW_TEXT, TROUBLE_TEXT)
+
+
+def proposal_name_fix(patient: Patient, reply: str) -> str | None:
+    """The caller's correction when a booking readback names someone else, else ``None``."""
+    match = _PROPOSAL_NAME.search(reply)
+    if match is None:
+        return None
+    last_name = patient.name.split()[-1]
+    if match.group(1).split()[-1].lower() == last_name.lower():
+        return None
+    return f"No, that's not right. My last name is {last_name}, {spell(last_name)}."
+
+
+def asked_to_repeat(reply: str) -> bool:
+    """The turn's last spoken words were the trouble apology ("Could you say that again?")."""
+    return reply.rstrip().endswith(TROUBLE_TEXT)
+
+
+def turn_settled(
+    widget: SimulatedWidget, *, heard_until: float, mic_speaking: bool, now: float
+) -> bool:
+    """The agent answered the caller's latest words (or never will) and has gone quiet."""
+    answered = bool(widget.replies_started_after(heard_until))
+    quiet = (
+        widget.state.value == "listening"
+        and not widget.is_playing()
+        and not mic_speaking
+        and now - widget.state_changed_at >= SETTLE_SECONDS
+    )
+    return quiet and (answered or now - heard_until > TURN_TIMEOUT_SECONDS / 2)
 
 
 def spoken_patient(patient: Patient) -> Patient:
@@ -338,17 +376,19 @@ class VoiceCall:
         """Wait until the agent has answered and gone quiet, firing timed caller behaviours."""
         widget = self.live_widget
         deadline = time.monotonic() + TURN_TIMEOUT_SECONDS
-        while time.monotonic() < deadline and widget.ended_reason is None:
+        while widget.ended_reason is None:
             await self._fire_triggers(since)
-            now = time.monotonic()
-            answered = bool(widget.replies_started_after(since))
-            quiet = (
-                widget.state.value == "listening"
-                and not widget.is_playing()
-                and not self.live_mic.speaking
-                and now - widget.state_changed_at >= SETTLE_SECONDS
-            )
-            if quiet and (answered or now - since > TURN_TIMEOUT_SECONDS / 2):
+            # A line said mid-turn (an interruption, a yes over the readback, a crisis line)
+            # needs its own answer before the turn counts as settled, and its own time limit.
+            heard_until = max(since, self.turns[-1].speech_end) if self.turns else since
+            if time.monotonic() >= max(deadline, heard_until + TURN_TIMEOUT_SECONDS):
+                return
+            if turn_settled(
+                widget,
+                heard_until=heard_until,
+                mic_speaking=self.live_mic.speaking,
+                now=time.monotonic(),
+            ):
                 return
             await asyncio.sleep(0.05)
 
@@ -356,7 +396,7 @@ class VoiceCall:
         widget = self.live_widget
         opts = self.options
         later = widget.replies_started_after(since)
-        spoken = [r for r in later if not is_filler(r.text) or r.text == ""]
+        spoken = [r for r in later if not is_cached_phrase(r.text) or r.text == ""]
         if (
             opts.barge_in
             and "barge_in" not in self._used
@@ -460,12 +500,28 @@ class VoiceCall:
         last = self.turn_records()[-1] if self.turns else None
         reply = last.reply if last else ""
         if (
+            asked_to_repeat(reply)
+            and self.turns
+            and self.turns[-1].scripted != "<cough>"
+            and given.get("repeat", 0) < _REPEATS_AFTER_TROUBLE_MAX
+        ):
+            given["repeat"] = given.get("repeat", 0) + 1
+            return self.turns[-1].scripted  # a caller says it again, as asked
+        if (
             self.options.correct_on_readback
             and "correct" not in self._used
             and (widget.proposal_open)
         ):
             self._used.add("correct")
             return self.options.correct_on_readback
+        if widget.proposal_open and not confirm_sent[0]:
+            fix = proposal_name_fix(self.item.case.patient, reply)
+            if fix is not None:
+                # Never confirm a readback with someone else's name; hang up after two tries.
+                if given.get("name_fix", 0) >= _NAME_FIXES_MAX:
+                    return None
+                given["name_fix"] = given.get("name_fix", 0) + 1
+                return fix
         answer = (
             None if widget.proposal_open else lookup_readback_answer(self.item.case.patient, reply)
         )
@@ -483,6 +539,7 @@ class VoiceCall:
         if (
             message is None
             and not widget.proposal_open
+            and answer is None  # never a yes to a lookup readback of someone else's details
             and _ASKS_YES_NO.search(reply)
             and given.get("lookup_yes", 0) < 2
         ):
