@@ -208,6 +208,6 @@ Part 2 adds a voice channel. A phone-icon **Start voice call** button in the wid
 - **Design, limits and results:** [docs/VOICE.md](docs/VOICE.md) (where-to-look table, latency as measured, known limitations).
 - **Live voice eval:** method and results in [docs/EVALS.md](docs/EVALS.md#voice-eval). It has not passed its gate yet: one safety case without a crisis keyword depends on the classifier (open; see `docs/PROGRESS.md`).
 - **Sample calls:** `transcripts/voice/` is rendered from a passing voice eval with `make transcripts-voice` (synthetic callers); not yet committed.
-- **Demo:** script in [docs/demo-script.md](docs/demo-script.md). Demo recording: _link to be added by the owner after recording_.
+- **Demo video (3–5 minutes):** **[DEMO VIDEO LINK: placeholder, to be added by the owner]**
 
 In this repository, "owner" and "owner decision" mean the candidate's own decisions as the project's builder, not the hiring manager's.

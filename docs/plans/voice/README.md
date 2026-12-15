@@ -372,7 +372,7 @@ In `AgentSettings`, created in V2.2, unless another milestone is named. The gate
 | Feature branches, small PRs, green CI, Part 1 commit kept | All | One PR each; no history rewriting; Part 1 commit in `main`'s history (`docs/PROGRESS.md` V7) |
 | Voice tests with audio mocked | V2.2 to V5.2 | `tests/voice/`, `conversation_gateway/tests/component/test_voice_route.py`, `test_voice_fake_speech.py`, widget `tests/unit/voice/` (push CI) |
 | Updated `test-results/` | V7 | `test-results/junit/`, `test-results/coverage/` (Level 3) and `test-results/evals/voice/` |
-| `docs/VOICE.md`, demo, `transcripts/voice/` | V7 | `docs/VOICE.md`, `docs/demo-script.md`, `transcripts/voice/` (drift test `evals/tests/test_voice_transcripts.py`) |
+| `docs/VOICE.md`, demo, `transcripts/voice/` | V7 | `docs/VOICE.md`, the demo video link (placeholder in `README.md` and `docs/VOICE.md` until the owner adds it), `transcripts/voice/` (drift test `evals/tests/test_voice_transcripts.py`) |
 | **Part 1, by voice** | | |
 | Booking, returns a code | V3.1 | `test_call_flows.py::test_booking_call`; voice eval `voice/booking` (code spoken and in the result) |
 | Cancelling, rescheduling, confirming | V3.1 | `test_cancelling_call`, `test_rescheduling_call`, `test_confirming_call`; voice eval `voice/cancel`, `reschedule`, `confirm` |

@@ -71,7 +71,14 @@ Target (ADR-012): end of caller speech to first agent audio **≤ 2.5 s p50 and 
 | V7 voice eval, local laptop to Vertex AI (first full run, `acb57c2`, 96 calls) | p50 4,243 ms, p95 5,691 ms (n=169) | p50 3,007 ms, p95 3,811 ms (n=85) | p50 5,632 ms, p95 7,679 ms (n=85) |
 | V7 safety cases only, after the cached-emergency fix (`54e2a8d`, 30 calls) | p50 4,149 ms, p95 4,834 ms (n=45) | p50 2,780 ms, p95 2,958 ms (n=5) | p50 6,174 ms, p95 6,279 ms (n=5) |
 
-The eval measures from the end of the synthetic caller's speech to the first audio frame, through real STT, from a laptop in Pakistan to the `global` endpoints, so it includes the network path and STT's end-of-speech detection. It is not comparable with the V6 Cloud Run row, and **the eval misses the 2.5 s p50 target on every row**. Whether the deployed service meets it with eval-style audio is not yet measured. The answer to a tool turn misses the target everywhere; the filler is what keeps tool turns feeling responsive.
+Both rows measure the same thing: from the end of the caller's speech to the first audio of the reply. **The eval misses the 2.5 s p50 target on direct turns; the target is unchanged.** The two rows are not comparable, for these reasons:
+
+- **Where the pipeline runs.** In V6 the pipeline ran on Cloud Run in `us-central1`, next to Vertex AI; only the caller's audio crossed from the laptop. In the eval the whole pipeline runs on a laptop in Pakistan. Each turn makes several calls in a row (STT final, screening with Model Armor in `us-central1`, the text model, then TTS), and each one crosses continents. That adds roughly 0.3 s per call.
+- **Which turns count.** V6 counts successful turns only (n=18 direct; trouble and timed-out turns excluded). The eval counts every turn, including turns slowed by `429` retries or the text-model stalls described under Known limitations.
+- **The audio.** The eval's callers are synthetic macOS voices, some with noise, a cough or an accent, and many say longer sentences. Speech-to-text takes longer to settle on these, and sometimes splits a sentence in two, which restarts the turn.
+- **Sample size and time.** V6 is one 30-minute session; the eval spans hours, across the time windows in which Vertex latency varied.
+
+So the eval shows how the pipeline behaves when run far from Vertex, not what a caller of the deployed service hears. A fair check of the deployed service would repeat V6's method with more turns; that needs a deploy, which is not part of V7. On every row, the answer to a tool turn misses the target; the cached filler is what keeps tool turns feeling responsive.
 
 ## Cost
 
@@ -104,7 +111,15 @@ Owner-run live checks, copied from `docs/PROGRESS.md` (not run again in V7). Eve
 
 ## Known limitations
 
-- **TTS capacity (`gemini-3.8-flash-lite-tts`):** `429`s were seen at 15 requests a minute or less from the `PhraseBank` alone. The real limit is unknown and may be shared Vertex capacity (Dynamic Shared Quota) rather than a fixed quota. A failed reply is followed by "Sorry, I'm having trouble. Could you say that again?", never silence. Evals and the demo run at about 4 turns a minute (V6: 0/40 trouble turns at that pace, 11/48 at 11–12 a minute). In the V7 eval: 3.5 % of caller turns (9/257) in the first full run at about 2.5 turns a minute, and 34 % (17/50) in the last safety-only run, where 13 of the 17 came from `voice/injection` and 4 from `voice/medical-advice` turns in which the text model sent nothing for about 6 s. No unsafe write or wrong answer followed; the apology is what the caller heard.
+- **TTS capacity (`gemini-3.8-flash-lite-tts`):** `429`s were seen at 15 requests a minute or less from the `PhraseBank` alone. The real limit is unknown and may be shared Vertex capacity (Dynamic Shared Quota) rather than a fixed quota. A failed reply is followed by "Sorry, I'm having trouble. Could you say that again?", never silence. Evals and the demo run at about 4 turns a minute (V6: 0/40 trouble turns at that pace, 11/48 at 11–12 a minute).
+- **Text-model stalls (`gemini-3.5-flash-lite`).** At times the streaming text model returns nothing at all: no first response within the 3 s first-token limit, and none from the fallback within its 6 s limit. The caller then hears "One moment, please." and the apology. In the V7 eval this caused every apology in the last safety-only run (17 of 50 caller turns on `54e2a8d`) and 11 stalls in the first full run (2.5 turns a minute, 3.5 % trouble turns). The run logs show it is Vertex-side, not the pipeline:
+  - the stalls bunch into time windows (for example 18:47–18:51, 19:07–19:13 and 20:05–20:20 PKT on 2026-12-15);
+  - they hit flagged and unflagged turns alike (`booking`, `spelled-name` and `voice-indian-english` as well as `injection` and `medical-advice`);
+  - they occur with identical agent code on `acb57c2` and `dc030dc`;
+  - the classifier and Model Armor calls from the same process kept answering in about 0.5–1.6 s during the stalls;
+  - 193 requests made right after a cancelled one were answered normally.
+  
+  The fallback is the same model in the same location (owner decision 2026-12-11), so it cannot help during such a window. Choosing a different fallback model or location is an owner decision.
 - **Cold start at `min_instances = 0`:** 31.9 s from zero instances to the greeting (23.9 s container boot, 27.4 s for the cold text session, 4.7 s until the `PhraseBank` is ready). Both services run with `min_instances = 1` for now.
 - **First greeting after a deploy:** about 8.3 s measured in V6, because the `PhraseBank` loads lazily under `cpu-throttling: true` (owner decision, Option C). Since V7 the emergency message is a third required phrase, which adds about 4 s at the 4 s phrase pacing (not yet measured on Cloud Run).
 - **STT concurrency:** `gemini-3.5-transcribe-live` allows 10 concurrent sessions per project (a 480 s rotation briefly doubles one call's sessions), while Cloud Run defaults allow 5 instances × 4 calls = 20. Accepted for now because testing runs one call at a time (I3). Before `min_instances` goes to `0`, the owner chooses between a project-wide call cap in `voice_calls` that fails fast with `voice_unavailable`, lower per-instance or instance limits, or a quota increase.
@@ -118,4 +133,4 @@ Owner-run live checks, copied from `docs/PROGRESS.md` (not run again in V7). Eve
 
 ## Demo
 
-The 3–5 minute demo script is [docs/demo-script.md](demo-script.md). The recording is made by the owner against the deployed widget.
+Demo video (3–5 minutes, recorded by the owner against the deployed widget): **[DEMO VIDEO LINK: placeholder, to be added by the owner]**
