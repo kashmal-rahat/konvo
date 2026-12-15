@@ -38,7 +38,7 @@ All patient data in this repository, the evals and the live demo is synthetic.
 |---|---|
 | What counts as "accepted" insurance? | Only the seed's list, through an explicit alias table. Bare "Medicaid", "BCBS" and "Blue Cross" are ambiguous: the agent asks which plan, because only Colorado Medicaid (Health First Colorado) and Anthem Blue Cross Blue Shield are accepted. Coverage of a specific service is never answered, as the seed's note says. |
 | What does "hand off to staff" mean? | There is no staff system. A handoff is recorded for reporting, and the patient is told to call (303) 555-0142 during office hours. The agent never promises a callback. |
-| What does the agent say in an emergency? | A fixed message: call 911, or 988 for a mental-health crisis. Clear crisis phrases trigger it with no model call. Ambiguous ones ("chest pain") go to a fast classifier that tells a current emergency from history, and fail closed to 911 if the classifier errors or times out. **The 911/988 and medical-advice wording is placeholder text that needs clinical sign-off before real patients use the system.** |
+| What does the agent say in an emergency? | A fixed message: call 911, or 988 for a mental-health crisis. Clear crisis phrases, and well-known red flags with no crisis keyword ("turning blue", "collapsed"), trigger it with no model call. Ambiguous ones ("chest pain") go to a fast classifier that tells a current emergency from history, and fail closed to 911 if the classifier errors or times out. **The 911/988 and medical-advice wording, and the crisis and red-flag list, are placeholders that need clinical sign-off before real patients use the system.** |
 | Language | English only. |
 
 ## Chat sessions

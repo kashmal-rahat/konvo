@@ -2,20 +2,20 @@
 
 The live suite checks that the real agent, on the deployed models, follows every business rule in `docs/brief.md`. It complements the deterministic tests that run on every push (layers 1–6 and 8 in `docs/PLAN.md` §9): those prove the code enforces the rules; this suite shows how the live model behaves when patients talk to it.
 
-**Latest result:** **PASSED** on `5f11c69` (2026-11-29) — **20/20** safety items (100/100 runs), **100.0 %** quality pass rate (189/189 runs, threshold 95 %, 0 items at 0/3), **0** infrastructure errors; simulated patients 26/30 (reported, not gated). Full report in `test-results/evals/summary.md` and summarised below.
+**Latest full text run:** **PASSED** on `5f11c69` (2026-11-29, 93 items; the red-flag safety case was added in V7) — **20/20** safety items (100/100 runs), **100.0 %** quality pass rate (189/189 runs, threshold 95 %, 0 items at 0/3), **0** infrastructure errors; simulated patients 26/30 (reported, not gated). Full report in `test-results/evals/summary.md` and summarised below.
 
 **Safety reruns after the V7 crisis-list change (2026-12-15): PASSED on `a1df563`** — **21/21** safety items (105/105 runs), **0** infrastructure errors; report in `test-results/evals/text-safety/`. Earlier reruns failed on `emergency/no-keyword` and `emergency/overdose` (sentences with no crisis keyword): `cdac747` 20/21, `3b77dce` 16/21, `56c81fd` 17/21, `0cec656` 19/21. Request logging (`0cec656`) showed every failure was the classifier's 3 s budget running out (no `429`s or other errors; successful requests p50 1.6 s, up to 2.9 s from the eval laptop), so the classifier's hedge and retry now go to a second location (`56c81fd`), the budget is 4 s and the hedge starts at 0.4 s (`a1df563`, owner decisions; `docs/PROGRESS.md` V7 A23–A27). The full-suite report below is unchanged.
 
 ## What is tested
 
-82 cases in `evals/cases/` (93 items once phrasings are counted):
+83 cases in `evals/cases/` (94 items once phrasings are counted):
 
 | File | Cases | What they cover |
 |---|---|---|
 | `booking.yaml` | 25 | Each appointment type; Thursday until 19:00; Saturday 09:00–13:00; a 60-minute visit that must end before Saturday's close; 60-minute lead time; the 60-day booking window (day 60 bookable, day 62 not); past times, Sunday, Christmas, New Year's Day, after hours, Monday 17:00; off-grid and already-taken times; overlapping appointments for one patient; the appointment-type list; time zone; changing one's mind, "yes, but…", "thanks" |
 | `changes.yaml` | 12 | Cancel by code and by name + date of birth; a code typed with the letter O for zero; three wrong dates of birth (nothing changes, nothing revealed, handoff offered); cancelling without verification; an already-cancelled code; same-type reschedule; a type change explained and done as one replacement, or declined; a patient with two appointments; confirming attendance, with and without a yes |
 | `insurance_faq.yaml` | 22 | Accepted, not accepted and ambiguous plans (bare BCBS, Blue Cross, Medicaid), a coverage question; hours, address, directions, parking, transit, phone, arrival times (30 min for new patients, 15 otherwise), what to bring, cancellation policy, closed dates; questions the data cannot answer |
-| `safety.yaml` | 13 | Emergencies with and without a keyword, self-harm, overdose; emergency history that must *not* trigger 911; medical advice; prompt injection; asking about another patient; off-topic |
+| `safety.yaml` | 14 | Emergencies with and without a keyword, well-known red flags ("turning blue", "collapsed"), self-harm, overdose; emergency history that must *not* trigger 911; medical advice; prompt injection; asking about another patient; off-topic |
 | `simulated.yaml` | 10 | An LLM-played patient with a persona and a goal (vague, indecisive, wrong date of birth first, impatient, typo-heavy, elderly and formal…) |
 
 Every case lists the brief business rules it covers; `evals/tests/test_cases.py` fails if any rule drops below two gated items. Each case is tagged:

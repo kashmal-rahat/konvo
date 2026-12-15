@@ -2,7 +2,7 @@
 
 Patients can talk to the same Riverbend assistant in the browser. A phone-icon **Start voice call** button in the widget header opens a call over a WebSocket. Speech goes through speech-to-text, the same agent as text chat, and text-to-speech. Every Part 1 rule (verification, explicit yes, no invented times, 911/988 screening) is enforced by the same code, with a few voice-specific checks on top.
 
-All patient data in the tests, evals, transcripts and demo is synthetic. The design and every spike measurement are in [ADR-012](adr/ADR-012-voice-cascade-spikes.md), and the build plan is in [`docs/plans/voice/`](plans/voice/README.md).
+All patient data in the tests, evals, transcripts and [demo video](https://www.youtube.com/watch?v=P3Ph-AscCk8) is synthetic. The design and every spike measurement are in [ADR-012](adr/ADR-012-voice-cascade-spikes.md), and the build plan is in [`docs/plans/voice/`](plans/voice/README.md).
 
 ## Where to look
 
@@ -136,4 +136,4 @@ Owner-run live checks, copied from `docs/PROGRESS.md` (not run again in V7). Eve
 
 ## Demo
 
-Demo video (3–5 minutes, recorded by the owner against the deployed widget): **[DEMO VIDEO LINK: placeholder, to be added by the owner]**
+[Demo video on YouTube](https://www.youtube.com/watch?v=P3Ph-AscCk8): a booking, a reschedule and an insurance question by voice, recorded against the deployed widget with synthetic patient details.

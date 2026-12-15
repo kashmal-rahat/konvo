@@ -29,7 +29,7 @@ Update this file at the end of every milestone session before committing.
 | V5.1 | Part 2: browser audio — microphone, worklet, playback & call client | Complete | `6413b98` | 2026-12-12 |
 | V5.2 | Part 2: call screen in widget, local fake speech & browser E2E | Complete | `f0c5561` | 2026-12-12 |
 | V6 | Part 2: config, Terraform, monitoring, Cloud Run deploy & live measurements | Complete (I3 STT concurrency decision carried to V7) | `a8b52bb` | 2026-12-14 |
-| V7 | Part 2: voice release — live voice eval, transcripts, `docs/VOICE.md`, demo video link, final docs | Built locally. **Eval gates passed:** text safety 21/21 on `a1df563`; voice on `577799a` safety 35/35, other runs 60/66 (90.9 %), never a write without a valid spoken yes. Not pushed; demo video link, clinical sign-off and CI pending the owner | `28a2558`…`b65a8b5`, docs at the branch tip | 2026-12-16 |
+| V7 | Part 2: voice release — live voice eval, transcripts, `docs/VOICE.md`, demo video link, final docs | Built locally. **Eval gates passed:** text safety 21/21 on `a1df563`; voice on `577799a` safety 35/35, other runs 60/66 (90.9 %), never a write without a valid spoken yes. Demo video linked. Pushed to `feat/voice-v7-release` for review; merge after green CI. Clinical sign-off pending the owner | `28a2558`…`b65a8b5`, docs at the branch tip | 2026-12-16 |
 
 ## Decisions Made During Build
 
@@ -797,9 +797,9 @@ Each was decided alone under AGENTS.md §8 step 10 while the owner was away. Non
 - **Voice text-model fallback:** the fallback is the same model in the same location, so a Vertex stall hits both (A22; one `voice/reschedule` miss in the passing run). Owner decision.
 - **I3, STT concurrency fix:** left open as asked. Documented in `docs/VOICE.md`. The owner chooses before `min_instances` goes to `0`.
 - **Clinical sign-off** on the emergency wording and on the tier-1 crisis list (including the V7 red flags): both still placeholders (`docs/VOICE.md`, `policy/screening.py`).
-- **Demo video:** the owner records it and replaces the marked placeholder in `README.md` and `docs/VOICE.md` (A19).
+- **Demo video: done.** Recorded by the owner and linked from `README.md` and `docs/VOICE.md` (https://www.youtube.com/watch?v=P3Ph-AscCk8, 2026-12-16).
 - **Cost per call:** no billing export to BigQuery exists in the project, so per-call cost can't be read from the CLI. Read the Billing reports for 2026-12-15 (Vertex AI SKUs) the day after.
-- **Push and CI on `main`:** nothing pushed. V7 AC 6 needs CI green on `main` after the owner pushes and merges.
+- **CI on `main`:** `feat/voice-v7-release` is pushed (owner approval, 2026-12-16). V7 AC 6 needs green CI on the pull request, then on `main` after the merge.
 
 ## Known Issues & Open Blockers
 
@@ -846,4 +846,4 @@ No setting change or browser limitation came out of these checks.
 ## Next Step
 
 * **V7 plan updated (`docs/voice-v7-plan-update`, docs only, `make lint` verified):** updated [docs/plans/voice/V7.md](plans/voice/V7.md) and [docs/plans/voice/README.md](plans/voice/README.md) — moved the live manual checks to the owner before V7 starts, added an unknown-answer hand-off case and a clean-tree (`dirty: false`) rule to the voice eval, added medical-advice refusal and unknown-fact hand-off cases to the rendered voice transcripts, and added final-doc updates (`docs/ASSUMPTIONS.md:11`, short `docs/VOICE.md` with a "where to look" table).
-* **Exact next step:** the owner adds the demo video link, decides the open items above (clinical sign-off of the wording and crisis list, spelled letters by voice, the voice fallback model, I3), pushes `feat/voice-v7-release` and merges only after green CI (safety-critical paths: `policy/screening.py`, `client/screening.py`, the phrase bank and the cached emergency path). Earlier: both clean-up pull requests (`fix/voice-cleanup` PR #23 `510e2b2` and `fix/voice-screening-deadline` PR #24 `5eca45c`) are merged on `main`.
+* **Exact next step:** the owner decides the open items above (clinical sign-off of the wording and crisis list, spelled letters by voice, the voice fallback model, I3), opens the pull request for the pushed `feat/voice-v7-release` and merges only after green CI (safety-critical paths: `policy/screening.py`, `client/screening.py`, the phrase bank and the cached emergency path). Earlier: both clean-up pull requests (`fix/voice-cleanup` PR #23 `510e2b2` and `fix/voice-screening-deadline` PR #24 `5eca45c`) are merged on `main`.

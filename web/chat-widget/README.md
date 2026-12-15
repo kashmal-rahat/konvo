@@ -16,6 +16,10 @@ Optional attributes:
 * `widget-title` (default `"Riverbend Scheduling Assistant"`): Accessible region and header title.
 * `fallback-contact` (default `""`): Optional contact label appended to pure network/outage fallback messages when server-supplied contact data is unreachable.
 
+## Voice call (Part 2)
+
+When `GET /v1/voice/config` returns `{"enabled": true}`, the header shows a phone-icon **Start voice call** button. A call captures the microphone at 16 kHz in an AudioWorklet, streams it over a WebSocket on the same session, plays the agent's 24 kHz audio, reports each reply as played (`playback_done`), and shows captions and the proposal and result cards. The code is in `src/voice/`; the tests are `tests/unit/voice/` and the Playwright specs `playwright/voice-call.spec.ts` and `playwright/voice-worklet.spec.ts`. Design: [`docs/VOICE.md`](../../docs/VOICE.md).
+
 ## Commands
 
 ```bash

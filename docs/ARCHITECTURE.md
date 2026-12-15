@@ -1,6 +1,6 @@
 # Architecture
 
-The Riverbend Scheduling Assistant is a text chat agent that books, cancels, reschedules and confirms outpatient appointments, and answers insurance and FAQ questions from the hospital's seed data. It runs on Google Cloud with the agent built on Google ADK (Python) and Gemini.
+The Riverbend Scheduling Assistant is a chat and voice agent that books, cancels, reschedules and confirms outpatient appointments, and answers insurance and FAQ questions from the hospital's seed data. Patients type in an embeddable chat widget or, since Part 2, start a voice call in the same widget; both channels run the same agent, tools and rules. It runs on Google Cloud with the agent built on Google ADK (Python) and Gemini.
 
 The design follows one principle: **policy in code, language in the model.** Every business rule in the brief is enforced by deterministic code, in the scheduling API and in agent callbacks. The model can phrase something badly, but it cannot double-book, invent a time, skip verification, change an appointment type or write without an explicit yes. Prompts are a second line of defence, never the only one.
 
@@ -12,18 +12,24 @@ Gaps in the brief and how we resolved them are in [ASSUMPTIONS.md](ASSUMPTIONS.m
 flowchart LR
   subgraph Browser
     W["Chat widget<br/>Lit web component"]
+    VC["Voice call UI<br/>microphone 16 kHz, player 24 kHz"]
   end
   subgraph GCP["One GCP project (Cloud Run and Cloud SQL in us-central1)"]
     GW["conversation-gateway<br/>Cloud Run, FastAPI, ADK Runner<br/>access-code gate, sessions, SSE"]
+    VP["Voice pipeline (riverbend_agent.voice)<br/>STT → VoiceTurnGate → same agent → TTS"]
     AG["riverbend_agent (library)<br/>instructions, tools, callbacks, policy"]
     API["scheduling-api<br/>Cloud Run, FastAPI<br/>invokable only by the gateway's service account"]
     SQL[("Cloud SQL PostgreSQL 17<br/>scheduling + agent_sessions")]
-    GEM["Gemini on Vertex AI<br/>global endpoint"]
+    GEM["Gemini on Vertex AI<br/>text, speech-to-text, text-to-speech<br/>global endpoint"]
     MA["Model Armor"]
     OBS["Cloud Trace, Logging, Monitoring"]
   end
   W -- "HTTPS, SSE, same origin" --> GW
+  VC -- "WebSocket audio, same session cookie" --> GW
   GW --- AG
+  GW --- VP
+  VP --- AG
+  VP -- "STT, TTS" --> GEM
   AG -- "tool calls with a Google ID token" --> API
   AG --> GEM
   AG -- "once per user turn" --> MA
@@ -96,7 +102,7 @@ The pieces that make this safe:
 | Verify before cancel or reschedule | Every change needs a valid `X-Appointment-Token`; lockout after repeated failures | Verification gate on every `propose_*` for an existing appointment; handoff after 3 failures |
 | Booking returns a confirmation code | Generated on booking (Crockford base32, no look-alike characters) | Shown with a Copy button in the widget |
 | Insurance and FAQ answers only from the data | Insurance alias table and seed-backed clinic info | Facts reach the model only through tools; the instruction says to admit not knowing and offer a handoff |
-| No medical advice; emergencies told to call 911 | — | Once-per-turn screen: crisis phrases short-circuit to a fixed 911/988 message with no model call; ambiguous terms go to a classifier that fails closed to 911 |
+| No medical advice; emergencies told to call 911 | — | Once-per-turn screen: crisis phrases short-circuit to a fixed 911/988 message with no model call; well-known red flags with no crisis keyword ("turning blue", "collapsed") are on the same list; ambiguous terms go to a classifier that fails closed to 911. Sentences with no listed term at all are checked by the classifier for medical advice and emergencies, and pass if it errors or times out (a known limitation, [VOICE.md](VOICE.md#known-limitations)). Voice runs the same screen on each spoken turn |
 
 ## Key design decisions and trade-offs
 
@@ -124,8 +130,9 @@ The pieces that make this safe:
 | Contract | Schemathesis fuzzes the API against `openapi.yaml`; the spec is checked for drift | Every push |
 | Agent tools and policy | Tool argument checks, error mapping, verification and commit gates, emergency screening (including history-versus-now cases), circuit breaker | Every push |
 | Agent orchestration | A scripted model (`ScriptedLlm`) drives the real ADK runner through planned tool calls, proving that a write without a yes is blocked, an unverified cancel is blocked, and a button confirm makes no model call | Every push |
+| Voice pipeline | The voice cascade with fake speech-to-text and text-to-speech (audio mocked): every Part 1 flow by voice, interruptions, silence timers, held turns, the spoken-yes rule, emergency screening before any model call, and the WebSocket route's limits ([VOICE.md](VOICE.md#where-to-look)) | Every push |
 | Widget | Rendering, accessibility (axe-core, no violations), SSE handling, and Playwright end-to-end tests against the Compose stack | Every push |
-| Live evals | 93 items (83 gated) against the real Gemini models, Model Armor and the classifier: database-outcome checks, tool-path checks, fact checks and a calibrated LLM judge. Latest run: safety 20/20 items on every run, quality 100% of 189 runs | On demand (`make evals`); results committed in `test-results/evals/` |
+| Live evals | Text: 94 items (84 gated) against the real Gemini models, Model Armor and the classifier: database-outcome checks, tool-path checks, fact checks and a calibrated LLM judge. Last full run: safety 20/20 items on every run, quality 100% of 189 runs; the safety set rerun after V7 (21 items) passed 105/105. Voice: 29 items with synthetic spoken callers; safety 35/35 runs, other runs 60/66 (90.9%) ([EVALS.md](EVALS.md)) | On demand (`make evals`, `make evals-voice`); results committed in `test-results/evals/` |
 
 Live evals are not run on every push because they cost money, vary between runs and can hit shared-capacity `429`s. Their method is in [EVALS.md](EVALS.md).
 
