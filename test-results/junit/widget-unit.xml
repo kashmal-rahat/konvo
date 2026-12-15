@@ -1,71 +1,185 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<testsuites name="vitest tests" tests="31" failures="0" errors="0" time="0.405979708">
-    <testsuite name="tests/unit/markdown.test.ts" timestamp="2026-11-29T17:41:51.045Z" hostname="192.168.1.8" tests="5" failures="0" errors="0" skipped="0" time="0.018389792">
-        <testcase classname="tests/unit/markdown.test.ts" name="renderSafeMarkdown &gt; renders paragraphs, single line breaks, bold, inline code, bullet lists, and numbered lists" time="0.014364375">
+<testsuites name="vitest tests" tests="82" failures="0" errors="0" time="1.469220877">
+    <testsuite name="tests/unit/markdown.test.ts" timestamp="2026-12-15T15:33:22.661Z" hostname="192.168.1.3" tests="5" failures="0" errors="0" skipped="0" time="0.029121083">
+        <testcase classname="tests/unit/markdown.test.ts" name="renderSafeMarkdown &gt; renders paragraphs, single line breaks, bold, inline code, bullet lists, and numbered lists" time="0.022350167">
         </testcase>
-        <testcase classname="tests/unit/markdown.test.ts" name="renderSafeMarkdown &gt; renders unsupported syntax (italics, headings, links, images, tables) as literal text" time="0.000868291">
+        <testcase classname="tests/unit/markdown.test.ts" name="renderSafeMarkdown &gt; renders unsupported syntax (italics, headings, links, images, tables) as literal text" time="0.001517458">
         </testcase>
-        <testcase classname="tests/unit/markdown.test.ts" name="renderSafeMarkdown &gt; renders XSS-style HTML inputs strictly as escaped literal text" time="0.000576167">
+        <testcase classname="tests/unit/markdown.test.ts" name="renderSafeMarkdown &gt; renders XSS-style HTML inputs strictly as escaped literal text" time="0.000926917">
         </testcase>
-        <testcase classname="tests/unit/markdown.test.ts" name="renderSafeMarkdown &gt; keeps bold markers inside inline code literal" time="0.000710125">
+        <testcase classname="tests/unit/markdown.test.ts" name="renderSafeMarkdown &gt; keeps bold markers inside inline code literal" time="0.001517291">
         </testcase>
-        <testcase classname="tests/unit/markdown.test.ts" name="renderSafeMarkdown &gt; tolerates partial streaming input with unclosed markers without throwing" time="0.001149083">
-        </testcase>
-    </testsuite>
-    <testsuite name="tests/unit/sse-client.test.ts" timestamp="2026-11-29T17:41:51.046Z" hostname="192.168.1.8" tests="9" failures="0" errors="0" skipped="0" time="0.010099166">
-        <testcase classname="tests/unit/sse-client.test.ts" name="parseSseStream &gt; parses all 6 gateway SSE event types across fragmented chunks and CRLF" time="0.004663542">
-        </testcase>
-        <testcase classname="tests/unit/sse-client.test.ts" name="parseSseStream &gt; ignores malformed JSON frames and unknown event names without throwing" time="0.00021225">
-        </testcase>
-        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; sends credentials: include on session, history, end, and message requests" time="0.001996084">
-        </testcase>
-        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; returns null on 401 from getHistory" time="0.000176417">
-        </testcase>
-        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; returns turnInProgress: true on 409 turn_in_progress so widget can absorb it" time="0.000296917">
-        </testcase>
-        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; throws structured ChatApiError on 401 session_expired and 429 rate_limited" time="0.000749667">
-        </testcase>
-        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; rejects non-http(s) apiBase schemes" time="0.000348833">
-        </testcase>
-        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; strips multiple trailing slashes from apiBase in linear time" time="0.000327167">
-        </testcase>
-        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; sends optional access_code body on createSession and surfaces 403 access_code errors" time="0.000470542">
+        <testcase classname="tests/unit/markdown.test.ts" name="renderSafeMarkdown &gt; tolerates partial streaming input with unclosed markers without throwing" time="0.001412542">
         </testcase>
     </testsuite>
-    <testsuite name="tests/unit/widget.test.ts" timestamp="2026-11-29T17:41:51.046Z" hostname="192.168.1.8" tests="17" failures="0" errors="0" skipped="0" time="0.37749075">
-        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; renders inside Shadow DOM with :host all:initial CSS isolation" time="0.023233792">
+    <testsuite name="tests/unit/sse-client.test.ts" timestamp="2026-12-15T15:33:22.662Z" hostname="192.168.1.3" tests="9" failures="0" errors="0" skipped="0" time="0.013627667">
+        <testcase classname="tests/unit/sse-client.test.ts" name="parseSseStream &gt; parses all 6 gateway SSE event types across fragmented chunks and CRLF" time="0.005173084">
         </testcase>
-        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; restores active masked history and pending action on reload without creating a new session" time="0.005898417">
+        <testcase classname="tests/unit/sse-client.test.ts" name="parseSseStream &gt; ignores malformed JSON frames and unknown event names without throwing" time="0.000240583">
         </testcase>
-        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; renders slot cards ONLY from slots SSE events, never scraped from prose, and hides raw slot_id" time="0.021789208">
+        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; sends credentials: include on session, history, end, and message requests" time="0.003562959">
         </testcase>
-        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; handles pending_action Change/Confirm buttons and Copy confirmation code button" time="0.021943709">
+        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; returns null on 401 from getHistory" time="0.000533208">
         </testcase>
-        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; shows save-your-code reminder dialog before End chat and clears conversation on confirm" time="0.0159845">
+        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; returns turnInProgress: true on 409 turn_in_progress so widget can absorb it" time="0.000834292">
         </testcase>
-        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; displays degraded-mode banner, handoff card, absorbs 409 turn_in_progress, and recovers on 401/429" time="0.013745625">
+        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; throws structured ChatApiError on 401 session_expired and 429 rate_limited" time="0.000890708">
         </testcase>
-        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; renders Copy confirmation code button on replacement outcome cards" time="0.008785708">
+        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; rejects non-http(s) apiBase schemes" time="0.000386583">
         </testcase>
-        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; avoids hard-coded phone numbers on network/degraded fallbacks and sets aria-busy while streaming" time="0.013658917">
+        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; strips multiple trailing slashes from apiBase in linear time" time="0.0003815">
         </testcase>
-        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; has zero axe-core accessibility violations in shadow DOM" time="0.056977541">
+        <testcase classname="tests/unit/sse-client.test.ts" name="ChatApiClient &gt; sends optional access_code body on createSession and surfaces 403 access_code errors" time="0.000490083">
         </testcase>
-        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; gates chat with accessible access-code screen across empty, error, locked, and unlock states with zero axe violations" time="0.050217583">
+    </testsuite>
+    <testsuite name="tests/unit/voice/call-client.test.ts" timestamp="2026-12-15T15:33:22.662Z" hostname="192.168.1.3" tests="11" failures="0" errors="0" skipped="0" time="0.020210917">
+        <testcase classname="tests/unit/voice/call-client.test.ts" name="VoiceCallClient (AC 4, AC 5, AC 6) &gt; creates and resumes AudioContext synchronously before first await and only opens WS after mic succeeds (F27)" time="0.004221958">
         </testcase>
-        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; does not show access-code screen when initial session probe returns 429" time="0.003123333">
+        <testcase classname="tests/unit/voice/call-client.test.ts" name="VoiceCallClient (AC 4, AC 5, AC 6) &gt; does not open a WebSocket when microphone permission is refused and cleans up AudioContext" time="0.001124667">
         </testcase>
-        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; shows generic message for non-access-code 403 errors on access-code submit" time="0.006271709">
+        <testcase classname="tests/unit/voice/call-client.test.ts" name="VoiceCallClient (AC 4, AC 5, AC 6) &gt; gates audio until ready, supports muting with silent frames, and drops frames when bufferedAmount &gt; 256 KB" time="0.001064625">
         </testcase>
-        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; renders safe Markdown only in assistant bubbles (live and history), keeping user and readback cards plain text" time="0.030486667">
+        <testcase classname="tests/unit/voice/call-client.test.ts" name="VoiceCallClient (AC 4, AC 5, AC 6) &gt; forwards §5.4 messages, sends playback_done, handles clear, and measures browser latency" time="0.001540291">
         </testcase>
-        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; syncs the Confirm card with done.pending_active and announces removal only when a card was open" time="0.016676125">
+        <testcase classname="tests/unit/voice/call-client.test.ts" name="VoiceCallClient (AC 4, AC 5, AC 6) &gt; maps every §5.4 close code (including 1006 and 1012) to the right error without duplicates (AC 5)" time="0.006277417">
         </testcase>
-        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; quick-start tiles only send ordinary chat text and pass axe on the welcome screen" time="0.024977917">
+        <testcase classname="tests/unit/voice/call-client.test.ts" name="VoiceCallClient (AC 4, AC 5, AC 6) &gt; end() stops mic immediately, sends end, receives late outcome, and closes cleanly on close or 15 s timeout (AC 6)" time="0.001409125">
         </testcase>
-        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; groups slot pills by day, shows time-only text with the full label for screen readers, and offers More times only with a cursor" time="0.0311275">
+        <testcase classname="tests/unit/voice/call-client.test.ts" name="VoiceCallClient (AC 4, AC 5, AC 6) &gt; ends cleanly on pagehide, track ended, and cancel during prompt, leaving nothing running (AC 6)" time="0.001445667">
         </testcase>
-        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; disables stale slot pills while a Confirm card is open and after the change completes" time="0.031821209">
+        <testcase classname="tests/unit/voice/call-client.test.ts" name="VoiceCallClient (AC 4, AC 5, AC 6) &gt; tears down after 15 s when server sends ending and no close arrives" time="0.000422833">
+        </testcase>
+        <testcase classname="tests/unit/voice/call-client.test.ts" name="VoiceCallClient (AC 4, AC 5, AC 6) &gt; end() during server-started ending stops mic immediately without sending end and tears down on close or at 15 s" time="0.000632708">
+        </testcase>
+        <testcase classname="tests/unit/voice/call-client.test.ts" name="VoiceCallClient (AC 4, AC 5, AC 6) &gt; keeps playing closing reply audio and sending playback_done during server ending" time="0.000532375">
+        </testcase>
+        <testcase classname="tests/unit/voice/call-client.test.ts" name="VoiceCallClient (AC 4, AC 5, AC 6) &gt; when mic track ends mid-call, waits up to 15 s for late outcome/close and tears down immediately if still connecting" time="0.000762291">
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/unit/voice/call-view.test.ts" timestamp="2026-12-15T15:33:22.663Z" hostname="192.168.1.3" tests="12" failures="0" errors="0" skipped="0" time="0.36824625">
+        <testcase classname="tests/unit/voice/call-view.test.ts" name="voice call view helpers &amp; widget integration (V5.2) &gt; maps every call status/state to the exact §2 status words" time="0.001708458">
+        </testcase>
+        <testcase classname="tests/unit/voice/call-view.test.ts" name="voice call view helpers &amp; widget integration (V5.2) &gt; maps every §4 error code to exact wording, ignores server message, and appends spoken-yes warning on drop" time="0.000421792">
+        </testcase>
+        <testcase classname="tests/unit/voice/call-view.test.ts" name="voice call view helpers &amp; widget integration (V5.2) &gt; hides the microphone button when voice is disabled, unsupported, or config request fails (AC 7)" time="0.035219917">
+        </testcase>
+        <testcase classname="tests/unit/voice/call-view.test.ts" name="voice call view helpers &amp; widget integration (V5.2) &gt; disables Start voice call while a typed proposal is open, and disables composer, quick tiles, and slot pills during a call (AC 4)" time="0.037670041">
+        </testcase>
+        <testcase classname="tests/unit/voice/call-view.test.ts" name="voice call view helpers &amp; widget integration (V5.2) &gt; renders all 6 call states, Voice-marked captions, buttonless proposal card, outcome cards (including unknown), mute/end controls, focus moves, and non-live-region captions (AC 1, 4, 6)" time="0.142085875">
+        </testcase>
+        <testcase classname="tests/unit/voice/call-view.test.ts" name="voice call view helpers &amp; widget integration (V5.2) &gt; handles mid-call mic error before status:ended, ignores server error.message, handles session_expired, and warns on drop after spoken yes (AC 5)" time="0.024618625">
+        </testcase>
+        <testcase classname="tests/unit/voice/call-view.test.ts" name="voice call view helpers &amp; widget integration (V5.2) &gt; End chat during an active call ends the call first, waits for it to close, then ends the chat session (§2)" time="0.016016541">
+        </testcase>
+        <testcase classname="tests/unit/voice/call-view.test.ts" name="voice call view helpers &amp; widget integration (V5.2) &gt; renders no outcome card for typed or Confirm-button unknown outcomes, but renders &quot;Not yet confirmed&quot; for a voice unknown outcome (AC 7)" time="0.019795833">
+        </testcase>
+        <testcase classname="tests/unit/voice/call-view.test.ts" name="voice call view helpers &amp; widget integration (V5.2) &gt; disables slot pills during a voice call and re-enables them after the call ends" time="0.015680959">
+        </testcase>
+        <testcase classname="tests/unit/voice/call-view.test.ts" name="voice call view helpers &amp; widget integration (V5.2) &gt; places Start voice call in the widget header with a phone icon and keeps the composer unchanged (2026-12-14)" time="0.023770625">
+        </testcase>
+        <testcase classname="tests/unit/voice/call-view.test.ts" name="voice call view helpers &amp; widget integration (V5.2) &gt; keeps header actions identical to Part 1 when voice is off and hides Start voice call on access-code, ended, and expired screens" time="0.026885583">
+        </testcase>
+        <testcase classname="tests/unit/voice/call-view.test.ts" name="voice call view helpers &amp; widget integration (V5.2) &gt; disables the header Start voice call button while streaming and during an active call, then re-enables and restores focus after" time="0.023506333">
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/unit/voice/capture.test.ts" timestamp="2026-12-15T15:33:22.664Z" hostname="192.168.1.3" tests="10" failures="0" errors="0" skipped="0" time="0.152060167">
+        <testcase classname="tests/unit/voice/capture.test.ts" name="voice capture (AC 4 &amp; F32) &gt; checks browser support for secure context, mediaDevices, and AudioWorklet" time="0.002340375">
+        </testcase>
+        <testcase classname="tests/unit/voice/capture.test.ts" name="voice capture (AC 4 &amp; F32) &gt; maps every getUserMedia error name to the V5.1 UI error code" time="0.000227417">
+        </testcase>
+        <testcase classname="tests/unit/voice/capture.test.ts" name="voice capture (AC 4 &amp; F32) &gt; requests exact audio constraints and forwards worklet frames" time="0.002217875">
+        </testcase>
+        <testcase classname="tests/unit/voice/capture.test.ts" name="voice capture (AC 4 &amp; F32) &gt; throws unsupported when insecure, missing mediaDevices, or missing audioWorklet" time="0.001406333">
+        </testcase>
+        <testcase classname="tests/unit/voice/capture.test.ts" name="voice capture (AC 4 &amp; F32) &gt; maps NotAllowedError, NotFoundError, NotReadableError, and unknown errors" time="0.001082">
+        </testcase>
+        <testcase classname="tests/unit/voice/capture.test.ts" name="voice capture (AC 4 &amp; F32) &gt; is cancellable while the permission prompt is pending and stops late-arriving tracks at once" time="0.000505583">
+        </testcase>
+        <testcase classname="tests/unit/voice/capture.test.ts" name="voice capture (AC 4 &amp; F32) &gt; stops tracks if cancelled while audioWorklet.addModule is pending" time="0.000520208">
+        </testcase>
+        <testcase classname="tests/unit/voice/capture.test.ts" name="voice capture (AC 4 &amp; F32) &gt; notifies onTrackEnded once and cleans up when a live track ends mid-call" time="0.000521458">
+        </testcase>
+        <testcase classname="tests/unit/voice/capture.test.ts" name="voice capture (AC 4 &amp; F32) &gt; keeps the worklet file name in a variable so Vite never inlines a data: URL (F32)" time="0.000499708">
+        </testcase>
+        <testcase classname="tests/unit/voice/capture.test.ts" name="voice capture (AC 4 &amp; F32) &gt; produces no inline data: URL when bundled by Vite in ES library mode (F32)" time="0.141244208">
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/unit/voice/player.test.ts" timestamp="2026-12-15T15:33:22.664Z" hostname="192.168.1.3" tests="5" failures="0" errors="0" skipped="0" time="0.016026209">
+        <testcase classname="tests/unit/voice/player.test.ts" name="VoiceAudioPlayer (AC 3) &gt; schedules 24 kHz chunks in order with a 100 ms initial lead and back-to-back continuation" time="0.009363083">
+        </testcase>
+        <testcase classname="tests/unit/voice/player.test.ts" name="VoiceAudioPlayer (AC 3) &gt; handles gaps between chunks without prematurely firing playback_done" time="0.000576708">
+        </testcase>
+        <testcase classname="tests/unit/voice/player.test.ts" name="VoiceAudioPlayer (AC 3) &gt; waits for context.outputLatency after the last buffer ends before firing playback_done" time="0.001543334">
+        </testcase>
+        <testcase classname="tests/unit/voice/player.test.ts" name="VoiceAudioPlayer (AC 3) &gt; clear() stops active sources, prevents playback_done on cleared replies, and drops late chunks" time="0.00132925">
+        </testcase>
+        <testcase classname="tests/unit/voice/player.test.ts" name="VoiceAudioPlayer (AC 3) &gt; holds chunks and never fires playback_done while the AudioContext is suspended" time="0.001658166">
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/unit/voice/protocol.test.ts" timestamp="2026-12-15T15:33:22.665Z" hostname="192.168.1.3" tests="7" failures="0" errors="0" skipped="0" time="0.004328833">
+        <testcase classname="tests/unit/voice/protocol.test.ts" name="voice protocol matches tests/fixtures/voice_protocol.json (AC 1 &amp; AC 5) &gt; encodes every client_to_gateway fixture message identically" time="0.0020865">
+        </testcase>
+        <testcase classname="tests/unit/voice/protocol.test.ts" name="voice protocol matches tests/fixtures/voice_protocol.json (AC 1 &amp; AC 5) &gt; parses every gateway_to_client fixture message identically" time="0.00044425">
+        </testcase>
+        <testcase classname="tests/unit/voice/protocol.test.ts" name="voice protocol matches tests/fixtures/voice_protocol.json (AC 1 &amp; AC 5) &gt; returns null on malformed or unknown gateway JSON messages" time="0.000207709">
+        </testcase>
+        <testcase classname="tests/unit/voice/protocol.test.ts" name="voice protocol matches tests/fixtures/voice_protocol.json (AC 1 &amp; AC 5) &gt; decodes and encodes binary_audio_down_example exactly" time="0.000235167">
+        </testcase>
+        <testcase classname="tests/unit/voice/protocol.test.ts" name="voice protocol matches tests/fixtures/voice_protocol.json (AC 1 &amp; AC 5) &gt; rejects truncated or odd-length binary audio frames" time="0.000106292">
+        </testcase>
+        <testcase classname="tests/unit/voice/protocol.test.ts" name="voice protocol matches tests/fixtures/voice_protocol.json (AC 1 &amp; AC 5) &gt; maps every close code in voice_protocol.json plus 1006 and 1012 to §5.4 errors" time="0.0001865">
+        </testcase>
+        <testcase classname="tests/unit/voice/protocol.test.ts" name="voice protocol matches tests/fixtures/voice_protocol.json (AC 1 &amp; AC 5) &gt; builds WebSocket URLs from apiBase and page location" time="0.000128833">
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/unit/voice/worklet.test.ts" timestamp="2026-12-15T15:33:22.665Z" hostname="192.168.1.3" tests="6" failures="0" errors="0" skipped="0" time="0.449533084">
+        <testcase classname="tests/unit/voice/worklet.test.ts" name="riverbend-voice-capture AudioWorklet (AC 2) &gt; resamples a 440 Hz tone from 44100 Hz to 16 kHz with exact length and frequency" time="0.217473542">
+        </testcase>
+        <testcase classname="tests/unit/voice/worklet.test.ts" name="riverbend-voice-capture AudioWorklet (AC 2) &gt; attenuates a 10 kHz tone at 44100 Hz so no audible 6 kHz alias appears" time="0.012864292">
+        </testcase>
+        <testcase classname="tests/unit/voice/worklet.test.ts" name="riverbend-voice-capture AudioWorklet (AC 2) &gt; resamples a 440 Hz tone from 48000 Hz to 16 kHz with exact length and frequency" time="0.198134375">
+        </testcase>
+        <testcase classname="tests/unit/voice/worklet.test.ts" name="riverbend-voice-capture AudioWorklet (AC 2) &gt; attenuates a 10 kHz tone at 48000 Hz so no audible 6 kHz alias appears" time="0.012836958">
+        </testcase>
+        <testcase classname="tests/unit/voice/worklet.test.ts" name="riverbend-voice-capture AudioWorklet (AC 2) &gt; mixes stereo channels to mono and passes 16 kHz directly without drift" time="0.006619041">
+        </testcase>
+        <testcase classname="tests/unit/voice/worklet.test.ts" name="riverbend-voice-capture AudioWorklet (AC 2) &gt; stops processing when sent a stop message" time="0.000551208">
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/unit/widget.test.ts" timestamp="2026-12-15T15:33:22.665Z" hostname="192.168.1.3" tests="17" failures="0" errors="0" skipped="0" time="0.416066667">
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; renders inside Shadow DOM with :host all:initial CSS isolation" time="0.026563125">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; restores active masked history and pending action on reload without creating a new session" time="0.006231708">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; renders slot cards ONLY from slots SSE events, never scraped from prose, and hides raw slot_id" time="0.024805042">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; handles pending_action Change/Confirm buttons and Copy confirmation code button" time="0.022751875">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; shows save-your-code reminder dialog before End chat and clears conversation on confirm" time="0.018963125">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; displays degraded-mode banner, handoff card, absorbs 409 turn_in_progress, and recovers on 401/429" time="0.014578417">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; renders Copy confirmation code button on replacement outcome cards" time="0.009746667">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; avoids hard-coded phone numbers on network/degraded fallbacks and sets aria-busy while streaming" time="0.015435041">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; has zero axe-core accessibility violations in shadow DOM" time="0.065077709">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; gates chat with accessible access-code screen across empty, error, locked, and unlock states with zero axe violations" time="0.053249375">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; does not show access-code screen when initial session probe returns 429" time="0.003638625">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; shows generic message for non-access-code 403 errors on access-code submit" time="0.005658542">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; renders safe Markdown only in assistant bubbles (live and history), keeping user and readback cards plain text" time="0.034873833">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; syncs the Confirm card with done.pending_active and announces removal only when a card was open" time="0.019610083">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; quick-start tiles only send ordinary chat text and pass axe on the welcome screen" time="0.0269075">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; groups slot pills by day, shows time-only text with the full label for screen readers, and offers More times only with a cursor" time="0.033723958">
+        </testcase>
+        <testcase classname="tests/unit/widget.test.ts" name="RiverbendChatWidget &gt; disables stale slot pills while a Confirm card is open and after the change completes" time="0.033354833">
         </testcase>
     </testsuite>
 </testsuites>

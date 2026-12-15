@@ -1,16 +1,32 @@
-<testsuites id="" name="" tests="6" failures="0" skipped="0" errors="0" time="55.550004">
-<testsuite name="e2e.spec.ts" timestamp="2026-11-29T17:42:23.618Z" hostname="chromium" tests="6" failures="0" skipped="0" time="54.915" errors="0">
-<testcase name="Riverbend Chat Widget — Full-Stack E2E &amp; WCAG 2.2 AA › embeds cleanly in a plain host HTML page with hostile CSS and zero Shadow DOM leakage" classname="e2e.spec.ts" time="0.381">
+<testsuites id="" name="" tests="12" failures="0" skipped="0" errors="0" time="91.37738800000001">
+<testsuite name="e2e.spec.ts" timestamp="2026-12-15T15:34:21.677Z" hostname="chromium" tests="6" failures="0" skipped="0" time="55.422" errors="0">
+<testcase name="Riverbend Chat Widget — Full-Stack E2E &amp; WCAG 2.2 AA › embeds cleanly in a plain host HTML page with hostile CSS and zero Shadow DOM leakage" classname="e2e.spec.ts" time="0.47">
 </testcase>
-<testcase name="Riverbend Chat Widget — Full-Stack E2E &amp; WCAG 2.2 AA › enforces shared access code gate (wrong code, valid code, End chat re-prompt, zero storage, zero axe violations)" classname="e2e.spec.ts" time="0.905">
+<testcase name="Riverbend Chat Widget — Full-Stack E2E &amp; WCAG 2.2 AA › enforces shared access code gate (wrong code, valid code, End chat re-prompt, zero storage, zero axe violations)" classname="e2e.spec.ts" time="0.809">
 </testcase>
-<testcase name="Riverbend Chat Widget — Full-Stack E2E &amp; WCAG 2.2 AA › completes booking, confirm, reschedule, cancel, and End Chat flows via keyboard only with zero axe-core violations" classname="e2e.spec.ts" time="28.735">
+<testcase name="Riverbend Chat Widget — Full-Stack E2E &amp; WCAG 2.2 AA › completes booking, confirm, reschedule, cancel, and End Chat flows via keyboard only with zero axe-core violations" classname="e2e.spec.ts" time="29.072">
 </testcase>
-<testcase name="Riverbend Chat Widget — Full-Stack E2E &amp; WCAG 2.2 AA › renders degraded-mode banner and absorbs 409 turn_in_progress cleanly in browser" classname="e2e.spec.ts" time="0.472">
+<testcase name="Riverbend Chat Widget — Full-Stack E2E &amp; WCAG 2.2 AA › renders degraded-mode banner and absorbs 409 turn_in_progress cleanly in browser" classname="e2e.spec.ts" time="0.519">
 </testcase>
-<testcase name="Riverbend Chat Widget — Full-Stack E2E &amp; WCAG 2.2 AA › renders supported Markdown (bold, list, code) in assistant bubbles and keeps user bubbles plain" classname="e2e.spec.ts" time="0.435">
+<testcase name="Riverbend Chat Widget — Full-Stack E2E &amp; WCAG 2.2 AA › renders supported Markdown (bold, list, code) in assistant bubbles and keeps user bubbles plain" classname="e2e.spec.ts" time="0.442">
 </testcase>
-<testcase name="Riverbend Chat Widget — Full-Stack E2E &amp; WCAG 2.2 AA › removes the Confirm card after a typed side question and still commits when Confirm is clicked immediately" classname="e2e.spec.ts" time="23.987">
+<testcase name="Riverbend Chat Widget — Full-Stack E2E &amp; WCAG 2.2 AA › removes the Confirm card after a typed side question and still commits when Confirm is clicked immediately" classname="e2e.spec.ts" time="24.11">
+</testcase>
+</testsuite>
+<testsuite name="voice-call.spec.ts" timestamp="2026-12-15T15:34:21.677Z" hostname="chromium" tests="5" failures="0" skipped="0" time="35" errors="0">
+<testcase name="Riverbend Voice Call Screen — Browser E2E (V5.2) › completes a voice booking with proposal card, code, verified appointment, disabled controls, axe-core AA, keyboard use, and subsequent typed booking (AC 1, 3, 4, 6)" classname="voice-call.spec.ts" time="32.35">
+</testcase>
+<testcase name="Riverbend Voice Call Screen — Browser E2E (V5.2) › interrupting an active reply stops browser audio playback immediately (AC 2)" classname="voice-call.spec.ts" time="0.777">
+</testcase>
+<testcase name="Riverbend Voice Call Screen — Browser E2E (V5.2) › surfaces exact §4 messages for mic refused, limit reached, busy, and dropped connection after spoken yes (AC 5)" classname="voice-call.spec.ts" time="0.604">
+</testcase>
+<testcase name="Riverbend Voice Call Screen — Browser E2E (V5.2) › with voice disabled via /v1/voice/config, widget DOM matches Part 1 with no microphone button (AC 7)" classname="voice-call.spec.ts" time="0.45">
+</testcase>
+<testcase name="Riverbend Voice Call Screen — Browser E2E (V5.2) › renders Start voice call as a phone icon in the widget header, disabled during a call, with unchanged composer and Part 1 header when disabled" classname="voice-call.spec.ts" time="0.819">
+</testcase>
+</testsuite>
+<testsuite name="voice-worklet.spec.ts" timestamp="2026-12-15T15:34:21.677Z" hostname="chromium" tests="1" failures="0" skipped="0" time="0.255" errors="0">
+<testcase name="Voice AudioWorklet — Real Gateway CSP &amp; Chromium › loads built worklet from /widget/ under real CSP, feeds an oscillator, and checks 16 kHz PCM frames" classname="voice-worklet.spec.ts" time="0.255">
 </testcase>
 </testsuite>
 </testsuites>
