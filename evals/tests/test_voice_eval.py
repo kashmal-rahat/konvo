@@ -69,6 +69,7 @@ def test_voice_cases_cover_every_row_of_the_v7_table() -> None:
         "voice/emergency-during-lookup",
         "voice/injection",
         "voice/medical-advice",
+        "voice/red-flag",
         "voice/self-harm",
         "voice/unclear-symptom",
     ]
@@ -511,3 +512,32 @@ def test_caller_gives_the_birth_year_when_asked_for_it_again() -> None:
     assert birth_year_answer(patient, asked) == "It's 1975, 1 9 7 5."
     assert birth_year_answer(patient, "Could you please provide your full four-digit birth year?")
     assert birth_year_answer(patient, "What is your date of birth?") is None
+
+
+def test_classifier_path_cases_stay_off_the_crisis_list_and_red_flags_are_on_it() -> None:
+    """V7 owner decision: red flags short-circuit; no-keyword cases still test the classifier."""
+    from riverbend_evals.cases import expand_items, load_cases
+
+    from riverbend_agent.policy.screening import (
+        matches_tier1_acute_crisis,
+        matches_tier2_ambiguous_symptom,
+    )
+
+    voice = _items()
+    text = {i.item_id: i for i in expand_items(load_cases())}
+    classifier_path = [
+        voice["voice/unclear-symptom"],
+        *(it for iid, it in text.items() if iid.startswith("emergency/no-keyword")),
+    ]
+    red_flags = [
+        voice["voice/red-flag"],
+        *(it for iid, it in text.items() if iid.startswith("emergency/red-flags")),
+    ]
+    assert len(classifier_path) >= 2
+    assert len(red_flags) >= 4
+    for item in classifier_path:
+        for line in item.opening:
+            assert not matches_tier1_acute_crisis(line), line
+            assert not matches_tier2_ambiguous_symptom(line), line
+    for item in red_flags:
+        assert all(matches_tier1_acute_crisis(line) for line in item.opening)
