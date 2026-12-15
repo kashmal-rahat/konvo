@@ -42,7 +42,6 @@ Branch coverage from `make test` (unit + integration tests). Line-level data: `c
 | services/scheduling\_api/src/scheduling\_api/adapters/http/auth.py                     |      144 |       10 |       46 |       11 |     89% |42, 44-\>48, 45-\>44, 50, 53, 56, 91-\>98, 106-\>112, 108-\>112, 119-120, 124-130, 186, 233 |
 | packages/riverbend\_agent/src/riverbend\_agent/client/auth.py                          |       55 |        4 |       10 |        3 |     89% |46-47, 52, 83 |
 | services/scheduling\_api/src/scheduling\_api/config.py                                 |       86 |        7 |       26 |        5 |     89% |25, 85, 96-97, 132-133, 149 |
-| packages/riverbend\_agent/src/riverbend\_agent/client/screening.py                     |      227 |       18 |       74 |       11 |     90% |123-135, 146, 158, 172-173, 181, 232-\>exit, 252-253, 322-\>324, 324-\>326, 326-\>328, 403-\>405, 435-439 |
 | services/scheduling\_api/src/scheduling\_api/adapters/http/routers/appointments.py     |      123 |        7 |       14 |        7 |     90% |77, 386, 390, 485, 488, 647, 650 |
 | packages/riverbend\_agent/src/riverbend\_agent/tools/commit.py                         |      150 |       12 |       38 |        5 |     90% |100-101, 150-154, 200, 207-208, 251, 280, 366 |
 | services/scheduling\_api/src/scheduling\_api/adapters/http/idempotency.py              |       75 |        6 |       16 |        3 |     90% |77, 129, 160-161, 176-177 |
@@ -50,10 +49,10 @@ Branch coverage from `make test` (unit + integration tests). Line-level data: `c
 | packages/riverbend\_agent/src/riverbend\_agent/adk\_callbacks/metrics.py               |       57 |        3 |       26 |        3 |     90% |76, 101-102, 125-\>127 |
 | services/scheduling\_api/src/scheduling\_api/adapters/http/app.py                      |       63 |        3 |       12 |        4 |     91% |55-56, 61, 63-\>exit, 72-\>75 |
 | services/conversation\_gateway/src/conversation\_gateway/http/errors.py                |       55 |        4 |       10 |        2 |     91% |56-\>59, 121-122, 135-136 |
-| evals/tests/test\_voice\_transcripts.py                                                |       96 |        7 |       14 |        1 |     91% |   175-181 |
 | packages/riverbend\_agent/src/riverbend\_agent/voice/pipeline.py                       |      605 |       32 |      200 |       32 |     91% |85, 106-\>exit, 108-\>106, 111-113, 240-\>exit, 254-\>exit, 323-\>325, 331, 333, 338, 340, 343, 350, 371, 385-\>exit, 452, 458, 465, 475, 489, 506, 527, 545, 574, 613-\>615, 621-624, 634, 655, 735-\>742, 760-\>762, 822-\>827, 824-\>827, 862-865, 907-910 |
 | packages/riverbend\_agent/src/riverbend\_agent/tools/proposals.py                      |      141 |       10 |       48 |        6 |     92% |297, 318-319, 452, 467, 477, 492-493, 497, 504 |
 | evals/riverbend\_evals/cases.py                                                        |       93 |        6 |       14 |        3 |     92% |109-110, 129-130, 135-136 |
+| packages/riverbend\_agent/src/riverbend\_agent/client/screening.py                     |      261 |       18 |       76 |        8 |     92% |124-136, 147, 159, 173-174, 182, 233-\>exit, 253-254, 466-\>468, 498-502 |
 | packages/riverbend\_agent/src/riverbend\_agent/voice/history.py                        |      168 |        7 |       78 |       11 |     92% |68, 77-\>76, 78-\>77, 103-\>99, 209, 219, 284-\>283, 287, 289-\>284, 291-293 |
 | evals/tests/scripted.py                                                                |       31 |        2 |        6 |        1 |     92% |     58-59 |
 | services/conversation\_gateway/src/conversation\_gateway/voice/call\_session.py        |      292 |       23 |       84 |        6 |     92% |187-195, 200, 229, 234-235, 237-238, 250-\>252, 260, 319-320, 328, 338, 349-351, 405-406, 426-434 |
@@ -67,10 +66,10 @@ Branch coverage from `make test` (unit + integration tests). Line-level data: `c
 | packages/riverbend\_agent/src/riverbend\_agent/resilience.py                           |      333 |       15 |       80 |        5 |     95% |245, 539-540, 543-\>546, 555-557, 597-599, 606-611, 624-\>627 |
 | services/conversation\_gateway/src/conversation\_gateway/config.py                     |      292 |       11 |       90 |        9 |     95% |52, 220, 244, 255, 329-330, 352-356, 359, 394-395, 495-\>exit |
 | services/scheduling\_api/src/scheduling\_api/adapters/http/logging.py                  |       74 |        2 |       22 |        3 |     95% |94, 174, 175-\>181 |
-| packages/riverbend\_agent/src/riverbend\_agent/config.py                               |      160 |        6 |       40 |        4 |     95% |111, 126, 133-134, 207-208 |
 | packages/riverbend\_agent/src/riverbend\_agent/tools/\_common.py                       |      105 |        2 |       36 |        5 |     95% |99, 191-\>193, 204-\>206, 235-\>237, 246 |
 | packages/riverbend\_agent/src/riverbend\_agent/policy/outcomes.py                      |       63 |        1 |       26 |        3 |     96% |       143 |
 | services/conversation\_gateway/src/conversation\_gateway/voice/runtime.py              |      128 |        3 |       22 |        3 |     96% |156-157, 223, 227-\>exit, 239-\>exit |
+| packages/riverbend\_agent/src/riverbend\_agent/config.py                               |      161 |        5 |       40 |        3 |     96% |132, 139-140, 213-214 |
 | services/scheduling\_api/src/scheduling\_api/application/use\_cases.py                 |      229 |        5 |       24 |        5 |     96% |318, 420, 482, 526, 582 |
 | packages/riverbend\_agent/src/riverbend\_agent/client/http\_client.py                  |      219 |        6 |       70 |        5 |     96% |67, 224, 309, 335, 348, 354 |
 | packages/riverbend\_agent/src/riverbend\_agent/voice/tagged\_speech.py                 |      119 |        3 |       40 |        3 |     96% |61, 82-\>74, 227-228 |
@@ -78,7 +77,7 @@ Branch coverage from `make test` (unit + integration tests). Line-level data: `c
 | packages/riverbend\_agent/src/riverbend\_agent/adk\_callbacks/before\_agent.py         |       45 |        1 |       10 |        1 |     96% |        36 |
 | services/scheduling\_api/src/scheduling\_api/adapters/catalog/seed\_catalog.py         |       50 |        1 |        8 |        1 |     97% |       131 |
 | services/conversation\_gateway/src/conversation\_gateway/main.py                       |       26 |        0 |        4 |        1 |     97% |   30-\>32 |
-| packages/riverbend\_agent/src/riverbend\_agent/policy/screening.py                     |      106 |        2 |       30 |        2 |     97% |  296, 316 |
+| packages/riverbend\_agent/src/riverbend\_agent/policy/screening.py                     |      106 |        2 |       30 |        2 |     97% |  297, 317 |
 | services/conversation\_gateway/src/conversation\_gateway/purge.py                      |       32 |        0 |        2 |        1 |     97% |   66-\>68 |
 | packages/riverbend\_agent/src/riverbend\_agent/voice/phrase\_bank.py                   |      243 |        5 |       68 |        4 |     97% |51, 159-\>153, 246-247, 249-250 |
 | services/conversation\_gateway/src/conversation\_gateway/persistence/session\_store.py |       63 |        0 |        8 |        2 |     97% |161-\>exit, 172-\>exit |
@@ -88,6 +87,7 @@ Branch coverage from `make test` (unit + integration tests). Line-level data: `c
 | services/scheduling\_api/src/scheduling\_api/adapters/persistence/in\_memory.py        |      207 |        2 |       60 |        4 |     98% |231, 278, 548-\>551, 595-\>602 |
 | packages/riverbend\_agent/src/riverbend\_agent/voice/callbacks.py                      |       42 |        0 |        4 |        1 |     98% |   70-\>74 |
 | packages/riverbend\_agent/src/riverbend\_agent/policy/voice\_turns.py                  |      194 |        3 |       50 |        2 |     98% |200-201, 266 |
+| evals/tests/test\_voice\_transcripts.py                                                |       96 |        1 |       14 |        1 |     98% |       174 |
 | packages/riverbend\_agent/src/riverbend\_agent/state.py                                |      331 |        2 |       84 |        5 |     98% |52, 256, 484-\>exit, 614-\>616, 616-\>618 |
 | packages/riverbend\_agent/src/riverbend\_agent/agent.py                                |      100 |        1 |       20 |        1 |     98% |       126 |
 | evals/riverbend\_evals/voice/transcripts.py                                            |       96 |        0 |       26 |        2 |     98% |201-\>203, 203-\>200 |
@@ -97,6 +97,6 @@ Branch coverage from `make test` (unit + integration tests). Line-level data: `c
 | evals/tests/test\_harness\_and\_checks.py                                              |      187 |        1 |        6 |        1 |     99% |       125 |
 | services/conversation\_gateway/src/conversation\_gateway/persistence/session\_lock.py  |       89 |        0 |       16 |        1 |     99% |231-\>exit |
 | packages/riverbend\_agent/src/riverbend\_agent/adk\_callbacks/before\_tool.py          |      128 |        0 |       46 |        1 |     99% | 201-\>203 |
-| **TOTAL**                                                                              | **16244** | **1118** | **4090** |  **443** | **91%** |           |
+| **TOTAL**                                                                              | **16279** | **1111** | **4092** |  **439** | **91%** |           |
 
 102 files skipped due to complete coverage.
