@@ -78,7 +78,7 @@ Branch coverage from `make test` (unit + integration tests). Line-level data: `c
 | packages/riverbend\_agent/src/riverbend\_agent/adk\_callbacks/before\_agent.py         |       45 |        1 |       10 |        1 |     96% |        36 |
 | services/scheduling\_api/src/scheduling\_api/adapters/catalog/seed\_catalog.py         |       50 |        1 |        8 |        1 |     97% |       131 |
 | services/conversation\_gateway/src/conversation\_gateway/main.py                       |       26 |        0 |        4 |        1 |     97% |   30-\>32 |
-| packages/riverbend\_agent/src/riverbend\_agent/policy/screening.py                     |      106 |        2 |       30 |        2 |     97% |  282, 302 |
+| packages/riverbend\_agent/src/riverbend\_agent/policy/screening.py                     |      106 |        2 |       30 |        2 |     97% |  296, 316 |
 | services/conversation\_gateway/src/conversation\_gateway/purge.py                      |       32 |        0 |        2 |        1 |     97% |   66-\>68 |
 | packages/riverbend\_agent/src/riverbend\_agent/voice/phrase\_bank.py                   |      243 |        5 |       68 |        4 |     97% |51, 159-\>153, 246-247, 249-250 |
 | services/conversation\_gateway/src/conversation\_gateway/persistence/session\_store.py |       63 |        0 |        8 |        2 |     97% |161-\>exit, 172-\>exit |
@@ -97,6 +97,6 @@ Branch coverage from `make test` (unit + integration tests). Line-level data: `c
 | evals/tests/test\_harness\_and\_checks.py                                              |      187 |        1 |        6 |        1 |     99% |       125 |
 | services/conversation\_gateway/src/conversation\_gateway/persistence/session\_lock.py  |       89 |        0 |       16 |        1 |     99% |231-\>exit |
 | packages/riverbend\_agent/src/riverbend\_agent/adk\_callbacks/before\_tool.py          |      128 |        0 |       46 |        1 |     99% | 201-\>203 |
-| **TOTAL**                                                                              | **16229** | **1118** | **4084** |  **443** | **91%** |           |
+| **TOTAL**                                                                              | **16244** | **1118** | **4090** |  **443** | **91%** |           |
 
 102 files skipped due to complete coverage.
