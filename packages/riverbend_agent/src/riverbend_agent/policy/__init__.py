@@ -4,6 +4,7 @@ from riverbend_agent.policy.dates import parse_iso_date
 from riverbend_agent.policy.guards import (
     DEFAULT_MAX_LLM_CALLS_PER_TURN,
     DEFAULT_MAX_TURNS_PER_SESSION,
+    CleanedLookupArgs,
     ConfirmationSignal,
     GuardDecision,
     check_commit_allowed,
@@ -13,6 +14,7 @@ from riverbend_agent.policy.guards import (
     check_slot_offered,
     check_turn_limit,
     check_verified,
+    clean_lookup_args,
     is_strict_affirmation,
     should_clear_stale_pending_action,
 )
@@ -93,6 +95,7 @@ __all__ = [
     "VOICE_TROUBLE_MESSAGE",
     "VOICE_TURN_LIMIT_MESSAGE",
     "ClassifierDecision",
+    "CleanedLookupArgs",
     "ConfirmationSignal",
     "GuardDecision",
     "ModelArmorResult",
@@ -120,6 +123,7 @@ __all__ = [
     "check_turn_limit",
     "check_verified",
     "classify_spoken_reply",
+    "clean_lookup_args",
     "detect_unoffered_times",
     "format_commit_outcome",
     "format_session_limit_message",

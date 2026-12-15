@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from uuid import UUID
 
@@ -357,6 +357,38 @@ def check_commit_allowed(
     return GuardDecision(allowed=True)
 
 
+@dataclass(frozen=True, slots=True)
+class CleanedLookupArgs:
+    """Cleaned verification lookup arguments shared by guards, tools, and the voice gate."""
+
+    code: str | None = field(repr=False)
+    name: str | None = field(repr=False)
+    dob_str: str | None = field(repr=False)
+    dob: date | None = field(repr=False)
+
+
+def clean_lookup_args(
+    code: object = None,
+    name: object = None,
+    dob: object = None,
+) -> CleanedLookupArgs:
+    """Strip lookup strings and parse ISO date without inventing defaults.
+
+    Non-string or empty inputs become ``None``; whitespace-only strings strip to ``""``
+    so callers that distinguish blank input from omitted input keep their exact behaviour.
+    """
+    cleaned_code = code.strip() if isinstance(code, str) and code else None
+    cleaned_name = name.strip() if isinstance(name, str) and name else None
+    cleaned_dob_str = dob.strip() if isinstance(dob, str) and dob else None
+    parsed_dob = parse_iso_date(cleaned_dob_str) if cleaned_dob_str is not None else None
+    return CleanedLookupArgs(
+        code=cleaned_code,
+        name=cleaned_name,
+        dob_str=cleaned_dob_str,
+        dob=parsed_dob,
+    )
+
+
 def check_lookup_allowed(
     turn: VoiceTurnState,
     *,
@@ -365,21 +397,15 @@ def check_lookup_allowed(
     dob: str | None = None,
 ) -> GuardDecision:
     """Require a confirmed voice readback before verify_patient runs (owner decision D4)."""
-    cleaned_code = code.strip() if code else None
-    cleaned_name = name.strip() if name else None
-    cleaned_dob_str = dob.strip() if dob else None
+    cleaned = clean_lookup_args(code=code, name=name, dob=dob)
+    if cleaned.dob_str is not None and cleaned.dob is None:
+        return GuardDecision(allowed=True)
 
-    parsed_dob = None
-    if cleaned_dob_str is not None:
-        parsed_dob = parse_iso_date(cleaned_dob_str)
-        if parsed_dob is None:
-            return GuardDecision(allowed=True)
-
-    code_only = cleaned_code is not None and cleaned_name is None and parsed_dob is None
+    code_only = cleaned.code is not None and cleaned.name is None and cleaned.dob is None
     if (
         code_only
-        and cleaned_code is not None
-        and not is_valid_confirmation_code(normalize_confirmation_code(cleaned_code))
+        and cleaned.code is not None
+        and not is_valid_confirmation_code(normalize_confirmation_code(cleaned.code))
     ):
         return GuardDecision(
             allowed=False,
@@ -394,9 +420,9 @@ def check_lookup_allowed(
 
     try:
         search_req = SearchAppointmentsRequest(
-            code=cleaned_code,
-            name=cleaned_name,
-            dob=parsed_dob,
+            code=cleaned.code,
+            name=cleaned.name,
+            dob=cleaned.dob,
         )
     except ValidationError:
         return GuardDecision(allowed=True)

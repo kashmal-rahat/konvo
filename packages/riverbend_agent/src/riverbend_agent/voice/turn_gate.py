@@ -28,8 +28,7 @@ from riverbend_agent.adk_callbacks.metrics import (
 from riverbend_agent.clock import Clock
 from riverbend_agent.config import AgentSettings
 from riverbend_agent.instructions import InstructionProvider
-from riverbend_agent.policy.dates import parse_iso_date
-from riverbend_agent.policy.guards import check_llm_call_limit
+from riverbend_agent.policy.guards import check_llm_call_limit, clean_lookup_args
 from riverbend_agent.policy.redaction import StreamingOutputRedactor, redact_output
 from riverbend_agent.policy.screening import (
     ScreeningAction,
@@ -227,15 +226,16 @@ def _parse_action_type(raw: object) -> PendingActionType | None:
 
 
 def _clean_lookup_args(args: Mapping[str, Any]) -> tuple[str | None, str | None, date | None]:
-    raw_code = args.get("confirmation_code")
-    raw_name = args.get("patient_name")
-    raw_dob = args.get("patient_dob")
-    cleaned_code = raw_code.strip() if isinstance(raw_code, str) and raw_code.strip() else None
-    cleaned_name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
-    cleaned_dob = (
-        parse_iso_date(raw_dob.strip()) if isinstance(raw_dob, str) and raw_dob.strip() else None
+    cleaned = clean_lookup_args(
+        code=args.get("confirmation_code"),
+        name=args.get("patient_name"),
+        dob=args.get("patient_dob"),
     )
-    return cleaned_code, cleaned_name, cleaned_dob
+    return (
+        cleaned.code or None,
+        cleaned.name or None,
+        cleaned.dob,
+    )
 
 
 class VoiceTurnGate(BaseLlm):
