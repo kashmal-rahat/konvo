@@ -272,7 +272,10 @@ class PhraseBank:
 
     @property
     def is_loaded(self) -> bool:
-        """Return True once all required phrases are cached in memory."""
+        """Return True once all required phrases are cached in memory.
+
+        Used by tests.
+        """
         return self._loaded
 
     @property
@@ -315,7 +318,10 @@ class PhraseBank:
         *,
         timeout_seconds: float = DEFAULT_PHRASE_WAIT_TIMEOUT_SECONDS,
     ) -> None:
-        """Wait for all required and optional phrases to finish loading (or stop on aclose)."""
+        """Wait for all required and optional phrases to finish loading (or stop on aclose).
+
+        Used by tests.
+        """
         task = self._load_task
         if task is None:
             return

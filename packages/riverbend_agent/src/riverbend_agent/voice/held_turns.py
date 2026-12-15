@@ -93,7 +93,6 @@ class HeldTurnIngress(LiveIngress):
         self._holding: bool = False
         self._closing: bool = False
         self._waiting: list[str] = []
-        self._out: asyncio.Queue[object] | None = None
         self._hold_wake: asyncio.Event = asyncio.Event()
         self._stt_ended: bool = False
         self._stt_error_type: str | None = None
@@ -131,10 +130,6 @@ class HeldTurnIngress(LiveIngress):
     def has_waiting_turns(self) -> bool:
         """Return True if one or more finished caller turns are waiting in the hold queue."""
         return bool(self._waiting)
-
-    def maybe_release(self) -> None:
-        """Wake the releaser to flush waiting turns if open and caller is not speaking."""
-        self._hold_wake.set()
 
     def _log_lifecycle(
         self,
@@ -280,7 +275,6 @@ class HeldTurnIngress(LiveIngress):
     async def __call__(self, audio: AsyncIterator[types.Blob]) -> AsyncGenerator[IngressEvent]:
         """Run reader and releaser tasks, yielding onsets immediately and held turns safely."""
         out: asyncio.Queue[object] = asyncio.Queue()
-        self._out = out
         self._stt_ended = False
         self._hold_wake.clear()
 
@@ -311,7 +305,6 @@ class HeldTurnIngress(LiveIngress):
         if stream is not None:
             with contextlib.suppress(Exception):
                 await stream.aclose()
-        self._out = None
 
     async def aclose(self) -> None:
         """Stop reader, releaser, and screening tasks and close any active STT generator."""

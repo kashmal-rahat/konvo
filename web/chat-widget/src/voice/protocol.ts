@@ -7,11 +7,9 @@ import type {
 export const VOICE_CONFIG_PATH = "/v1/voice/config";
 export const VOICE_WS_PATH = "/v1/chat/sessions/current/voice";
 
-export const UPSTREAM_SAMPLE_RATE = 16_000;
 export const DOWNSTREAM_SAMPLE_RATE = 24_000;
 export const UPSTREAM_FRAME_SAMPLES = 1_024;
 export const UPSTREAM_FRAME_BYTES = UPSTREAM_FRAME_SAMPLES * 2;
-export const MAX_UPSTREAM_AUDIO_FRAME_BYTES = 6_400;
 export const AUDIO_FRAME_HEADER_BYTES = 4;
 
 export type VoiceCallState = "listening" | "thinking" | "working" | "speaking";

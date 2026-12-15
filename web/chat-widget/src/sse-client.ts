@@ -11,6 +11,7 @@ import type {
   SseEvent,
   TokenSsePayload,
 } from "./types.js";
+import { VOICE_CONFIG_PATH } from "./voice/protocol.js";
 
 export class ChatApiError extends Error {
   readonly status: number;
@@ -249,7 +250,7 @@ export class ChatApiClient {
   }
 
   async getVoiceConfig(signal?: AbortSignal): Promise<{ enabled: boolean }> {
-    const response = await this.fetchImpl(this.url("/v1/voice/config"), {
+    const response = await this.fetchImpl(this.url(VOICE_CONFIG_PATH), {
       method: "GET",
       headers: { Accept: "application/json" },
       signal,
