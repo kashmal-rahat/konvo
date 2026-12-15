@@ -72,7 +72,7 @@ The chat asks for an access code, which is shared separately with reviewers and 
 
 Things to try: "Book a follow-up visit next Thursday", "Do you take Blue Cross?", "Where do I park?", "Cancel my appointment", or "I have chest pain right now".
 
-**By voice:** press the phone icon in the widget header and allow the microphone. The same requests work spoken; the agent reads back each booking and waits for a spoken yes. The [demo video](https://www.youtube.com/watch?v=P3Ph-AscCk8) shows a booking, a reschedule and an insurance question. The deployed service runs the Part 2 build deployed in V6; the V7 screening changes on this branch (the red-flag crisis list and the classifier's timing) take effect at the next deploy.
+**By voice:** press the phone icon in the widget header and allow the microphone. The same requests work spoken; the agent reads back each booking and waits for a spoken yes. The [demo video](https://www.youtube.com/watch?v=P3Ph-AscCk8) shows a booking, a reschedule and an insurance question. The deployed service runs the V7 release (`b01f5e7`), including the red-flag crisis list and the safety classifier's 4 s budget, 0.4 s backup request and second location.
 
 ## Prerequisites
 
