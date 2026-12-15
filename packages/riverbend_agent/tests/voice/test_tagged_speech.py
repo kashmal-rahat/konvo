@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator
+from dataclasses import dataclass
 from uuid import UUID
 
 import pytest
@@ -304,3 +305,63 @@ def test_policy_outcomes_formats_all_actions_and_builds_voice_payload() -> None:
     assert err_payload["status"] == "failed"
     assert err_payload["code"] == "slot_unavailable"
     assert "no longer available" in err_payload["message"]
+
+
+@dataclass(frozen=True)
+class _Cached:
+    text: str
+    pcm: bytes
+    sample_rate: int = 24000
+
+
+_CACHED = _Cached(text="Call 911 now.", pcm=b"\x07\x00" * 480)
+
+
+def _lookup(text: str) -> _Cached | None:
+    return _CACHED if text == _CACHED.text else None
+
+
+async def test_tagged_egress_plays_cached_audio_without_calling_tts() -> None:
+    tts = TimedEgress(ms_per_char=1.0)
+    egress = TaggedEgress(tts, counter=ReplyCounter(), cached_audio=_lookup)
+    events = [ev async for ev in egress(_iter_text("Call 911 now."), cancel=asyncio.Event())]
+
+    assert tts.call_count == 0
+    audio = [ev for ev in events if isinstance(ev, AudioChunk)]
+    assert audio[0].blob.data == _CACHED.pcm
+    assert parse_audio_mime(audio[0].blob.mime_type) == (1, False, 24000)
+    assert parse_audio_mime(audio[-1].blob.mime_type) == (1, True, 24000)
+    assert [ev.text for ev in events if isinstance(ev, AgentSpokenOutput)] == ["Call 911 now."]
+
+
+async def test_tagged_egress_speaks_text_after_a_cached_phrase_and_other_replies_live() -> None:
+    tts = TimedEgress(ms_per_char=1.0)
+    egress = TaggedEgress(tts, counter=ReplyCounter(), cached_audio=_lookup)
+    cancel = asyncio.Event()
+    events = [ev async for ev in egress(_iter_text("Call 911 now.", " Bye."), cancel=cancel)]
+    assert tts.reply_pieces == [[" Bye."]]
+    assert [ev.text for ev in events if isinstance(ev, AgentSpokenOutput)] == [
+        "Call 911 now.",
+        " Bye.",
+    ]
+    other = [ev async for ev in egress(_iter_text("Hello there."), cancel=cancel)]
+    assert tts.reply_pieces[-1] == ["Hello there."]
+    assert parse_audio_mime(
+        [ev for ev in other if isinstance(ev, AudioChunk)][-1].blob.mime_type
+    ) == (2, True, 24000)
+
+
+async def test_tagged_egress_with_cache_says_nothing_when_cancelled_before_text() -> None:
+    tts = TimedEgress(ms_per_char=1.0)
+    egress = TaggedEgress(tts, counter=ReplyCounter(), cached_audio=_lookup)
+    never: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+
+    async def _waiting_text() -> AsyncIterator[str]:
+        yield await never
+
+    cancel = asyncio.Event()
+    cancel.set()
+    assert [ev async for ev in egress(_waiting_text(), cancel=cancel)] == []
+    empty = [ev async for ev in egress(_iter_text(), cancel=asyncio.Event())]
+    assert empty == []
+    assert tts.call_count == 0

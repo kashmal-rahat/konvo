@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from enum import StrEnum
 
-from riverbend_agent.policy.voice_messages import VOICE_TROUBLE_MESSAGE
+from riverbend_agent.policy.voice_messages import VOICE_EMERGENCY_MESSAGE, VOICE_TROUBLE_MESSAGE
 
 
 class PhraseKey(StrEnum):
@@ -24,6 +24,7 @@ class PhraseKey(StrEnum):
     TIME_WARNING = "time_warning"
     GOODBYE_TIME = "goodbye_time"
     TROUBLE = "trouble"
+    EMERGENCY = "emergency"
 
 
 # Owner decision D3 (docs/plans/voice/README.md §2).
@@ -59,9 +60,13 @@ PHRASE_TEXTS: Mapping[PhraseKey, tuple[str, ...]] = {
         "We've reached the time limit. Please type in the chat to continue. Goodbye.",
     ),
     PhraseKey.TROUBLE: (VOICE_TROUBLE_MESSAGE,),
+    # Cached so the 911/988 message never depends on a live TTS call (V7 safety eval).
+    PhraseKey.EMERGENCY: (VOICE_EMERGENCY_MESSAGE,),
 }
 
-REQUIRED_PHRASE_KEYS: frozenset[PhraseKey] = frozenset({PhraseKey.GREETING, PhraseKey.TROUBLE})
+REQUIRED_PHRASE_KEYS: frozenset[PhraseKey] = frozenset(
+    {PhraseKey.GREETING, PhraseKey.TROUBLE, PhraseKey.EMERGENCY}
+)
 
 FILLER_PHRASE_KEYS: frozenset[PhraseKey] = frozenset(
     {PhraseKey.LOOKUP, PhraseKey.INSURANCE, PhraseKey.WRITE}

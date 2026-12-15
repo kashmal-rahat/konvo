@@ -150,7 +150,9 @@ class CascadeVoicePipeline:
             callbacks=self,
             call_id=call.call_id,
         )
-        self._egress = TaggedEgress(tts, counter=self._counter)
+        self._egress = TaggedEgress(
+            tts, counter=self._counter, cached_audio=self._cached_reply_audio
+        )
         self._live_queue = LiveRequestQueue()
         self._out = _VoiceEventQueue()
         self._timers = CallTimers(
@@ -557,6 +559,15 @@ class CascadeVoicePipeline:
         self._filler_played_this_turn = True
         self._last_filler_text = phrase.text
         self._play_phrase(phrase, is_filler=True)
+
+    def _cached_reply_audio(self, text: str) -> CachedPhrase | None:
+        """Cached audio for a fixed agent reply that must not depend on live TTS (911/988)."""
+        if self._phrase_bank is None:
+            return None
+        phrase = self._phrase_bank.get(PhraseKey.EMERGENCY)
+        if phrase is None or " ".join(text.split()) != phrase.text:
+            return None
+        return phrase
 
     def _play_phrase(self, phrase: CachedPhrase, *, is_filler: bool = False) -> int | None:
         if self._ending:

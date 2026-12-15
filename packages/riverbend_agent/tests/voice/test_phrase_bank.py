@@ -9,7 +9,7 @@ import pytest
 from google.adk.live import AgentSpokenOutput, AudioChunk, EgressEvent, LiveEgress
 from google.genai import types
 
-from riverbend_agent.policy.voice_messages import VOICE_TROUBLE_MESSAGE
+from riverbend_agent.policy.voice_messages import VOICE_EMERGENCY_MESSAGE, VOICE_TROUBLE_MESSAGE
 from riverbend_agent.voice.phrase_bank import (
     DEFAULT_PHRASE_CONCURRENCY,
     PhraseBank,
@@ -499,10 +499,12 @@ async def test_phrase_bank_retains_succeeded_phrases_across_retries() -> None:
         await bank.wait_ready(timeout_seconds=5.0)
     assert bank.is_loaded is False
 
-    # Required phase runs greeting (1 success, cached) and trouble (initial + 1 retry = 2 calls).
+    # Required phase runs greeting and emergency (1 success each, cached) and trouble
+    # (initial + 1 retry = 2 calls).
     assert calls.count(GREETING_TEXT) == 1
+    assert calls.count(VOICE_EMERGENCY_MESSAGE) == 1
     assert calls.count(VOICE_TROUBLE_MESSAGE) == 2
-    assert len(calls) == 3
+    assert len(calls) == 4
     calls.clear()
 
     # Recover trouble: retry synthesizes ONLY trouble (not cached greeting), then optional phrases.
@@ -511,11 +513,13 @@ async def test_phrase_bank_retains_succeeded_phrases_across_retries() -> None:
     await bank.wait_all_loaded(timeout_seconds=5.0)
     assert bool(bank.is_loaded) is True
     assert GREETING_TEXT not in calls
+    assert VOICE_EMERGENCY_MESSAGE not in calls
     assert calls[0] == VOICE_TROUBLE_MESSAGE
     expected_total = sum(len(variants) for variants in PHRASE_TEXTS.values())
-    assert len(calls) == expected_total - 1
+    assert len(calls) == expected_total - 2
     assert bank.get(PhraseKey.GREETING) is not None
     assert bank.get(PhraseKey.TROUBLE) is not None
+    assert bank.get(PhraseKey.EMERGENCY) is not None
     assert bank.get(PhraseKey.STILL_THERE) is not None
     await bank.aclose()
 
@@ -542,7 +546,7 @@ async def test_phrase_bank_ready_before_optional_fillers_finish_and_ordered_synt
         ) -> AsyncGenerator[EgressEvent]:
             full = "".join([chunk async for chunk in text])
             started_order.append(full)
-            if full not in (GREETING_TEXT, VOICE_TROUBLE_MESSAGE):
+            if full not in (GREETING_TEXT, VOICE_TROUBLE_MESSAGE, VOICE_EMERGENCY_MESSAGE):
                 await optional_gate.wait()
             if cancel.is_set():
                 return
@@ -557,6 +561,7 @@ async def test_phrase_bank_ready_before_optional_fillers_finish_and_ordered_synt
         assert bank.is_loaded is True
         assert bank.get(PhraseKey.GREETING) is not None
         assert bank.get(PhraseKey.TROUBLE) is not None
+        assert bank.get(PhraseKey.EMERGENCY) is not None
         assert bank.get(PhraseKey.STILL_THERE) is None
         assert bank.pick(PhraseKey.LOOKUP) is None
 
@@ -582,6 +587,7 @@ async def test_phrase_bank_ready_before_optional_fillers_finish_and_ordered_synt
     expected_order = [
         GREETING_TEXT,
         VOICE_TROUBLE_MESSAGE,
+        VOICE_EMERGENCY_MESSAGE,
         PHRASE_TEXTS[PhraseKey.STILL_THERE][0],
         PHRASE_TEXTS[PhraseKey.GOODBYE_SILENCE][0],
         PHRASE_TEXTS[PhraseKey.SLOW][0],
@@ -612,7 +618,7 @@ async def test_phrase_bank_aclose_during_optional_load_cancels_and_wait_all_retu
             cancel: asyncio.Event,
         ) -> AsyncGenerator[EgressEvent]:
             full = "".join([chunk async for chunk in text])
-            if full in (GREETING_TEXT, VOICE_TROUBLE_MESSAGE):
+            if full in (GREETING_TEXT, VOICE_TROUBLE_MESSAGE, VOICE_EMERGENCY_MESSAGE):
                 pcm = b"\x01\x02" * max(240, len(full) * 24)
                 yield AudioChunk(blob=types.Blob(data=pcm, mime_type="audio/pcm;rate=24000"))
                 yield AgentSpokenOutput(text=full)
