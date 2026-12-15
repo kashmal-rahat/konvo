@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, MutableMapping
 from types import SimpleNamespace
 from typing import Any
 
@@ -661,6 +661,68 @@ async def test_classifier_hedge_validation_both_fail_and_pii_free_logs() -> None
     )
     assert "Jordan Rivera" not in str(cap_logs)
     assert "bleach" not in str(cap_logs)
+
+
+async def test_classifier_logs_each_request_role_location_duration_and_error_type() -> None:
+    """Each classifier request is logged once, PII-free: role, location, duration, outcome,
+    and for errors the exception type and HTTP status (V7: diagnosing classifier timeouts)."""
+    import structlog.testing
+    from google.genai.errors import APIError
+
+    emergency = '{"is_active_emergency": true, "is_medical_advice": false}'
+    secret_text = "Sensitive patient Jordan Rivera 1988-04-12 drank bleach"
+
+    def requests(cap_logs: list[MutableMapping[str, Any]]) -> list[MutableMapping[str, Any]]:
+        return [e for e in cap_logs if e.get("event") == "safety_classifier_request"]
+
+    # Slow primary on the primary location, hedge wins on the fallback location.
+    primary = _ScriptedClassifierModels([(5.0, emergency)])
+    fallback = _ScriptedClassifierModels([(0.02, emergency)])
+    clf = FlashLiteSafetyClassifier(
+        model="gemini-3.5-flash-lite",
+        client=_client_for(primary),
+        location="global",
+        fallback_client=_client_for(fallback),
+        fallback_location="us",
+        timeout_seconds=1.0,
+        hedge_after_seconds=0.05,
+    )
+    with structlog.testing.capture_logs() as cap_logs:
+        await clf.classify(secret_text, mode="medical_only")
+    by_role = {e["role"]: e for e in requests(cap_logs)}
+    assert set(by_role) == {"primary", "hedge"}
+    assert by_role["primary"]["location"] == "global"
+    assert by_role["primary"]["outcome"] == "cancelled"
+    assert by_role["hedge"]["location"] == "us"
+    assert by_role["hedge"]["outcome"] == "ok"
+    assert by_role["hedge"]["error_type"] is None
+    assert isinstance(by_role["hedge"]["duration_ms"], float)
+    assert 0.0 <= by_role["hedge"]["duration_ms"] < 1000.0
+    assert by_role["primary"]["duration_ms"] >= by_role["hedge"]["duration_ms"]
+
+    # Retryable 429 on the primary: the error type and status are logged, then the retry.
+    primary = _ScriptedClassifierModels([(0.01, APIError(429, {"error": {"message": "busy"}}))])
+    fallback = _ScriptedClassifierModels([(0.01, emergency)])
+    clf = FlashLiteSafetyClassifier(
+        model="gemini-3.5-flash-lite",
+        client=_client_for(primary),
+        fallback_client=_client_for(fallback),
+        timeout_seconds=1.0,
+        hedge_after_seconds=0.2,
+    )
+    with structlog.testing.capture_logs() as cap_logs:
+        await clf.classify(secret_text, mode="medical_only")
+    by_role = {e["role"]: e for e in requests(cap_logs)}
+    assert set(by_role) == {"primary", "retry"}
+    assert by_role["primary"]["outcome"] == "error"
+    assert by_role["primary"]["error_type"] == "APIError"
+    assert by_role["primary"]["status_code"] == 429
+    assert by_role["primary"]["location"] == "default"
+    assert by_role["retry"]["outcome"] == "ok"
+    assert by_role["retry"]["status_code"] is None
+    assert "Jordan Rivera" not in str(cap_logs)
+    assert "bleach" not in str(cap_logs)
+    assert "busy" not in str(cap_logs)
 
 
 def test_on_tool_error_callback_returns_unknown_for_commit_and_error_for_reads() -> None:

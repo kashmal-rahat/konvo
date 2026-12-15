@@ -7,8 +7,9 @@ All GCP project IDs, regions, model IDs, and template IDs are strictly parameter
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 from typing import Any, Protocol
 
 import google.auth
@@ -290,6 +291,36 @@ async def _await_first_success(
     raise errors[-1]
 
 
+@contextlib.asynccontextmanager
+async def _logged_request(*, role: str, location: str) -> AsyncIterator[None]:
+    """Log one classifier request PII-free: role, location, duration, outcome, error type and
+    HTTP status (never the text or the error message)."""
+    started = time.perf_counter()
+    outcome = "error"
+    error_type: str | None = None
+    status_code: int | None = None
+    try:
+        yield
+        outcome = "ok"
+    except asyncio.CancelledError:
+        outcome = "cancelled"
+        raise
+    except Exception as exc:
+        error_type = type(exc).__name__
+        status_code = exc.code if isinstance(exc, APIError) else None
+        raise
+    finally:
+        logger.info(
+            "safety_classifier_request",
+            role=role,
+            location=location,
+            duration_ms=round((time.perf_counter() - started) * 1000.0, 1),
+            outcome=outcome,
+            error_type=error_type,
+            status_code=status_code,
+        )
+
+
 def _genai_client(project_id: str | None, location: str | None) -> genai.Client:
     """A genai client on Vertex AI when a project or location is given (ADC credentials)."""
     kwargs: dict[str, Any] = {}
@@ -332,6 +363,7 @@ class FlashLiteSafetyClassifier:
         self._timeout_seconds = timeout_seconds
         self._hedge_after_seconds = hedge_after_seconds
         self._client = client if client is not None else _genai_client(project_id, location)
+        self._location_label = location or "default"
         self._fallback_location = fallback_location
         if fallback_client is not None:
             self._fallback_client = fallback_client
@@ -350,6 +382,32 @@ class FlashLiteSafetyClassifier:
         """Configured hedge delay in seconds before launching a parallel second request."""
         return self._hedge_after_seconds
 
+    async def _request(
+        self, role: str, contents: str, config: types.GenerateContentConfig
+    ) -> ClassifierDecision:
+        """One logged classifier request; the primary uses the primary client, the hedge and
+        the retry use the fallback client."""
+        primary_role = role == "primary"
+        client = self._client if primary_role else self._fallback_client
+        location = (
+            self._location_label
+            if primary_role or self._fallback_client is self._client
+            else (self._fallback_location or self._location_label)
+        )
+        async with _logged_request(role=role, location=location):
+            response = await client.aio.models.generate_content(
+                model=self._model, contents=contents, config=config
+            )
+            raw_text = (response.text or "").strip()
+            if not raw_text:
+                msg = "Safety classifier returned empty text."
+                raise ValueError(msg)
+            parsed = _ClassifierPayload.model_validate_json(raw_text)
+            return ClassifierDecision(
+                is_active_emergency=parsed.is_active_emergency,
+                is_medical_advice=parsed.is_medical_advice,
+            )
+
     async def classify(self, text: str, *, mode: ScreeningMode) -> ClassifierDecision:
         """Classify delimited user text via structured JSON output with hedged/retried backup."""
         system_instruction = (
@@ -366,21 +424,8 @@ class FlashLiteSafetyClassifier:
         )
         delimited = _delimit_user_message(text)
 
-        async def _call_once(client: genai.Client) -> ClassifierDecision:
-            response = await client.aio.models.generate_content(
-                model=self._model,
-                contents=delimited,
-                config=config,
-            )
-            raw_text = (response.text or "").strip()
-            if not raw_text:
-                msg = "Safety classifier returned empty text."
-                raise ValueError(msg)
-            parsed = _ClassifierPayload.model_validate_json(raw_text)
-            return ClassifierDecision(
-                is_active_emergency=parsed.is_active_emergency,
-                is_medical_advice=parsed.is_medical_advice,
-            )
+        def _call_once(role: str) -> Coroutine[Any, Any, ClassifierDecision]:
+            return self._request(role, delimited, config)
 
         tasks: set[asyncio.Task[ClassifierDecision]] = set()
         outcome = "error"
@@ -389,7 +434,7 @@ class FlashLiteSafetyClassifier:
         winner = "none"
         try:
             async with asyncio.timeout(self._timeout_seconds):
-                primary = asyncio.create_task(_call_once(self._client))
+                primary = asyncio.create_task(_call_once("primary"))
                 tasks.add(primary)
                 done, _ = await asyncio.wait({primary}, timeout=self._hedge_after_seconds)
                 if primary in done:
@@ -400,7 +445,7 @@ class FlashLiteSafetyClassifier:
                         return primary.result()
                     if _is_retryable_classifier_error(exc):
                         retried = True
-                        retry_task = asyncio.create_task(_call_once(self._fallback_client))
+                        retry_task = asyncio.create_task(_call_once("retry"))
                         tasks.add(retry_task)
                         result = await retry_task
                         outcome = "ok"
@@ -409,7 +454,7 @@ class FlashLiteSafetyClassifier:
                     raise exc
 
                 hedged = True
-                hedge = asyncio.create_task(_call_once(self._fallback_client))
+                hedge = asyncio.create_task(_call_once("hedge"))
                 tasks.add(hedge)
                 result, winner = await _await_first_success(primary, hedge)
                 outcome = "ok"
