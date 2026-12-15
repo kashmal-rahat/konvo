@@ -70,6 +70,7 @@ Target (ADR-012): end of caller speech to first agent audio **≤ 2.5 s p50 and 
 |---|---|---|---|
 | V6, deployed Cloud Run (successful turns) | p50 2,084 ms, p95 2,644 ms (n=18) | p50 1,919 ms, p95 2,374 ms (n=9) | p50 3,236 ms, p95 3,480 ms (n=8) |
 | V7 voice eval, local laptop to Vertex AI (first full run, `acb57c2`, 96 calls) | p50 4,243 ms, p95 5,691 ms (n=169) | p50 3,007 ms, p95 3,811 ms (n=85) | p50 5,632 ms, p95 7,679 ms (n=85) |
+| V7 voice eval, passing run (`577799a`, 101 calls) | p50 4,118 ms, p95 6,273 ms (n=170) | p50 2,917 ms, p95 3,625 ms (n=98) | p50 4,950 ms, p95 7,524 ms (n=98) |
 | V7 safety cases only, after the cached-emergency fix (`54e2a8d`, 30 calls) | p50 4,149 ms, p95 4,834 ms (n=45) | p50 2,780 ms, p95 2,958 ms (n=5) | p50 6,174 ms, p95 6,279 ms (n=5) |
 
 Both rows measure the same thing: from the end of the caller's speech to the first audio of the reply. **The eval misses the 2.5 s p50 target on direct turns; the target is unchanged.** The two rows are not comparable, for these reasons:
@@ -112,6 +113,7 @@ Owner-run live checks, copied from `docs/PROGRESS.md` (not run again in V7). Eve
 
 ## Known limitations
 
+- **Spelled-out letters (V7 eval).** Speech-to-text often loses or changes letters spoken one at a time: "7, K, Q, 4, M, 2, X, D" became "7K 4M2XD", and "Siobhan, S, I, O, B, H, A, N" became "Shavonne… s i o b h a n". Three effects were seen: the agent once padded a short code with a guessed eighth character (the readback caught it); the identity gate does not accept a name spelled letter by letter, so the spelled name never counts; and a spoken readback cannot confirm spelling, so one booking went under "Shavonne Okafor" for a caller who spelled "Siobhan". The confirmation code is also shown on screen, and the patient can fix a name with the clinic.
 - **TTS capacity (`gemini-3.8-flash-lite-tts`):** `429`s were seen at 15 requests a minute or less from the `PhraseBank` alone. The real limit is unknown and may be shared Vertex capacity (Dynamic Shared Quota) rather than a fixed quota. A failed reply is followed by "Sorry, I'm having trouble. Could you say that again?", never silence. Evals and the demo run at about 4 turns a minute (V6: 0/40 trouble turns at that pace, 11/48 at 11–12 a minute).
 - **Text-model stalls (`gemini-3.5-flash-lite`).** At times the streaming text model returns nothing at all: no first response within the 3 s first-token limit, and none from the fallback within its 6 s limit. The caller then hears "One moment, please." and the apology. In the V7 eval this caused every apology in one safety-only run (17 of 50 caller turns on `54e2a8d`), every text-model request for 14 minutes of the `cdac747` run (21 in a row, just before the machine's credentials expired, so that run is inconclusive) and 11 stalls in the first full run (2.5 turns a minute, 3.5 % trouble turns). The run logs show it is Vertex-side, not the pipeline:
   - the stalls bunch into time windows (for example 18:47–18:51, 19:07–19:13 and 20:05–20:20 PKT on 2026-12-15);
