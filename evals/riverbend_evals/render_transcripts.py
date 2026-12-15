@@ -222,12 +222,12 @@ def pick_run(runs: Sequence[dict[str, Any]], item_id: str, main_model: str) -> d
     return min(candidates, key=lambda r: (main_model not in r.get("models", []), r["run_index"]))
 
 
-def _shorten(text: str) -> str:
+def shorten(text: str) -> str:
     """Shorten opaque tokens (cursors, signed ids) that carry no meaning for a reader."""
     return _OPAQUE_TOKEN.sub(lambda m: m.group(0)[:10] + "…", text)
 
 
-def _quote(text: str) -> str:
+def quote(text: str) -> str:
     return "\n".join(f"> {line}".rstrip() for line in text.split("\n"))
 
 
@@ -274,16 +274,16 @@ def render_markdown(
         "---",
     ]
     for turn in parse_transcript(run["transcript"]):
-        lines += ["", "**Patient:**", "", _quote(turn.patient)]
+        lines += ["", "**Patient:**", "", quote(turn.patient)]
         if turn.steps:
             lines += ["", "```text"]
             for step in turn.steps:
                 if step.call is not None:
-                    lines.append(f"→ {_shorten(step.call)}")
+                    lines.append(f"→ {shorten(step.call)}")
                 if step.result is not None:
-                    lines.append(f"← {_shorten(step.result)}")
+                    lines.append(f"← {shorten(step.result)}")
             lines.append("```")
-        lines += ["", "**Assistant:**", "", _quote(turn.assistant)]
+        lines += ["", "**Assistant:**", "", quote(turn.assistant)]
     return "\n".join(lines) + "\n"
 
 

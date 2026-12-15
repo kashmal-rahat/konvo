@@ -1,4 +1,4 @@
-.PHONY: setup up down lint typecheck security test test-e2e evals evals-smoke evals-calibrate evals-rejudge evals-voice transcripts clean
+.PHONY: setup up down lint typecheck security test test-e2e evals evals-smoke evals-calibrate evals-rejudge evals-voice transcripts transcripts-voice clean
 
 setup:
 	uv sync --locked
@@ -115,6 +115,10 @@ evals-voice:
 # Render transcripts/ from the committed live eval results (no model calls).
 transcripts:
 	PYTHONPATH=evals uv run python -m riverbend_evals.render_transcripts
+
+# Render transcripts/voice/ from the committed voice eval results (no model calls).
+transcripts-voice:
+	PYTHONPATH=evals uv run python -m riverbend_evals.voice.transcripts
 
 clean:
 	rm -rf .pytest_cache .mypy_cache .ruff_cache .coverage htmlcov web/chat-widget/dist web/chat-widget/playwright-report
