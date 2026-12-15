@@ -490,6 +490,31 @@ async def test_classifier_both_slow_respects_budget_and_policy_fail_open_and_clo
     assert models_tier2.cancelled_calls == 2
 
 
+def test_genai_client_uses_vertex_only_when_a_project_or_location_is_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The classifier's client is on Vertex AI whenever a project or a location is set."""
+    from riverbend_agent.client import screening as screening_module
+
+    seen: list[dict[str, object]] = []
+
+    def fake_client(**kwargs: object) -> object:
+        seen.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(genai, "Client", fake_client)
+    screening_module._genai_client("proj-example", "us")
+    screening_module._genai_client("proj-example", None)
+    screening_module._genai_client(None, "us")
+    screening_module._genai_client(None, None)
+    assert seen == [
+        {"project": "proj-example", "location": "us", "vertexai": True},
+        {"project": "proj-example", "vertexai": True},
+        {"location": "us", "vertexai": True},
+        {},
+    ]
+
+
 def _client_for(models: _ScriptedClassifierModels) -> genai.Client:
     return SimpleNamespace(aio=SimpleNamespace(models=models))  # type: ignore[return-value]
 
