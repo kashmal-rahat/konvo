@@ -28,6 +28,7 @@ from riverbend_agent.policy.screening import (
     NoopModelArmorScreener,
     NoopSafetyClassifier,
     SafetyClassifier,
+    ScreeningResult,
 )
 from riverbend_agent.policy.voice_messages import (
     VOICE_EMERGENCY_MESSAGE,
@@ -1405,5 +1406,215 @@ async def test_closing_generator_across_all_remaining_await_points() -> None:
         model_cancelled=res_cancelled,
     )
     await scr_5.aclose()
+    await asyncio.sleep(0.01)
+    assert set(asyncio.all_tasks()) - baseline == set()
+
+
+async def test_deadline_before_screening_emergency_verdict_speaks_emergency() -> None:
+    """When hard deadline passes before screening, an emergency verdict still speaks 911/988."""
+    import structlog
+
+    screen_gate = asyncio.Event()
+    classifier = ConfigurableClassifier(
+        by_substring={
+            "chest pain": ClassifierDecision(is_active_emergency=True, is_medical_advice=False)
+        },
+        gate=screen_gate,
+    )
+    inner = ScriptedLlm(
+        model="fake-voice",
+        steps=[lambda _r, _t: text_response("Should never be spoken.", partial=False)],
+    )
+    cfg = _settings(
+        screening_timeout_seconds=0.5,
+        screening_hedge_after_seconds=0.2,
+        voice_first_token_timeout_seconds=0.04,
+        voice_fallback_first_token_timeout_seconds=0.2,
+        voice_reply_deadline_seconds=0.6,
+        turn_timeout_seconds=0.08,
+    )
+    gate, _turn, hooks, screener = _make_gate(inner, settings=cfg, classifier=classifier)
+
+    with structlog.testing.capture_logs() as logs:
+        task = asyncio.create_task(_collect(gate, _req([_user("I have chest pain")])))
+        await asyncio.wait_for(classifier.started.wait(), timeout=2.0)
+        # Wait past turn_timeout_seconds (0.08 s) while screening is still pending (< 0.5 s).
+        await asyncio.sleep(0.12)
+        assert not task.done()
+        screen_gate.set()
+        out = await asyncio.wait_for(task, timeout=2.0)
+
+    assert _joined_text(out) == VOICE_EMERGENCY_MESSAGE
+    assert "Should never be spoken." not in _joined_text(out)
+    assert hooks.slow_reply_count == 1
+    emergency_logs = [e for e in logs if e.get("event") == "agent_emergency_short_circuit"]
+    assert len(emergency_logs) == 1
+    assert emergency_logs[0]["fail_closed"] is False
+    await screener.aclose()
+
+
+async def test_deadline_before_screening_allow_verdict_speaks_apology_and_fails_turn() -> None:
+    """When hard deadline passes before screening, a later allow verdict still speaks apology."""
+    screen_gate = asyncio.Event()
+    classifier = ConfigurableClassifier(gate=screen_gate)
+    inner = ScriptedLlm(
+        model="fake-voice",
+        steps=[lambda _r, _t: text_response("Should never be spoken.", partial=False)],
+    )
+    cfg = _settings(
+        screening_timeout_seconds=0.5,
+        screening_hedge_after_seconds=0.2,
+        voice_first_token_timeout_seconds=0.04,
+        voice_fallback_first_token_timeout_seconds=0.2,
+        voice_reply_deadline_seconds=0.6,
+        turn_timeout_seconds=0.08,
+    )
+    turn = VoiceTurnState()
+    turn.session_state = {}
+    turn.offer_readback(ReadbackKind.ACTION, "pa-1", "Booking readback.", 1, PendingActionType.BOOK)
+    turn.mark_played(1)
+    gate, turn, hooks, screener = _make_gate(inner, settings=cfg, turn=turn, classifier=classifier)
+
+    task = asyncio.create_task(_collect(gate, _req([_user("yes")])))
+    await asyncio.wait_for(classifier.started.wait(), timeout=2.0)
+    await asyncio.sleep(0.12)
+    assert not task.done()
+    screen_gate.set()
+    out = await asyncio.wait_for(task, timeout=2.0)
+
+    assert _joined_text(out) == VOICE_TROUBLE_MESSAGE
+    assert "Should never be spoken." not in _joined_text(out)
+    assert hooks.slow_reply_count == 1
+    # D10 fail_turn(spoke=False) restored readback with reask_used=True: plain yes confirms.
+    verdict = turn.begin_turn("yes", is_new=True)
+    assert verdict.value == "continue"
+    assert turn.readback_status(ReadbackKind.ACTION, "pa-1").value == "confirmed"
+    await screener.aclose()
+
+
+async def test_deadline_before_screening_ambiguous_symptom_hang_fails_closed() -> None:
+    """Ambiguous symptom with hung classifier past budget fails closed to 911 after deadline."""
+    import structlog
+
+    screen_gate = asyncio.Event()  # Never set -> classifier hangs past screening budget.
+    classifier = ConfigurableClassifier(gate=screen_gate)
+    inner = ScriptedLlm(
+        model="fake-voice",
+        steps=[lambda _r, _t: text_response("Should never be spoken.", partial=False)],
+    )
+    cfg = _settings(
+        screening_timeout_seconds=0.15,
+        screening_hedge_after_seconds=0.05,
+        voice_first_token_timeout_seconds=0.03,
+        voice_fallback_first_token_timeout_seconds=0.1,
+        voice_reply_deadline_seconds=0.3,
+        turn_timeout_seconds=0.06,
+    )
+    gate, _turn, hooks, screener = _make_gate(inner, settings=cfg, classifier=classifier)
+
+    with structlog.testing.capture_logs() as logs:
+        out = await asyncio.wait_for(
+            _collect(gate, _req([_user("I have chest pain and dizziness")])),
+            timeout=2.0,
+        )
+
+    assert _joined_text(out) == VOICE_EMERGENCY_MESSAGE
+    assert "Should never be spoken." not in _joined_text(out)
+    assert hooks.slow_reply_count == 1
+    emergency_logs = [e for e in logs if e.get("event") == "agent_emergency_short_circuit"]
+    assert len(emergency_logs) == 1
+    assert emergency_logs[0]["fail_closed"] is True
+    await screener.aclose()
+
+
+async def test_deadline_before_screening_bounded_wait_exhaustion_fails_closed() -> None:
+    """If the post-deadline bounded wait itself expires, fail closed and warn with zero text."""
+    import structlog
+
+    class _HangingScreener(VoiceTurnScreener):
+        async def screen(self, text: str) -> ScreeningResult:
+            _ = text
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    cfg = _settings(
+        screening_timeout_seconds=0.05,
+        screening_hedge_after_seconds=0.02,
+        voice_first_token_timeout_seconds=0.02,
+        voice_fallback_first_token_timeout_seconds=0.08,
+        voice_reply_deadline_seconds=0.1,
+        turn_timeout_seconds=0.03,
+    )
+    turn = VoiceTurnState()
+    turn.session_state = {}
+    hooks = RecordingVoiceHooks()
+    clock = FixedClock(FROZEN_NOW)
+    screener = _HangingScreener(
+        classifier=NoopSafetyClassifier(),
+        model_armor=NoopModelArmorScreener(),
+        budget_seconds=cfg.screening_timeout_seconds,
+    )
+    provider = InstructionProvider(
+        channel=Channel.VOICE,
+        clock=clock,
+        time_zone=cfg.clinic_time_zone,
+        booking_horizon_days=cfg.max_booking_horizon_days,
+    )
+    inner = ScriptedLlm(
+        model="fake-voice",
+        steps=[lambda _r, _t: text_response("Should never be spoken.", partial=False)],
+    )
+    gate = VoiceTurnGate(
+        inner=inner,
+        settings=cfg,
+        turn=turn,
+        hooks=hooks,
+        screener=screener,
+        instruction_provider=provider,
+        clock=clock,
+    )
+    secret_phrase = "unique caller symptom text"
+    with structlog.testing.capture_logs() as logs:
+        out = await asyncio.wait_for(_collect(gate, _req([_user(secret_phrase)])), timeout=2.0)
+
+    assert _joined_text(out) == VOICE_EMERGENCY_MESSAGE
+    assert "Should never be spoken." not in _joined_text(out)
+    warn_logs = [e for e in logs if e.get("event") == "voice_gate_screening_deadline_exceeded"]
+    assert len(warn_logs) == 1
+    assert warn_logs[0].get("log_level") == "warning"
+    assert secret_phrase not in str(logs)
+    await screener.aclose()
+
+
+async def test_closing_generator_during_post_deadline_screening_leaves_no_tasks() -> None:
+    """Closing the generator while waiting post-deadline for screening leaks zero tasks."""
+    baseline = set(asyncio.all_tasks())
+    screen_gate = asyncio.Event()
+    classifier = ConfigurableClassifier(gate=screen_gate)
+    inner = ScriptedLlm(
+        model="fake-voice",
+        steps=[lambda _r, _t: text_response("Should never be spoken.", partial=False)],
+    )
+    cfg = _settings(
+        screening_timeout_seconds=1.0,
+        screening_hedge_after_seconds=0.4,
+        voice_first_token_timeout_seconds=0.02,
+        voice_fallback_first_token_timeout_seconds=0.2,
+        voice_reply_deadline_seconds=1.2,
+        turn_timeout_seconds=0.05,
+    )
+    gate, _turn, _hooks, screener = _make_gate(inner, settings=cfg, classifier=classifier)
+
+    gen = gate.generate_content_async(_req([_user("I have chest pain")]), stream=True)
+    next_task = asyncio.create_task(anext(gen))
+    await asyncio.wait_for(classifier.started.wait(), timeout=2.0)
+    await asyncio.sleep(0.08)  # Past turn_timeout_seconds=0.05, now in post-deadline wait.
+    assert not next_task.done()
+
+    next_task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await next_task
+    await gen.aclose()
+    await screener.aclose()
     await asyncio.sleep(0.01)
     assert set(asyncio.all_tasks()) - baseline == set()
