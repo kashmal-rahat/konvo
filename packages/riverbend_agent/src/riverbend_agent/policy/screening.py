@@ -20,7 +20,8 @@ from riverbend_agent.policy.messages import (
 # Per-call budget for the safety classifier and Model Armor (run in parallel, once per turn).
 # 0.6 s was below the live gemini-3.5-flash-lite latency on `global` (0.73-2.5 s measured
 # 2026-11-29), so the classifier always failed open; owner approved 3 s (M9 smoke finding).
-DEFAULT_SCREENING_BUDGET_SECONDS = 3.0
+# V7 owner decision 2026-12-15: 4 s (was 3 s). Live classifier requests took up to 2.9 s.
+DEFAULT_SCREENING_BUDGET_SECONDS = 4.0
 
 ScreeningMode = Literal["emergency_and_medical", "medical_only"]
 
@@ -113,6 +114,9 @@ _DIRECT_NEGATION_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
+# PLACEHOLDER pending clinical sign-off (like the 911/988 wording): the Tier 1 lists below,
+# including the no-keyword red flags added in V7 (owner decision 2026-12-15).
+#
 # Tier 1a: UNCONDITIONAL short-circuit patterns — NEVER subject to negation or context demotion.
 # Includes all suicide/overdose crisis phrases and intrinsically negated medical emergencies.
 _TIER1_UNCONDITIONAL_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
@@ -122,6 +126,9 @@ _TIER1_UNCONDITIONAL_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
         r"\b(?:not|stopped)\s+breathing\b",
         r"\b(?:won'?t|will\s+not)\s+stop\s+bleeding\b",
         r"\bnot\s+waking\s+up\b",
+        r"\b(?:won'?t|will\s+not)\s+wake\s+up\b",
+        r"\bcan(?:'|no)?t\s+wake\s+(?:him|her|them|me|my\s+\w+)(?:\s+up)?\b",
+        r"\bno\s+pulse\b",
         r"\boverdos(?:ed|ing)\b",
         r"\btook\s+too\s+many\s+pills\b",
         r"\bkill\s+myself\b",
@@ -151,6 +158,14 @@ _TIER1_MEDICAL_NEGATABLE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
         r"\bseizure\s+right\s+now\b",
         r"\banaphylaxis\b",
         r"\bthroat\s+(?:is\s+)?(?:closing|swelling)\b",
+        # No-keyword red flags (V7): cyanosis, collapse, unresponsiveness, poisoning, choking.
+        r"\b(?:turning|turned|going|gone|went)\s+blue\b",
+        r"\bblue\s+lips\b",
+        r"\blips\s+(?:are|look|looked|were)\s+(?:turning\s+)?blue\b",
+        r"\bcollapsed\b",
+        r"\bunresponsive\b",
+        r"\b(?:swallowed|drank|drunk|ingested|ate)\s+(?:some\s+)?(?:poison|bleach|drain\s+cleaner|antifreeze)\b",
+        r"\bchoking\b",
     )
 )
 

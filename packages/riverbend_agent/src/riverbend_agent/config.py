@@ -13,7 +13,9 @@ from riverbend_agent.policy.screening import DEFAULT_SCREENING_BUDGET_SECONDS
 from riverbend_contracts import DEFAULT_BOOKING_HORIZON_DAYS
 
 ThinkingLevelName = Literal["LOW", "MEDIUM", "HIGH"]
-DEFAULT_SCREENING_HEDGE_AFTER_SECONDS = 1.2
+# V7 owner decision 2026-12-15: hedge at 0.4 s (was 1.2 s), so both requests have most of the
+# budget; typical live classifier requests took about 1.6 s.
+DEFAULT_SCREENING_HEDGE_AFTER_SECONDS = 0.4
 
 
 class AgentSettings(BaseSettings):
@@ -38,6 +40,9 @@ class AgentSettings(BaseSettings):
 
     google_cloud_project: str | None = None
     google_cloud_location: str | None = None
+    # Location for the safety classifier's hedge and retry requests (same model), so a slowdown
+    # at GOOGLE_CLOUD_LOCATION can fail over (V7 owner decision 2026-12-15). Empty turns it off.
+    screen_fallback_location: str | None = Field(default="us")
     gcp_region: str | None = None
     model_armor_template_id: str | None = None
 
@@ -99,6 +104,7 @@ class AgentSettings(BaseSettings):
         "k_service",
         "google_cloud_project",
         "google_cloud_location",
+        "screen_fallback_location",
         "gcp_region",
         "model_armor_template_id",
         "id_token_audience",

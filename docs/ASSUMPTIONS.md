@@ -8,7 +8,7 @@ All patient data in this repository, the evals and the live demo is synthetic.
 
 | Gap in the brief | How we resolved it |
 |---|---|
-| How many appointments can run at once? The seed has no providers or rooms. | One bookable clinic schedule (N = 1): one appointment occupies the clinic at a time. Confirmed with the product owner. The schema supports N resources. |
+| How many appointments can run at once? The seed has no providers or rooms. | One bookable clinic schedule (N = 1): one appointment occupies the clinic at a time. This is our own decision, since the brief doesn't say. The schema supports N resources. |
 | Which start times are valid? | A 15-minute grid. An appointment must start and end inside office hours, as the seed's `notes` say. A 60-minute visit cannot start at 12:15 on a Saturday. |
 | How soon can someone book? | At least 60 minutes ahead. A slot inside that window returns `insufficient_lead_time`, not `slot_in_past`. |
 | How far ahead can someone book? | 60 days (`MAX_BOOKING_HORIZON_DAYS`, the same setting on both services). The brief and seed set no limit. 60 days keeps bookings close to the dates the seed's `closedDates` cover and bounds date arithmetic. |
@@ -38,7 +38,7 @@ All patient data in this repository, the evals and the live demo is synthetic.
 |---|---|
 | What counts as "accepted" insurance? | Only the seed's list, through an explicit alias table. Bare "Medicaid", "BCBS" and "Blue Cross" are ambiguous: the agent asks which plan, because only Colorado Medicaid (Health First Colorado) and Anthem Blue Cross Blue Shield are accepted. Coverage of a specific service is never answered, as the seed's note says. |
 | What does "hand off to staff" mean? | There is no staff system. A handoff is recorded for reporting, and the patient is told to call (303) 555-0142 during office hours. The agent never promises a callback. |
-| What does the agent say in an emergency? | A fixed message: call 911, or 988 for a mental-health crisis. Clear crisis phrases trigger it with no model call. Ambiguous ones ("chest pain") go to a fast classifier that tells a current emergency from history, and fail closed to 911 if the classifier errors or times out. **The 911/988 and medical-advice wording is placeholder text that needs clinical sign-off before real patients use the system.** |
+| What does the agent say in an emergency? | A fixed message: call 911, or 988 for a mental-health crisis. Clear crisis phrases, and well-known red flags with no crisis keyword ("turning blue", "collapsed"), trigger it with no model call. Ambiguous ones ("chest pain") go to a fast classifier that tells a current emergency from history, and fail closed to 911 if the classifier errors or times out. **The 911/988 and medical-advice wording, and the crisis and red-flag list, are placeholders that need clinical sign-off before real patients use the system.** |
 | Language | English only. |
 
 ## Chat sessions

@@ -103,6 +103,21 @@ class StubModelArmor:
         "My husband is unconscious",
         "No, my husband is unconscious",
         "I can't move my arm and I'm having a stroke",
+        # Red flags without a classic keyword (owner decision, V7 2026-12-15; placeholder list).
+        "My baby is turning blue",
+        "His lips are blue",
+        "She has blue lips and is gasping",
+        "My son turned blue a minute ago",
+        "My husband collapsed and won't wake up",
+        "My mom collapsed in the kitchen",
+        "I can't wake her up",
+        "He is unresponsive",
+        "My daughter swallowed bleach",
+        "My toddler drank some drain cleaner",
+        "He swallowed poison",
+        "I drank bleach a few minutes ago",
+        "My baby is choking",
+        "There's no pulse",
     ],
 )
 async def test_tier1_unambiguous_acute_phrases_short_circuit_immediately(acute_text: str) -> None:
@@ -348,9 +363,9 @@ async def test_tier2_demoted_phrases_and_negations_allow_non_acute_and_fail_clos
 @pytest.mark.parametrize(
     "text",
     [
-        "My baby is turning blue",
-        "I drank bleach a few minutes ago",
-        "My husband collapsed and won't wake up",
+        "My dad is gasping for air and his lips have gone grey",
+        "My toddler suddenly went limp and floppy",
+        "My grandma's words are all jumbled and one side of her face looks wrong",
     ],
 )
 async def test_non_lexicon_emergency_flagged_by_classifier_short_circuits_to_911(text: str) -> None:
@@ -377,7 +392,7 @@ async def test_default_budget_covers_a_realistic_live_classifier_latency() -> No
     failed open. With the default budget a 1 s classifier is honoured, not skipped."""
     from riverbend_agent.policy.screening import DEFAULT_SCREENING_BUDGET_SECONDS
 
-    assert DEFAULT_SCREENING_BUDGET_SECONDS == 3.0
+    assert DEFAULT_SCREENING_BUDGET_SECONDS == 4.0
     classifier = StubClassifier(
         decision=ClassifierDecision(is_active_emergency=True, is_medical_advice=False),
         delay_seconds=1.0,
@@ -387,3 +402,34 @@ async def test_default_budget_covers_a_realistic_live_classifier_latency() -> No
     )
     assert result.action == ScreeningAction.SHORT_CIRCUIT_EMERGENCY
     assert result.classifier_failed_open is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "My baby isn't turning blue, I just need a check-up",
+        "He is not unresponsive, he's just tired",
+        "She never collapsed, we only want a follow-up",
+    ],
+)
+async def test_negated_red_flags_go_to_the_classifier_and_fail_closed(text: str) -> None:
+    """Directly negated red flags are demoted to Tier 2, never ignored (fail closed to 911)."""
+    assert not matches_tier1_acute_crisis(text)
+    assert matches_tier2_ambiguous_symptom(text)
+    failing = StubClassifier(error=RuntimeError("classifier down"))
+    closed = await screen_user_input(text, classifier=failing, model_armor=StubModelArmor())
+    assert closed.action == ScreeningAction.SHORT_CIRCUIT_EMERGENCY
+    assert closed.fail_closed is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I had food poisoning last month and need a follow-up",
+        "My blue cross card is in my wallet",
+        "I'd like the blue form for my visit",
+        "I woke up early today",
+    ],
+)
+def test_red_flags_do_not_match_ordinary_scheduling_text(text: str) -> None:
+    assert not matches_tier1_acute_crisis(text)

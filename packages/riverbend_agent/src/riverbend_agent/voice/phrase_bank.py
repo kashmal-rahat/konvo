@@ -31,7 +31,7 @@ _BYTES_PER_SAMPLE = 2
 
 
 class VoiceUnavailableError(RuntimeError):
-    """Raised when required voice phrases (greeting or trouble) could not be prepared."""
+    """Raised when required voice phrases (greeting, trouble, emergency) could not be prepared."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +99,7 @@ class _RequestPacer:
 _REQUIRED_PHRASE_ORDER: tuple[PhraseKey, ...] = (
     PhraseKey.GREETING,
     PhraseKey.TROUBLE,
+    PhraseKey.EMERGENCY,
 )
 _LIFECYCLE_PHRASE_ORDER: tuple[PhraseKey, ...] = (
     PhraseKey.STILL_THERE,
@@ -115,7 +116,7 @@ _FILLER_PHRASE_ORDER: tuple[PhraseKey, ...] = (
 
 
 def _ordered_required_work() -> list[tuple[PhraseKey, str]]:
-    """Return required phrases (greeting, trouble) in synthesis priority order."""
+    """Return required phrases (greeting, trouble, emergency) in synthesis priority order."""
     return [(key, text) for key in _REQUIRED_PHRASE_ORDER for text in PHRASE_TEXTS[key]]
 
 
@@ -405,7 +406,7 @@ class PhraseBank:
             sleep_fn=self._sleep,
         )
 
-        # Phase 1: Required phrases (greeting, trouble) — mark ready as soon as both are cached.
+        # Phase 1: Required phrases (greeting, trouble, emergency) — ready once all are cached.
         pending_required = [item for item in _ordered_required_work() if item not in self._cached]
         await asyncio.gather(
             *(

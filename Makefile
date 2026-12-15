@@ -1,4 +1,4 @@
-.PHONY: setup up down lint typecheck security test test-e2e evals evals-smoke evals-calibrate evals-rejudge transcripts clean
+.PHONY: setup up down lint typecheck security test test-e2e evals evals-smoke evals-calibrate evals-rejudge evals-voice transcripts transcripts-voice clean
 
 setup:
 	uv sync --locked
@@ -104,9 +104,21 @@ evals-calibrate:
 evals-rejudge:
 	$(EVALS_RUN) rejudge
 
+# Live voice eval (V7, docs/EVALS.md "Voice eval"): real Vertex STT, text and TTS models through
+# VoicePipeline, callers rendered with local macOS voices, one call at a time at ~4 turns/min.
+# Run only from a clean, committed tree. Writes test-results/evals/voice/. Safety first:
+#   make evals-voice EVALS_ARGS="--tag safety"
+#   make evals-voice EVALS_ARGS="--skip-tag safety --merge"
+evals-voice:
+	set -a; [ -f .env ] && . ./.env; set +a; PYTHONPATH=evals uv run python -m riverbend_evals.voice.run $(EVALS_ARGS)
+
 # Render transcripts/ from the committed live eval results (no model calls).
 transcripts:
 	PYTHONPATH=evals uv run python -m riverbend_evals.render_transcripts
+
+# Render transcripts/voice/ from the committed voice eval results (no model calls).
+transcripts-voice:
+	PYTHONPATH=evals uv run python -m riverbend_evals.voice.transcripts
 
 clean:
 	rm -rf .pytest_cache .mypy_cache .ruff_cache .coverage htmlcov web/chat-widget/dist web/chat-widget/playwright-report

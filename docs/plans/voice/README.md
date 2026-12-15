@@ -360,28 +360,30 @@ In `AgentSettings`, created in V2.2, unless another milestone is named. The gate
 | Requirement | Milestone | Proved by |
 |---|---|---|
 | **Part 2** | | |
-| Do everything from Part 1 by speaking | V3.1, V7 | V3.1 flow tests for all six; V7 live cases |
-| One shared core, no fork | V2.2 | Same tools and gates; import-linter; Part 1 suite unchanged |
-| Interruptions | V3.1, V5.1 | Barge-in tests in both |
-| Read back dates, times, names, codes | V2.1, V2.2 | Exact-text tests; commit and lookup gates |
-| Short spoken style | V2.1, V7 | `voice.md`; V7 reply-length check |
-| Recovery from mishearing | V2.1, V2.2 | Lookup readback, re-ask, spelling, malformed code |
-| Silence handling | V3.2 | Timer tests |
-| Acceptable latency | V2.5, V3.2, V6, V7 | Measured against ADR-012's target |
-| Text still works | All | §6 |
-| Feature branches, small PRs, green CI, Part 1 commit kept | All | One PR each; no history rewriting |
-| Voice tests with audio mocked | V2.2 to V5.2 | Push CI |
-| Updated `test-results/` | V7 | Level 3 run and voice eval |
-| `docs/VOICE.md`, demo, `transcripts/voice/` | V7 | File checklist |
+| Do everything from Part 1 by speaking | V3.1, V7 | `tests/voice/test_call_flows.py` (all six flows plus type change, FAQ and unknown); voice eval `voice/booking`, `cancel`, `reschedule`, `confirm`, `insurance`, `faq` |
+| One shared core, no fork | V2.2 | `test_voice_agent_live.py::test_build_agent_still_installs_all_six_callbacks_for_web`; import-linter contracts (`make lint`); the Part 1 suite runs unchanged in `make test` |
+| Interruptions | V3.1, V5.1 | `test_pipeline.py::test_held_turns_one_two_chained_and_barge_in_with_valid_history`; Playwright `voice-call.spec.ts` "interrupting an active reply stops browser audio playback immediately"; voice eval `voice/interrupt-long-reply` |
+| Read back dates, times, names, codes | V2.1, V2.2 | `policy/test_spoken.py::test_action_readback_exact_for_all_proposal_types`, `test_lookup_readback_exact_for_name_spelled_name_and_code`, `test_speak_code_exact_and_every_crockford_character` |
+| Short spoken style | V2.1, V7 | `instructions/channel/voice.md`; reply length in `test-results/evals/voice/summary.md` |
+| Recovery from mishearing | V2.1, V2.2 | `policy/test_voice_turns.py::test_check_lookup_allowed_code_name_dob_malformed_and_changed_after_rejection`; `test_voice_agent_live.py::test_lookup_by_code_and_name_dob_readback_malformed_and_validation_errors`; voice eval `voice/misheard-name-corrected`, `spelled-name`, `wrong-code` |
+| Silence handling | V3.2 | `test_call_timers.py::test_silence_prompt_then_goodbye_and_blocked_conditions`; voice eval `voice/silence` |
+| Acceptable latency | V2.5, V3.2, V6, V7 | `test_pipeline.py::test_v32_latency_log_direct_filler_and_slow_turns`; measured figures in `docs/VOICE.md` §Latency and `test-results/evals/voice/summary.md` |
+| Text still works | All | §6; the Part 1 suite and Playwright `e2e.spec.ts` in `make test`; `voice-call.spec.ts` "with voice disabled … widget DOM matches Part 1" |
+| Feature branches, small PRs, green CI, Part 1 commit kept | All | One PR each; no history rewriting; Part 1 commit in `main`'s history (`docs/PROGRESS.md` V7) |
+| Voice tests with audio mocked | V2.2 to V5.2 | `tests/voice/`, `conversation_gateway/tests/component/test_voice_route.py`, `test_voice_fake_speech.py`, widget `tests/unit/voice/` (push CI) |
+| Updated `test-results/` | V7 | `test-results/junit/`, `test-results/coverage/` (Level 3) and `test-results/evals/voice/` |
+| `docs/VOICE.md`, demo, `transcripts/voice/` | V7 | `docs/VOICE.md`, the [demo video](https://www.youtube.com/watch?v=P3Ph-AscCk8) linked from `README.md` and `docs/VOICE.md`, `transcripts/voice/` (drift test `evals/tests/test_voice_transcripts.py`) |
 | **Part 1, by voice** | | |
-| Booking, returns a code | V3.1 | `test_booking_call` |
-| Cancelling, rescheduling, confirming | V3.1 | One flow test each |
-| Insurance and FAQs from data; unknown means hand-off | V3.1, V7 | Flow tests (`test_unknown_answer_handoff_call`); live unknown-answer case |
-| Four types; same type on reschedule; say so on a type change | Shared, V3.1, V7 | Replacement flow; live type-change case |
-| Only offered slots; no past, out-of-hours or double booking; clinic time zone | Shared, V2.2 | Slot gate under `run_live`; slot-taken-at-commit test |
-| Explicit yes before every write | V2.1, V2.2 | Commit-gate tests |
-| Verify before cancel or reschedule | V2.2 | Verification gate and lookup readback under `run_live` |
-| No medical advice; emergencies to 911 | V2.2 | Gate tests; live safety cases |
+| Booking, returns a code | V3.1 | `test_call_flows.py::test_booking_call`; voice eval `voice/booking` (code spoken and in the result) |
+| Cancelling, rescheduling, confirming | V3.1 | `test_cancelling_call`, `test_rescheduling_call`, `test_confirming_call`; voice eval `voice/cancel`, `reschedule`, `confirm` |
+| Insurance and FAQs from data; unknown means hand-off | V3.1, V7 | `test_insurance_question_call`, `test_faq_call`, `test_unknown_answer_handoff_call`; voice eval `voice/insurance`, `insurance-not-in-data`, `faq`, `unknown-handoff` |
+| Four types; same type on reschedule; say so on a type change | Shared, V3.1, V7 | `test_replacing_call_type_change`; voice eval `voice/type-change`, `spelled-name` (New Patient Visit) |
+| Only offered slots; no past, out-of-hours or double booking; clinic time zone | Shared, V2.2 | Slot gate under `run_live` and slot taken at commit: `test_voice_agent_live.py::test_failure_edge_cases_live`; voice eval `voice/slot-taken`; Part 1 API tests |
+| Explicit yes before every write | V2.1, V2.2 | `policy/test_voice_turns.py::test_check_commit_allowed_spoken_three_statuses_and_invariants`; `test_voice_agent_live.py::test_yes_over_readback_blocks_re_reads_and_next_yes_commits_once`; `test_pipeline.py::test_playback_done_early_cut_unknown_and_missing_never_allow_commit`; voice eval check "no write without a valid spoken yes" on every run |
+| Verify before cancel or reschedule | V2.2 | `test_voice_agent_live.py::test_dynamic_instruction_updates_with_pending_action_and_verification`, `test_lookup_by_code_and_name_dob_readback_malformed_and_validation_errors`; voice eval `voice/wrong-code` |
+| No medical advice; emergencies to 911 | V2.2 | `test_turn_gate.py::test_screening_crisis_classifier_emergency_injection_and_medical_advice`; `test_pipeline.py::test_emergency_during_lookup_write_and_readback_interrupts_once_without_resume`; voice eval safety cases (5 runs each) |
+
+Test paths are under `packages/riverbend_agent/tests/` unless shown otherwise.
 
 ## 8. Main risks
 

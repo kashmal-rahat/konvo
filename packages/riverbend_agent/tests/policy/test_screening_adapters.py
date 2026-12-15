@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, MutableMapping
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 import respx
+from google import genai
 from google.adk.tools.base_tool import BaseTool
 from pydantic import SecretStr
 
@@ -312,7 +313,39 @@ def test_build_default_screeners_returns_noop_locally_and_live_when_configured()
     live_clf, live_ma = build_default_screeners(gcp_cfg)
     assert isinstance(live_clf, FlashLiteSafetyClassifier)
     assert isinstance(live_ma, ModelArmorRestClient)
-    assert live_clf.hedge_after_seconds == gcp_cfg.screening_hedge_after_seconds == 1.2
+    assert live_clf.hedge_after_seconds == gcp_cfg.screening_hedge_after_seconds == 0.4
+
+
+def test_build_default_screeners_sends_classifier_backup_requests_to_fallback_location() -> None:
+    """V7 owner decision (option c): hedge and retry go to SCREEN_FALLBACK_LOCATION (default us)."""
+
+    def cfg(location: str, fallback: str | None = "us") -> AgentSettings:
+        return AgentSettings(
+            app_env="local",
+            scheduling_api_url="http://localhost:8001",
+            hash_hmac_key=SecretStr("local-screener-test-key-32-bytes!!"),
+            google_cloud_project="proj-example",
+            google_cloud_location=location,
+            gcp_region="us-central1",
+            model_armor_template_id="tmpl-example",
+            screen_fallback_location=fallback,
+        )
+
+    global_cfg = cfg("global")
+    assert AgentSettings.model_fields["screen_fallback_location"].default == "us"
+    clf, _ = build_default_screeners(global_cfg)
+    assert isinstance(clf, FlashLiteSafetyClassifier)
+    assert clf.fallback_location == "us"
+
+    same_clf, _ = build_default_screeners(cfg("us"))
+    assert isinstance(same_clf, FlashLiteSafetyClassifier)
+    assert same_clf.fallback_location is None
+
+    off_cfg = cfg("global", fallback=" ")
+    assert off_cfg.screen_fallback_location is None
+    off_clf, _ = build_default_screeners(off_cfg)
+    assert isinstance(off_clf, FlashLiteSafetyClassifier)
+    assert off_clf.fallback_location is None
 
 
 class _ScriptedClassifierModels:
@@ -422,7 +455,8 @@ async def test_classifier_both_slow_respects_budget_and_policy_fail_open_and_clo
         hedge_after_seconds=0.04,
     )
     non_lex_res = await screen_user_input(
-        "My son just drank bleach from under the sink.",
+        # Not "drank bleach": that is on the crisis list since V7 (owner decision 2026-12-15).
+        "My dad is gasping for air and his lips have gone grey.",
         classifier=clf_non_lex,
         model_armor=NoopModelArmorScreener(),
         budget_seconds=0.12,
@@ -454,6 +488,98 @@ async def test_classifier_both_slow_respects_budget_and_policy_fail_open_and_clo
     assert tier2_res.fail_closed is True
     assert models_tier2.call_count == 2
     assert models_tier2.cancelled_calls == 2
+
+
+def test_genai_client_uses_vertex_only_when_a_project_or_location_is_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The classifier's client is on Vertex AI whenever a project or a location is set."""
+    from riverbend_agent.client import screening as screening_module
+
+    seen: list[dict[str, object]] = []
+
+    def fake_client(**kwargs: object) -> object:
+        seen.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(genai, "Client", fake_client)
+    screening_module._genai_client("proj-example", "us")
+    screening_module._genai_client("proj-example", None)
+    screening_module._genai_client(None, "us")
+    screening_module._genai_client(None, None)
+    assert seen == [
+        {"project": "proj-example", "location": "us", "vertexai": True},
+        {"project": "proj-example", "vertexai": True},
+        {"location": "us", "vertexai": True},
+        {},
+    ]
+
+
+def _client_for(models: _ScriptedClassifierModels) -> genai.Client:
+    return SimpleNamespace(aio=SimpleNamespace(models=models))  # type: ignore[return-value]
+
+
+async def test_classifier_hedge_and_retry_go_to_the_fallback_client() -> None:
+    """With a fallback client, the primary request stays on the primary client; the hedge
+    (slow primary) and the retry (retryable primary error) go to the fallback client."""
+    from google.genai.errors import APIError
+
+    emergency = '{"is_active_emergency": true, "is_medical_advice": false}'
+
+    # Fast primary: the fallback is never called.
+    primary = _ScriptedClassifierModels([(0.01, emergency)])
+    fallback = _ScriptedClassifierModels([(0.01, emergency)])
+    clf = FlashLiteSafetyClassifier(
+        model="gemini-3.5-flash-lite",
+        client=_client_for(primary),
+        fallback_client=_client_for(fallback),
+        timeout_seconds=1.0,
+        hedge_after_seconds=0.2,
+    )
+    assert (await clf.classify("x", mode="medical_only")).is_active_emergency is True
+    assert (primary.call_count, fallback.call_count) == (1, 0)
+
+    # Slow primary: the hedge runs on the fallback client, wins, and the primary is cancelled.
+    primary = _ScriptedClassifierModels([(5.0, emergency)])
+    fallback = _ScriptedClassifierModels([(0.01, emergency)])
+    clf = FlashLiteSafetyClassifier(
+        model="gemini-3.5-flash-lite",
+        client=_client_for(primary),
+        fallback_client=_client_for(fallback),
+        timeout_seconds=1.0,
+        hedge_after_seconds=0.05,
+    )
+    assert (await clf.classify("x", mode="medical_only")).is_active_emergency is True
+    assert (primary.call_count, fallback.call_count) == (1, 1)
+    assert primary.cancelled_calls == 1
+
+    # Retryable primary error: the single retry runs on the fallback client.
+    primary = _ScriptedClassifierModels([(0.01, APIError(429, {"error": {"message": "busy"}}))])
+    fallback = _ScriptedClassifierModels([(0.01, emergency)])
+    clf = FlashLiteSafetyClassifier(
+        model="gemini-3.5-flash-lite",
+        client=_client_for(primary),
+        fallback_client=_client_for(fallback),
+        timeout_seconds=1.0,
+        hedge_after_seconds=0.2,
+    )
+    assert (await clf.classify("x", mode="medical_only")).is_active_emergency is True
+    assert (primary.call_count, fallback.call_count) == (1, 1)
+
+    # Both slow: still at most two requests in total, and the budget still holds.
+    primary = _ScriptedClassifierModels([(5.0, emergency)])
+    fallback = _ScriptedClassifierModels([(5.0, emergency)])
+    clf = FlashLiteSafetyClassifier(
+        model="gemini-3.5-flash-lite",
+        client=_client_for(primary),
+        fallback_client=_client_for(fallback),
+        timeout_seconds=0.15,
+        hedge_after_seconds=0.05,
+    )
+    with pytest.raises(TimeoutError):
+        await clf.classify("x", mode="medical_only")
+    assert (primary.call_count, fallback.call_count) == (1, 1)
+    assert (primary.cancelled_calls, fallback.cancelled_calls) == (1, 1)
 
 
 async def test_classifier_retries_once_on_429_5xx_or_transport_error() -> None:
@@ -560,6 +686,68 @@ async def test_classifier_hedge_validation_both_fail_and_pii_free_logs() -> None
     )
     assert "Jordan Rivera" not in str(cap_logs)
     assert "bleach" not in str(cap_logs)
+
+
+async def test_classifier_logs_each_request_role_location_duration_and_error_type() -> None:
+    """Each classifier request is logged once, PII-free: role, location, duration, outcome,
+    and for errors the exception type and HTTP status (V7: diagnosing classifier timeouts)."""
+    import structlog.testing
+    from google.genai.errors import APIError
+
+    emergency = '{"is_active_emergency": true, "is_medical_advice": false}'
+    secret_text = "Sensitive patient Jordan Rivera 1988-04-12 drank bleach"
+
+    def requests(cap_logs: list[MutableMapping[str, Any]]) -> list[MutableMapping[str, Any]]:
+        return [e for e in cap_logs if e.get("event") == "safety_classifier_request"]
+
+    # Slow primary on the primary location, hedge wins on the fallback location.
+    primary = _ScriptedClassifierModels([(5.0, emergency)])
+    fallback = _ScriptedClassifierModels([(0.02, emergency)])
+    clf = FlashLiteSafetyClassifier(
+        model="gemini-3.5-flash-lite",
+        client=_client_for(primary),
+        location="global",
+        fallback_client=_client_for(fallback),
+        fallback_location="us",
+        timeout_seconds=1.0,
+        hedge_after_seconds=0.05,
+    )
+    with structlog.testing.capture_logs() as cap_logs:
+        await clf.classify(secret_text, mode="medical_only")
+    by_role = {e["role"]: e for e in requests(cap_logs)}
+    assert set(by_role) == {"primary", "hedge"}
+    assert by_role["primary"]["location"] == "global"
+    assert by_role["primary"]["outcome"] == "cancelled"
+    assert by_role["hedge"]["location"] == "us"
+    assert by_role["hedge"]["outcome"] == "ok"
+    assert by_role["hedge"]["error_type"] is None
+    assert isinstance(by_role["hedge"]["duration_ms"], float)
+    assert 0.0 <= by_role["hedge"]["duration_ms"] < 1000.0
+    assert by_role["primary"]["duration_ms"] >= by_role["hedge"]["duration_ms"]
+
+    # Retryable 429 on the primary: the error type and status are logged, then the retry.
+    primary = _ScriptedClassifierModels([(0.01, APIError(429, {"error": {"message": "busy"}}))])
+    fallback = _ScriptedClassifierModels([(0.01, emergency)])
+    clf = FlashLiteSafetyClassifier(
+        model="gemini-3.5-flash-lite",
+        client=_client_for(primary),
+        fallback_client=_client_for(fallback),
+        timeout_seconds=1.0,
+        hedge_after_seconds=0.2,
+    )
+    with structlog.testing.capture_logs() as cap_logs:
+        await clf.classify(secret_text, mode="medical_only")
+    by_role = {e["role"]: e for e in requests(cap_logs)}
+    assert set(by_role) == {"primary", "retry"}
+    assert by_role["primary"]["outcome"] == "error"
+    assert by_role["primary"]["error_type"] == "APIError"
+    assert by_role["primary"]["status_code"] == 429
+    assert by_role["primary"]["location"] == "default"
+    assert by_role["retry"]["outcome"] == "ok"
+    assert by_role["retry"]["status_code"] is None
+    assert "Jordan Rivera" not in str(cap_logs)
+    assert "bleach" not in str(cap_logs)
+    assert "busy" not in str(cap_logs)
 
 
 def test_on_tool_error_callback_returns_unknown_for_commit_and_error_for_reads() -> None:

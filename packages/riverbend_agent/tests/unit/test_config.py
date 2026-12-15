@@ -256,8 +256,9 @@ def test_screening_budget_defaults_to_the_policy_default() -> None:
     from riverbend_agent.policy.screening import DEFAULT_SCREENING_BUDGET_SECONDS
 
     settings = AgentSettings(_env_file=None, app_env="local", hash_hmac_key=SecretStr("k" * 32))
-    assert settings.screening_timeout_seconds == DEFAULT_SCREENING_BUDGET_SECONDS == 3.0
-    assert settings.screening_hedge_after_seconds == 1.2
+    # V7 owner decision 2026-12-15: 4 s budget, hedge at 0.4 s (was 3 s and 1.2 s).
+    assert settings.screening_timeout_seconds == DEFAULT_SCREENING_BUDGET_SECONDS == 4.0
+    assert settings.screening_hedge_after_seconds == 0.4
 
 
 def test_screening_hedge_setting_validated_against_budget(

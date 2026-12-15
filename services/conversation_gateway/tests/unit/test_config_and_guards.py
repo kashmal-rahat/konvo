@@ -206,15 +206,15 @@ def test_gateway_settings_project_priority_paygo_and_capacity_open_seconds(
     monkeypatch.delenv("MAX_BOOKING_HORIZON_DAYS")
     assert GatewaySettings().max_booking_horizon_days == DEFAULT_BOOKING_HORIZON_DAYS
     # Screening budget default comes from the policy constant (M9 smoke finding).
-    assert GatewaySettings().screening_timeout_seconds == 3.0
-    assert GatewaySettings().to_agent_settings().screening_timeout_seconds == 3.0
-    assert GatewaySettings().screening_hedge_after_seconds == 1.2
-    assert GatewaySettings().to_agent_settings().screening_hedge_after_seconds == 1.2
+    assert GatewaySettings().screening_timeout_seconds == 4.0
+    assert GatewaySettings().to_agent_settings().screening_timeout_seconds == 4.0
+    assert GatewaySettings().screening_hedge_after_seconds == 0.4
+    assert GatewaySettings().to_agent_settings().screening_hedge_after_seconds == 0.4
 
     monkeypatch.setenv("SCREENING_HEDGE_AFTER_SECONDS", "0.9")
     assert GatewaySettings().to_agent_settings().screening_hedge_after_seconds == 0.9
 
-    monkeypatch.setenv("SCREENING_HEDGE_AFTER_SECONDS", "3.0")
+    monkeypatch.setenv("SCREENING_HEDGE_AFTER_SECONDS", "4.0")
     with pytest.raises(ValidationError, match="SCREENING_HEDGE_AFTER_SECONDS"):
         GatewaySettings()
 

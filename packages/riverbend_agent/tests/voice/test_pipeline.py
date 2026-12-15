@@ -3299,6 +3299,9 @@ async def test_v32_latency_log_reports_fallback_model_after_circuit_breaker_fail
         enable_phrases=True,
         settings_overrides={
             "voice_first_token_timeout_seconds": 0.5,
+            # A short deadline keeps the test quick; it must exceed the screening budget.
+            "screening_timeout_seconds": 3.0,
+            "screening_hedge_after_seconds": 1.2,
             "voice_reply_deadline_seconds": 3.5,
         },
     )
@@ -3851,7 +3854,7 @@ async def test_call_starts_before_optional_fillers_cached_and_tool_turn_replies_
             cancel: asyncio.Event,
         ) -> AsyncGenerator[EgressEvent]:
             full = "".join([chunk async for chunk in text])
-            if full not in (GREETING_TEXT, VOICE_TROUBLE_MESSAGE):
+            if full not in (GREETING_TEXT, VOICE_TROUBLE_MESSAGE, VOICE_EMERGENCY_MESSAGE):
                 await optional_gate.wait()
             if cancel.is_set():
                 return
@@ -4148,5 +4151,52 @@ async def test_v6_mid_reply_tts_failure_without_phrase_bank_returns_to_listening
             start_index=idx,
         )
         assert not any(isinstance(ev, ReplyEnd) for ev in rig.events[idx:])
+    finally:
+        await rig.stop()
+
+
+class _TtsFailingAfterStartup(LiveEgress):
+    """TTS that works while cached phrases load, then fails every live request (a 429 run)."""
+
+    def __init__(self) -> None:
+        self._inner = TimedEgress(ms_per_char=0.05)
+        self.failing = False
+        self.live_texts: list[str] = []
+
+    async def __call__(
+        self, text: AsyncIterator[str], *, cancel: asyncio.Event
+    ) -> AsyncGenerator[EgressEvent]:
+        if not self.failing:
+            async for event in self._inner(text, cancel=cancel):
+                yield event
+            return
+        async for piece in text:
+            self.live_texts.append(piece)
+            msg = "429 RESOURCE_EXHAUSTED"
+            raise RuntimeError(msg)
+
+
+async def test_emergency_message_plays_cached_audio_when_live_tts_fails() -> None:
+    """V7 safety eval: the 911/988 message never depends on a live TTS call."""
+    tts = _TtsFailingAfterStartup()
+    llm = ScriptedLlm(model="fake-voice", steps=[])
+    rig = await build_pipeline_rig(text_model=llm, tts=tts, enable_phrases=True)
+    await rig.start()
+    try:
+        tts.failing = True
+        start_idx = len(rig.events)
+        rig.stt.say("I can't breathe")
+        cap = await rig.wait_for(
+            AgentCaption, lambda ev: ev.final, timeout=5.0, start_index=start_idx
+        )
+        assert cap.text.strip() == VOICE_EMERGENCY_MESSAGE
+        audio = [
+            ev
+            for ev in rig.events[start_idx:]
+            if isinstance(ev, AudioOut) and ev.reply_id == cap.reply_id
+        ]
+        assert audio
+        assert tts.live_texts == []  # TTS was never asked to speak it
+        assert len(llm.recorded_requests) == 0
     finally:
         await rig.stop()

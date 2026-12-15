@@ -13,6 +13,9 @@ htmlcov/
 dist/
 build/
 
+# Local caller audio for the voice eval (V7)
+.cache/
+
 # Environment & secrets
 .env
 .env.local

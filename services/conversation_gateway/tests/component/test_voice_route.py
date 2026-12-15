@@ -1286,7 +1286,10 @@ async def test_real_pipeline_booking_over_websocket_with_no_project_and_otel_pii
     llm = _BookingScriptedLlm(model="scripted-voice")
 
     # No google_cloud_project set in local mode; screeners default to no-ops in local mode.
-    settings = _make_voice_settings(google_cloud_project=None)
+    # No TTS pacing: this test is about the call and its spans, not phrase-bank load time.
+    settings = _make_voice_settings(
+        google_cloud_project=None, voice_phrase_bank_min_interval_seconds=0.0
+    )
     container = build_in_memory_container(
         settings=settings,
         clock=clock,
