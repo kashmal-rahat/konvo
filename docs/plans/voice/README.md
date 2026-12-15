@@ -28,6 +28,8 @@ V2.1 ─ V2.2 ─ V2.5 ─ V3.1 ─ V3.2 ─┐
                      V4.1 ────────┴─ V4.2 ─ V5.1 ─ V5.2 ─ V6 ─ V7
 ```
 
+After V6, the two clean-up pull requests (`fix/voice-cleanup` and `fix/voice-screening-deadline`) and then the owner's pre-V7 manual checks come before V7 (see [V7.md](V7.md) §6).
+
 V4.1 depends only on `main`, so it can be built any time before V4.2. V5.1 needs only the message contract in §5.4, but is planned after V4.2 so it can be tried against the real route.
 
 ---
