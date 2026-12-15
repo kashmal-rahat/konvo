@@ -374,7 +374,7 @@ In `AgentSettings`, created in V2.2, unless another milestone is named. The gate
 | **Part 1, by voice** | | |
 | Booking, returns a code | V3.1 | `test_booking_call` |
 | Cancelling, rescheduling, confirming | V3.1 | One flow test each |
-| Insurance and FAQs from data; unknown means hand-off | V3.1, V7 | Flow tests; live unknown-answer case |
+| Insurance and FAQs from data; unknown means hand-off | V3.1, V7 | Flow tests (`test_unknown_answer_handoff_call`); live unknown-answer case |
 | Four types; same type on reschedule; say so on a type change | Shared, V3.1, V7 | Replacement flow; live type-change case |
 | Only offered slots; no past, out-of-hours or double booking; clinic time zone | Shared, V2.2 | Slot gate under `run_live`; slot-taken-at-commit test |
 | Explicit yes before every write | V2.1, V2.2 | Commit-gate tests |
