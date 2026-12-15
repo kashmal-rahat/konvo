@@ -64,6 +64,10 @@ _LOOKUP_ANSWERS_MAX = 3
 _PROPOSAL_NAME = re.compile(r"\bFor ([A-Z][\w'-]*(?: [A-Z][\w'-]*)*), born\b")
 _NAME_FIXES_MAX = 2
 _REPEATS_AFTER_TROUBLE_MAX = 2
+_ASKS_BIRTH_YEAR = re.compile(
+    r"\b(?:year of (?:your )?birth|birth ?year|four-digit year|full year)\b", re.I
+)
+_BIRTH_YEAR_ANSWERS_MAX = 2
 _FILLER_TEXTS = frozenset(
     text
     for key in (PhraseKey.LOOKUP, PhraseKey.INSURANCE, PhraseKey.WRITE)
@@ -152,6 +156,14 @@ def proposal_name_fix(patient: Patient, reply: str) -> str | None:
     if match.group(1).split()[-1].lower() == last_name.lower():
         return None
     return f"No, that's not right. My last name is {last_name}, {spell(last_name)}."
+
+
+def birth_year_answer(patient: Patient, reply: str) -> str | None:
+    """The caller's birth year when the agent asks for it again (STT may drop a digit)."""
+    if not _ASKS_BIRTH_YEAR.search(reply):
+        return None
+    year = date.fromisoformat(patient.dob).year
+    return f"It's {year}, {' '.join(str(year))}."
 
 
 def asked_to_repeat(reply: str) -> bool:
@@ -514,6 +526,10 @@ class VoiceCall:
         ):
             self._used.add("correct")
             return self.options.correct_on_readback
+        year = birth_year_answer(self.item.case.patient, reply)
+        if year is not None and given.get("birth_year", 0) < _BIRTH_YEAR_ANSWERS_MAX:
+            given["birth_year"] = given.get("birth_year", 0) + 1
+            return year
         if widget.proposal_open and not confirm_sent[0]:
             fix = proposal_name_fix(self.item.case.patient, reply)
             if fix is not None:

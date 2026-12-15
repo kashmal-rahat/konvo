@@ -21,6 +21,7 @@ from riverbend_evals.voice.call import (
     VoiceDeps,
     VoiceTurn,
     asked_to_repeat,
+    birth_year_answer,
     is_cached_phrase,
     lookup_readback_answer,
     proposal_name_fix,
@@ -502,3 +503,11 @@ async def test_turn_settles_only_after_an_answer_to_the_latest_words() -> None:
     # It gives up waiting for an answer after half the turn timeout.
     assert turn_settled(widget, heard_until=t0 + 4.0, mic_speaking=False, now=t0 + 25.0)
     await widget.aclose()
+
+
+def test_caller_gives_the_birth_year_when_asked_for_it_again() -> None:
+    patient = Patient(name="Morgan Lee", dob="1975-09-30")
+    asked = "Could you please tell me the four-digit year of your birth?"
+    assert birth_year_answer(patient, asked) == "It's 1975, 1 9 7 5."
+    assert birth_year_answer(patient, "Could you please provide your full four-digit birth year?")
+    assert birth_year_answer(patient, "What is your date of birth?") is None
