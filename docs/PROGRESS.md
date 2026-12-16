@@ -773,7 +773,7 @@ Each was decided alone under AGENTS.md §8 step 10 while the owner was away. Non
 | A29 | Where to commit the passing text safety rerun | (1) overwrite `test-results/evals/` (the full text report); (2) its own folder | (2): `test-results/evals/text-safety/` (`577799a`), so the full report from `5f11c69` stays the record of the whole suite. | Delete the folder. |
 | A30 | During the full voice run the owner asked not to count `voice/reschedule` run 1 as a failure (the text model stalled on all 6 requests, so the agent never acted). | (1) relabel it in this run; (2) keep it a failure with the evidence, and add an infrastructure rule for future runs if wanted; (3) owner accepts it in writing (V7 AC 1) | Recommended (2)/(3) to the owner: changing what counts mid-run would make the 90 % figure untraceable, and the retry after an apology already covers infrastructure faults. **Moot:** the gate passed at 60/66 with the run counted as a failure. | — |
 | A31 | Voice results and transcripts | — | Committed in `b65a8b5` after the gate passed on clean `577799a` (`dirty: false`); `make transcripts-voice` rendered 8 calls, including the refusal and hand-off (V7 AC 8). The project ID appears in none of them. | — |
-| A8 | Optional: commit AI threads (`ai-threads/`) | Owner decides (V7 §5) | Not done; left for the owner. | — |
+| A8 | Optional: commit AI threads (`ai-threads/`) | Owner decides (V7 §5) | Decided 2026-12-16: no `ai-threads/` folder; it was removed. | — |
 | A9 | Optional: a note on why some PRs were large | Owner decides (V7 §5) | Not written; left for the owner. | — |
 
 ### Open (not decided alone)

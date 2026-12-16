@@ -63,7 +63,6 @@ The model talks only to typed tools. The tools call the scheduling API, which re
 | [Test results](test-results/) · [coverage summary](test-results/coverage/summary.md) | Committed JUnit results and coverage from `make test` |
 | [Design decisions (ADRs)](docs/adr/README.md) | Twelve architecture decision records, including model choice, IAM-only ingress, the access code and the voice design |
 | [Infrastructure](infra/terraform/README.md) | Single-project Terraform for Cloud Run, Cloud SQL, IAM, secrets and monitoring |
-| [How AI tools were used](ai-threads/README.md) | The build workflow across Antigravity and Claude Code |
 | [Plan](docs/PLAN.md) · [Milestones](docs/MILESTONES.md) · [Voice plan](docs/plans/voice/README.md) · [Build log](docs/PROGRESS.md) | The original design, the 11 text-chat milestones, the voice milestones, and a dated record of every decision and verification |
 
 ## Try the live agent
@@ -211,7 +210,6 @@ infra/terraform/                Single-project GCP infrastructure
 config/seed/                    The seed data, used as given
 docs/                           Architecture, API, assumptions, evals, ADRs, plan and progress
 transcripts/                    Sample conversations: text, and voice calls in transcripts/voice/
-ai-threads/                     How AI tools were used (threads available on request)
 test-results/                   Committed test, coverage and eval results
 ```
 
