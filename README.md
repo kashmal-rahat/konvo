@@ -4,7 +4,9 @@
 
 A patient-facing scheduling assistant for **Riverbend General Hospital** (fictional). Patients **type or talk** to it in the browser to **book, cancel, reschedule and confirm** outpatient appointments, and ask about **insurance**, office hours, directions and parking. Built on Google Cloud with **Google ADK and Gemini**, a scheduling API that enforces every scheduling rule in the [requirements](docs/requirements/text-chat.md), and an accessible, embeddable chat widget with a voice call. Text and voice share one agent, one set of tools and one set of rules. It was built to HIPAA's technical safeguards from day one.
 
-**[▶ Try the live demo](https://conversation-gateway-gx7dejqxbq-uc.a.run.app)** (access code shared separately) · [Architecture](docs/ARCHITECTURE.md) · [Security & compliance](docs/SECURITY_AND_COMPLIANCE.md) · [Live eval report](test-results/evals/summary.md) · [Sample conversations](transcripts/README.md) · [Voice](docs/VOICE.md) · [Voice demo video](https://www.youtube.com/watch?v=P3Ph-AscCk8)
+**Demo video:** https://youtu.be/P3Ph-AscCk8
+
+**[▶ Try the live demo](https://conversation-gateway-gx7dejqxbq-uc.a.run.app)** (access code shared separately) · [Architecture](docs/ARCHITECTURE.md) · [Security & compliance](docs/SECURITY_AND_COMPLIANCE.md) · [Live eval report](test-results/evals/summary.md) · [Sample conversations](transcripts/README.md) · [Voice](docs/VOICE.md)
 
 All patient data in this repository, the tests, the evals and the demo is synthetic.
 
