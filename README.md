@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/kashmal-rahat/konvo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kashmal-rahat/konvo/actions/workflows/ci.yml)
 
-A patient-facing scheduling assistant for **Riverbend General Hospital** (fictional). Patients **type or talk** to it in the browser to **book, cancel, reschedule and confirm** outpatient appointments, and ask about **insurance**, office hours, directions and parking. Built on Google Cloud with **Google ADK and Gemini**, a scheduling API that enforces every scheduling rule in the [requirements](docs/brief.md), and an accessible, embeddable chat widget with a voice call. Text and voice share one agent, one set of tools and one set of rules. It was built to HIPAA's technical safeguards from day one.
+A patient-facing scheduling assistant for **Riverbend General Hospital** (fictional). Patients **type or talk** to it in the browser to **book, cancel, reschedule and confirm** outpatient appointments, and ask about **insurance**, office hours, directions and parking. Built on Google Cloud with **Google ADK and Gemini**, a scheduling API that enforces every scheduling rule in the [requirements](docs/requirements/text-chat.md), and an accessible, embeddable chat widget with a voice call. Text and voice share one agent, one set of tools and one set of rules. It was built to HIPAA's technical safeguards from day one.
 
 **[▶ Try the live demo](https://conversation-gateway-gx7dejqxbq-uc.a.run.app)** (access code shared separately) · [Architecture](docs/ARCHITECTURE.md) · [Security & compliance](docs/SECURITY_AND_COMPLIANCE.md) · [Live eval report](test-results/evals/summary.md) · [Sample conversations](transcripts/README.md) · [Voice](docs/VOICE.md) · [Voice demo video](https://www.youtube.com/watch?v=P3Ph-AscCk8)
 
@@ -56,14 +56,14 @@ The model talks only to typed tools. The tools call the scheduling API, which re
 | [Architecture](docs/ARCHITECTURE.md) | Components, how the agent calls the API, where each requirement is enforced, decisions and trade-offs, test strategy, threat model |
 | [Security & compliance](docs/SECURITY_AND_COMPLIANCE.md) | HIPAA safeguard mapping, data protection, AI safety controls, supply chain, open items before real patients |
 | [API reference](docs/API.md) · [OpenAPI 3.1 spec](docs/openapi.yaml) | Every route, error code and header, and how they map to the required capabilities |
-| [Assumptions](docs/ASSUMPTIONS.md) | Every gap in the requirements and how it was resolved |
+| [Requirements](docs/requirements/text-chat.md) · [voice](docs/requirements/voice.md) · [Assumptions](docs/ASSUMPTIONS.md) | What the assistant must do, by text and by voice, and every gap in the requirements and how it was resolved |
 | [Voice](docs/VOICE.md) · [demo video](https://www.youtube.com/watch?v=P3Ph-AscCk8) | The voice call's architecture, providers, confirmation and safety rules, latency, cost and known limitations |
 | [Live evals](docs/EVALS.md) · [text report](test-results/evals/summary.md) · [voice report](test-results/evals/voice/summary.md) · [bugs they found](evals/FIXES.md) | How the real agent is measured by text and by voice, the results, and what was fixed |
 | [Sample conversations](transcripts/README.md) · [voice calls](transcripts/voice/README.md) | Seven text conversations (one per flow, plus a type-change edge case) and eight voice calls, all from passing live eval runs |
 | [Test results](test-results/) · [coverage summary](test-results/coverage/summary.md) | Committed JUnit results and coverage from `make test` |
 | [Design decisions (ADRs)](docs/adr/README.md) | Twelve architecture decision records, including model choice, IAM-only ingress, the access code and the voice design |
 | [Infrastructure](infra/terraform/README.md) | Single-project Terraform for Cloud Run, Cloud SQL, IAM, secrets and monitoring |
-| [Plan](docs/PLAN.md) · [Milestones](docs/MILESTONES.md) · [Voice plan](docs/plans/voice/README.md) · [Build log](docs/PROGRESS.md) | The original design, the 11 text-chat milestones, the voice milestones, and a dated record of every decision and verification |
+| Build history: [Plan](docs/history/PLAN.md) · [Milestones](docs/history/MILESTONES.md) · [Voice plan](docs/history/voice-plan/README.md) · [Build log](docs/history/PROGRESS.md) | The original design, the 11 text-chat milestones, the voice milestones, and a dated record of every decision and verification |
 
 ## Try the live agent
 
@@ -208,7 +208,9 @@ web/chat-widget/                Lit chat widget with the voice call UI, Vitest a
 evals/                          Live text and voice eval suites, judge calibration, transcript renderers
 infra/terraform/                Single-project GCP infrastructure
 config/seed/                    The seed data, used as given
-docs/                           Architecture, API, assumptions, evals, ADRs, plan and progress
+docs/                           Architecture, API, assumptions, evals, voice, security and ADRs
+docs/requirements/              What the assistant must do, by text and by voice
+docs/history/                   Build history: the original plan, milestones, voice plan and build log
 transcripts/                    Sample conversations: text, and voice calls in transcripts/voice/
 test-results/                   Committed test, coverage and eval results
 ```

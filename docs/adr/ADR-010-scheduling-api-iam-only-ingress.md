@@ -3,7 +3,7 @@
 * **Status:** Accepted (approved by project owner, 2026-11-27)
 * **Date:** 2026-11-27
 * **Deciders:** Project Owner, Engineering
-* **Related Docs:** `docs/PLAN.md` §2, §3.5, §3.7, §6, §7, §14 (revision 5), `docs/MILESTONES.md` M10, `docs/API.md` (gateway authentication)
+* **Related Docs:** `docs/history/PLAN.md` §2, §3.5, §3.7, §6, §7, §14 (revision 5), `docs/history/MILESTONES.md` M10, `docs/API.md` (gateway authentication)
 
 ## Context and Problem Statement
 

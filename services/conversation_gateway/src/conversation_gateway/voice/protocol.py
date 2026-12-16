@@ -1,4 +1,4 @@
-"""WebSocket voice message protocol, binary framing, and audio rate limiting (README §5.4)."""
+"""WebSocket voice message protocol, binary framing, and audio rate limiting (voice plan §5.4)."""
 
 from __future__ import annotations
 

@@ -27,7 +27,7 @@ class PhraseKey(StrEnum):
     EMERGENCY = "emergency"
 
 
-# Owner decision D3 (docs/plans/voice/README.md §2).
+# Owner decision D3 (docs/history/voice-plan/README.md §2).
 GREETING_TEXT = (
     "Hi, this is Riverbend's automated scheduling assistant. "
     "I can book, change or cancel a visit, or answer insurance questions. How can I help?"

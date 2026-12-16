@@ -2,7 +2,7 @@
 
 Plan for the rest of the voice work. Written 2026-12-10 against `main` at `6e79dc8`, `google-adk` 2.15.1 and `google-genai` 2.34.0. No production voice code exists yet.
 
-- Requirements: [brief-voice.md](../../brief-voice.md) and [brief.md](../../brief.md). These win over everything else.
+- Requirements: [voice](../../requirements/voice.md) and [text chat](../../requirements/text-chat.md). These win over everything else.
 - Agreed design: [ADR-012](../../adr/ADR-012-voice-cascade-spikes.md), plus the owner decisions in §2 below.
 - Rules and test levels: [AGENTS.md](../../../AGENTS.md).
 - This plan adds the detail needed to build. If it conflicts with the requirements, AGENTS.md or the code you find, stop and ask the owner.
@@ -64,7 +64,7 @@ V4.1 depends only on `main`, so it can be built any time before V4.2. V5.1 needs
 
 ## 2. Owner decisions made for this plan (2026-12-10)
 
-V2.1 records these in ADR-012 and `docs/MILESTONES.md`.
+V2.1 records these in ADR-012 and `docs/history/MILESTONES.md`.
 
 | # | Decision |
 |---|---|
@@ -412,5 +412,5 @@ Test paths are under `packages/riverbend_agent/tests/` unless shown otherwise.
 2. Check that the interfaces you need from earlier milestones match §5.
 3. Write the listed tests first.
 4. Don't call GCP, deploy or push without the owner's approval. No AI or tool attribution in commits or pull requests.
-5. Settle your milestone's open points in the way it says. Record results in `docs/PROGRESS.md`, and in ADR-012 if they change a decision.
+5. Settle your milestone's open points in the way it says. Record results in `docs/history/PROGRESS.md`, and in ADR-012 if they change a decision.
 6. Finish at Level 2 plus green CI on the pull request.

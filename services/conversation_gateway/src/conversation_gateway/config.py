@@ -134,7 +134,7 @@ class GatewaySettings(BaseSettings):
     chat_access_mode: Literal["required", "disabled"] = Field(default="required")
     chat_access_code: SecretStr | None = Field(default=None)
 
-    # Voice gateway & cascade settings (ADR-012, README §5.6)
+    # Voice gateway & cascade settings (ADR-012, docs/history/voice-plan/README.md §5.6)
     voice_enabled: bool = Field(default=False)
     voice_speech_mode: VoiceSpeechMode = Field(default=VoiceSpeechMode.LIVE)
     voice_max_call_seconds: int = Field(default=600, ge=1, le=3600)

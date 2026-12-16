@@ -147,7 +147,7 @@ def _joined_text(responses: list[LlmResponse]) -> str:
 
 
 def test_voice_settings_defaults_match_plan_spec(monkeypatch: pytest.MonkeyPatch) -> None:
-    """AgentSettings exposes all V2.2 voice settings with README §5.6 defaults."""
+    """AgentSettings exposes all V2.2 voice settings with the voice plan's §5.6 defaults."""
     for env_key in (
         "VOICE_TEXT_MODEL",
         "VOICE_FALLBACK_MODEL",

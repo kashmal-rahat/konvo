@@ -3,7 +3,7 @@
 * **Status:** Accepted (owner decision 2026-11-29)
 * **Date:** 2026-11-29
 * **Deciders:** Project Owner, Engineering
-* **Related Docs:** `AGENTS.md` §7 invariant 8, `docs/PLAN.md` §3.3 and §7, [ADR-004](ADR-004-agent-model-choice.md), [ADR-007](ADR-007-baa-and-zero-data-retention.md)
+* **Related Docs:** `AGENTS.md` §7 invariant 8, `docs/history/PLAN.md` §3.3 and §7, [ADR-004](ADR-004-agent-model-choice.md), [ADR-007](ADR-007-baa-and-zero-data-retention.md)
 
 ## Context and Problem Statement
 

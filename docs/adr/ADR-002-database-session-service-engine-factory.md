@@ -3,11 +3,11 @@
 * **Status:** Accepted — Live verified on Cloud SQL PostgreSQL 17 with IAM auth in M10 (2026-11-28)
 * **Date:** 2026-11-27 (updated 2026-11-28 after M10 live verification)
 * **Deciders:** Project Owner, Engineering
-* **Related Docs:** `docs/PLAN.md` §3.4 & §13, `docs/MILESTONES.md` M7 & M10
+* **Related Docs:** `docs/history/PLAN.md` §3.4 & §13, `docs/history/MILESTONES.md` M7 & M10
 
 ## Context and Problem Statement
 
-`conversation-gateway` stores ADK conversation sessions in PostgreSQL 17 (`agent_sessions` database on Cloud SQL) via `DatabaseSessionService`. In GCP, Cloud SQL requires IAM authentication with short-lived rotating tokens (1-hour lifetime), so static connection URLs fail after token expiry. `docs/PLAN.md` §3.4 specifies passing a Cloud SQL Python Connector-backed SQLAlchemy `AsyncEngine` (`asyncpg` + `enable_iam_auth=True`) via `DatabaseSessionService(db_engine=...)`, with Cloud SQL Auth Proxy v2 (`--auto-iam-authn` sidecar) as the fallback if `asyncpg` + IAM misbehaves.
+`conversation-gateway` stores ADK conversation sessions in PostgreSQL 17 (`agent_sessions` database on Cloud SQL) via `DatabaseSessionService`. In GCP, Cloud SQL requires IAM authentication with short-lived rotating tokens (1-hour lifetime), so static connection URLs fail after token expiry. `docs/history/PLAN.md` §3.4 specifies passing a Cloud SQL Python Connector-backed SQLAlchemy `AsyncEngine` (`asyncpg` + `enable_iam_auth=True`) via `DatabaseSessionService(db_engine=...)`, with Cloud SQL Auth Proxy v2 (`--auto-iam-authn` sidecar) as the fallback if `asyncpg` + IAM misbehaves.
 
 ## Spike Verification (2026-11-27)
 

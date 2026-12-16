@@ -3,7 +3,7 @@
 * **Status:** Accepted (owner decisions 2026-11-29); judge calibrated at 100 % on 29 labels (two runs), see below
 * **Date:** 2026-11-29
 * **Deciders:** Project Owner, Engineering
-* **Related Docs:** `docs/MILESTONES.md` M9, `docs/PLAN.md` §9.1, `docs/EVALS.md`, [ADR-004](ADR-004-agent-model-choice.md), [ADR-008](ADR-008-eval-harness-design.md)
+* **Related Docs:** `docs/history/MILESTONES.md` M9, `docs/history/PLAN.md` §9.1, `docs/EVALS.md`, [ADR-004](ADR-004-agent-model-choice.md), [ADR-008](ADR-008-eval-harness-design.md)
 
 ## Context and Problem Statement
 

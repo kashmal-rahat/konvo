@@ -1,4 +1,4 @@
-"""Voice LlmAgent and Vertex AI text-model builders (README §5.2, V2.2 §3)."""
+"""Voice LlmAgent and Vertex AI text-model builders (voice plan §5.2, V2.2 §3)."""
 
 from __future__ import annotations
 

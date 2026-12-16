@@ -81,7 +81,7 @@ class AgentSettings(BaseSettings):
     pending_action_ttl_minutes: int = Field(default=10, ge=1, le=30)
     max_verification_failures_before_handoff: int = Field(default=3, ge=1, le=10)
 
-    # Voice cascade settings (ADR-012, README §5.6)
+    # Voice cascade settings (ADR-012, docs/history/voice-plan/README.md §5.6)
     voice_text_model: str = Field(default="gemini-3.5-flash-lite", min_length=1)
     voice_fallback_model: str = Field(default="gemini-3.5-flash-lite", min_length=1)
     voice_stt_model: str = Field(default="gemini-3.5-transcribe-live", min_length=1)
