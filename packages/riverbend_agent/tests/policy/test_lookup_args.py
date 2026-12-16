@@ -136,7 +136,7 @@ async def test_edge_inputs_preserve_each_callers_existing_behaviour() -> None:
         is True
     )
 
-    # 3. verify_patient (Part 1 tool) keeps exact validation and malformed-code handling.
+    # 3. verify_patient (text-chat tool) keeps exact validation and malformed-code handling.
     settings = AgentSettings(
         app_env="local",
         scheduling_api_url="http://scheduling-api.local",

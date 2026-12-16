@@ -2,16 +2,16 @@
 
 ## 1. Project Overview & Required Reading
 
-**Riverbend Scheduling Assistant** is a production-grade, HIPAA-ready AI outpatient scheduling system for Riverbend General Hospital (Part 1: embeddable web chat, submitted; Part 2: browser voice through the same agent, in progress, design in [ADR-012](docs/adr/ADR-012-voice-cascade-spikes.md)) on GCP.
+**Riverbend Scheduling Assistant** is a production-grade, HIPAA-ready AI outpatient scheduling system for Riverbend General Hospital (an embeddable web chat, and browser voice through the same agent, design in [ADR-012](docs/adr/ADR-012-voice-cascade-spikes.md)) on GCP.
 
 Before starting **any** milestone, read:
-1. `docs/brief.md` (**source of truth** — if `docs/PLAN.md` and `docs/brief.md` ever disagree on requirements or business rules, `docs/brief.md` wins; stop and ask before changing the design) and `docs/brief-part2.md` (**source of truth** for the Part 2 voice requirements)
+1. `docs/brief.md` (**source of truth** — if `docs/PLAN.md` and `docs/brief.md` ever disagree on requirements or business rules, `docs/brief.md` wins; stop and ask before changing the design) and `docs/brief-voice.md` (**source of truth** for the voice requirements)
 2. `config/seed/riverbend-seed-data.json` (immutable domain truth — never modify)
 3. `docs/PLAN.md` (Revision 5, approved architecture and design)
 4. `docs/MILESTONES.md` (ordered milestone definitions and acceptance criteria)
 5. `docs/PROGRESS.md` (completed milestones, decisions, known issues, next step)
 6. Any relevant `docs/adr/ADR-*.md` or `docs/openapi.yaml` already in the repo
-7. `docs/plans/voice/` (`README.md` and the current milestone file) for any Part 2 voice work
+7. `docs/plans/voice/` (`README.md` and the current milestone file) for any voice work
 
 ### Official Reference Documentation (verify ADK/GCP details here, never from memory)
 * ADK Live & Cascade: `https://adk.dev/live/index.md`, `https://adk.dev/live/architectures/index.md`, `https://adk.dev/live/architectures/cascade/index.md`
@@ -103,7 +103,7 @@ Match the depth of checking to the stage of the work. CI (`.github/workflows/ci.
 | **2. Commit** | Before each commit | The commit check above, once. Skip suites the change can't affect: widget-only changes skip the Python suites and Postgres; Python-only changes skip Vitest and Playwright. Run Playwright only if the change touches widget behaviour, the SSE contract or the gateway's chat endpoints. |
 | **3. Full** | Before any deploy, and for the V7 release | `make test` (unit + integration against Postgres + widget Vitest and Playwright), `make security`, the run-twice and coverage-audit rules in §9, then `make lint` last. |
 
-**A Part 2 milestone is done** when Level 2 passes locally and the full CI run on its pull request is green. It doesn't need a local Level 3 run unless it deploys or is the V7 release.
+**A voice milestone is done** when Level 2 passes locally and the full CI run on its pull request is green. It doesn't need a local Level 3 run unless it deploys or is the V7 release.
 
 **Safety-critical paths** follow the same rule: they may be pushed to a feature branch after Level 2, but are never merged without green CI. These paths are the commit gate and pending actions (`policy/guards.py`, `pending.py`, the button-commit path), the voice turn gate and turn source (`riverbend_agent/voice/turn_gate.py`, `adk_callbacks/turn_source.py`), redaction (`policy/redaction.py` and its callers), emergency and medical-advice screening, verification and lockout, idempotency, session locking, the access-code gate, and anything that changes an invariant in §7.
 
@@ -119,7 +119,7 @@ Batch related small changes and run one Level 3 check before deploying them toge
 * **Typed state only:** Access ADK session state exclusively via `riverbend_agent/state.py` accessors. Use `temp:` prefix for per-turn ephemeral data.
 * **Structured tool outputs:** Tools return typed `{status, ...}` dicts, never prose or stack traces.
 * **Zero PII leakage:** Never put patient name, DOB, or confirmation codes in URLs, query strings, logs, OTel span attributes, or metric labels.
-* **Finished as written:** Bring code to a maintainable standard within its own milestone; never plan a refactor for later. Functions do one job, names are clear, logic isn't duplicated, and existing helpers are reused. Put new voice code in focused modules instead of growing large files such as `http/app.py`, `chat/service.py` and `riverbend-chat-widget.ts`. Split code where it makes it easier to read, not just to meet a number. Ruff and ESLint cap each function at complexity 12 and 50 statements (tests, evals and spikes are exempt); the existing exemptions are for Part 1 functions, so don't add new ones.
+* **Finished as written:** Bring code to a maintainable standard within its own milestone; never plan a refactor for later. Functions do one job, names are clear, logic isn't duplicated, and existing helpers are reused. Put new voice code in focused modules instead of growing large files such as `http/app.py`, `chat/service.py` and `riverbend-chat-widget.ts`. Split code where it makes it easier to read, not just to meet a number. Ruff and ESLint cap each function at complexity 12 and 50 statements (tests, evals and spikes are exempt); the existing exemptions are for text-chat functions, so don't add new ones.
 * **Git hygiene:** Small, atomic Conventional Commits (`feat:`, `fix:`, `test:`, `infra:`, `docs:`). Never commit secrets or `.env`.
 
 ---
@@ -143,7 +143,7 @@ Batch related small changes and run one Level 3 check before deploying them toge
 ## 8. Session Workflow & Definition of Done
 
 ### Workflow (Every Session)
-1. Read `docs/brief.md`, `docs/brief-part2.md` (source of truth for voice requirements), `config/seed/riverbend-seed-data.json`, `docs/PLAN.md`, `docs/MILESTONES.md`, `docs/PROGRESS.md`, and `docs/plans/voice/` for voice milestones.
+1. Read `docs/brief.md`, `docs/brief-voice.md` (source of truth for voice requirements), `config/seed/riverbend-seed-data.json`, `docs/PLAN.md`, `docs/MILESTONES.md`, `docs/PROGRESS.md`, and `docs/plans/voice/` for voice milestones.
 2. Work on **exactly one milestone** per session.
 3. **Tests first:** write failing unit/integration/contract tests for the milestone's rules and acceptance criteria before implementing production code.
 4. Keep changes strictly inside the milestone's scope.

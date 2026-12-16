@@ -1,4 +1,4 @@
-"""Spike 6 (Part 2 voice, V2.5): real-model unknowns through VoiceTurnGate + CircuitBreakerLlm.
+"""Spike 6 (voice, V2.5): real-model unknowns through VoiceTurnGate + CircuitBreakerLlm.
 
 Extends Spike 5's approach using the real ``build_voice_agent``, ``VoiceTurnGate``,
 ``CircuitBreakerLlm``, all 12 tools, real screening, and the in-memory ``scheduling-api``.

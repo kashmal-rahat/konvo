@@ -18,11 +18,11 @@ Hydrogen, Flash and Flash-Lite are listed on `global` and the `us` / `eu` multi-
 ## Considered Options
 
 * **A. `us` multi-region** (`aiplatform.us.rep.googleapis.com`): US residency; Hydrogen returned `429` on 10/10 probes and most live turns degraded.
-* **B. `global`** (`aiplatform.googleapis.com`) *(chosen)*: Hydrogen 4/4 HTTP 200 in the first reviewer probes on 2026-11-29 (0.9–2.7 s; later 0/4 standard), and Flash/Flash-Lite served every live turn.
+* **B. `global`** (`aiplatform.googleapis.com`) *(chosen)*: Hydrogen 4/4 HTTP 200 in the first probes on 2026-11-29 (0.9–2.7 s; later 0/4 standard), and Flash/Flash-Lite served every live turn.
 
 ## Decision Outcome
 
-Chosen **Option B**: `GOOGLE_CLOUD_LOCATION=global` is the standing default (code, `.env.example`, Terraform `genai_location`, `docker-compose.yml`). `GCP_REGION` (Cloud Run, Cloud SQL, Model Armor, Part 2 Live models) stays a US region (`us-central1`). If a hospital client requires US data residency, set `GOOGLE_CLOUD_LOCATION=us` with a model that has enough `us` capacity, and re-run `make evals`.
+Chosen **Option B**: `GOOGLE_CLOUD_LOCATION=global` is the standing default (code, `.env.example`, Terraform `genai_location`, `docker-compose.yml`). `GCP_REGION` (Cloud Run, Cloud SQL, Model Armor, Live voice models) stays a US region (`us-central1`). If a hospital client requires US data residency, set `GOOGLE_CLOUD_LOCATION=us` with a model that has enough `us` capacity, and re-run `make evals`.
 
 Verified 2026-11-29: project-level `cacheConfig` returns `retentionType: EPHEMERAL` and applies across all regions, including `global` (`configure_cache_config.sh --check`). The M9 probe reached `gemini-4-carbon`, `gemini-3.8-flash` and `gemini-3.5-flash-lite` on `global` (4/4 each).
 

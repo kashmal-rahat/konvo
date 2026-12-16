@@ -1,4 +1,4 @@
-"""Spike 5 (Part 2 voice): measure real cascade latency on Vertex AI, stage by stage and end to end.
+"""Spike 5 (voice): measure real cascade latency on Vertex AI, stage by stage and end to end.
 
 Calls Vertex AI for real (speech-to-text, the text model, text-to-speech), so it needs ADC and
 ``GOOGLE_CLOUD_PROJECT`` (read from the environment, or from the repo's gitignored ``.env``). It

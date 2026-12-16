@@ -1,6 +1,6 @@
-# Voice (Part 2)
+# Voice
 
-Patients can talk to the same Riverbend assistant in the browser. A phone-icon **Start voice call** button in the widget header opens a call over a WebSocket. Speech goes through speech-to-text, the same agent as text chat, and text-to-speech. Every Part 1 rule (verification, explicit yes, no invented times, 911/988 screening) is enforced by the same code, with a few voice-specific checks on top.
+Patients can talk to the same Riverbend assistant in the browser. A phone-icon **Start voice call** button in the widget header opens a call over a WebSocket. Speech goes through speech-to-text, the same agent as text chat, and text-to-speech. Every text-chat rule (verification, explicit yes, no invented times, 911/988 screening) is enforced by the same code, with a few voice-specific checks on top.
 
 All patient data in the tests, evals, transcripts and [demo video](https://www.youtube.com/watch?v=P3Ph-AscCk8) is synthetic. The design and every spike measurement are in [ADR-012](adr/ADR-012-voice-cascade-spikes.md), and the build plan is in [`docs/plans/voice/`](plans/voice/README.md).
 
@@ -8,8 +8,8 @@ All patient data in the tests, evals, transcripts and [demo video](https://www.y
 
 | Requirement | Code | Tests | Results |
 |---|---|---|---|
-| Everything from Part 1 by speaking | `riverbend_agent/voice/` (pipeline, factory, turn gate) | `packages/riverbend_agent/tests/voice/test_call_flows.py` (book, cancel, reschedule, confirm, type change, insurance, FAQ, unknown) | [Voice eval results](EVALS.md#voice-results) (gate not yet passed; transcripts follow a passing run) |
-| One shared core, no fork | `riverbend_agent/agent.py` builds one agent with `Channel.VOICE` | `test_voice_agent_live.py::test_build_agent_still_installs_all_six_callbacks_for_web`; import-linter contracts; Part 1 suite unchanged | `make lint` |
+| Everything the text chat does, by speaking | `riverbend_agent/voice/` (pipeline, factory, turn gate) | `packages/riverbend_agent/tests/voice/test_call_flows.py` (book, cancel, reschedule, confirm, type change, insurance, FAQ, unknown) | [Voice eval results](EVALS.md#voice-results) (gate not yet passed; transcripts follow a passing run) |
+| One shared core, no fork | `riverbend_agent/agent.py` builds one agent with `Channel.VOICE` | `test_voice_agent_live.py::test_build_agent_still_installs_all_six_callbacks_for_web`; import-linter contracts; text-chat suite unchanged | `make lint` |
 | Interruptions | `voice/pipeline.py` (barge-in, `clear`), widget `voice/player.ts` | `test_pipeline.py::test_held_turns_one_two_chained_and_barge_in_with_valid_history`; Playwright `voice-call.spec.ts` "interrupting an active reply…" | Eval `voice/interrupt-long-reply`, `voice/yes-over-readback` |
 | Read back dates, times, names, codes | `policy/spoken.py` | `policy/test_spoken.py` (exact text for every readback) | Eval `voice/booking`, `voice/wrong-code` |
 | Short spoken style | `instructions/channel/voice.md` | `test_voice_eval.py` (reply-length metric) | Eval summary "reply words" |
@@ -48,7 +48,7 @@ flowchart LR
 
 **How a call works.** The widget opens the WebSocket on the browser's existing access-code-gated chat session, but the call runs in its own ADK session. The caller hears a cached greeting. The 911/988 message is cached too, so it never depends on a live TTS call. Each final transcript from STT becomes one caller turn. `VoiceTurnGate` checks it for crisis phrases before any model call, then runs the classifier and Model Armor alongside the model, holding all model output until they pass. Tool turns start a cached filler ("Let me check that.") at once. Replies are spoken, and the widget reports each reply as played only when its audio has finished. Captions, the proposal card and the result card are shown on screen. A spoken yes is the only way to confirm during a call. Silence gets "Are you still there?" after 8 s and a goodbye after 8 s more. A call lasts at most 10 minutes, with a spoken warning at 9.
 
-**Why a cascade and these models.** A speech-to-speech model can't run the Part 1 callbacks between hearing and speaking, so the safety screen and commit gate would move into the prompt. The cascade (ADK `CascadeLive`) keeps every rule in tested code. Flash-Lite was the only text model that answered in time under `run_live` in Spike 6 (Flash returned 0/10 replies within 6 s), so it is both the main and the retry model. The STT and TTS models are the Vertex AI cascade models that were available; each has its own location setting (`global` by default).
+**Why a cascade and these models.** A speech-to-speech model can't run the text-chat callbacks between hearing and speaking, so the safety screen and commit gate would move into the prompt. The cascade (ADK `CascadeLive`) keeps every rule in tested code. Flash-Lite was the only text model that answered in time under `run_live` in Spike 6 (Flash returned 0/10 replies within 6 s), so it is both the main and the retry model. The STT and TTS models are the Vertex AI cascade models that were available; each has its own location setting (`global` by default).
 
 **Shared core.** Voice uses the same `LlmAgent`, the same 12 tools, the same `policy/` functions and the same scheduling API as text. The voice prompt adds `instructions/channel/voice.md`. Only the turn source differs: text reads typed messages and buttons, voice reads `VoiceTurnState` through the `ConfirmationSignal` port.
 

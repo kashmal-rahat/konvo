@@ -105,7 +105,7 @@ class GuardDecision:
 
 @dataclass(frozen=True, slots=True)
 class ConfirmationSignal:
-    """Channel-agnostic confirmation port shared by web buttons, web chat text, and Part 2 voice."""
+    """Channel-agnostic confirmation port shared by web buttons, web chat text, and voice."""
 
     channel: Channel
     is_button_confirm: bool

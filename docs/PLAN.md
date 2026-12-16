@@ -1,6 +1,6 @@
-# Riverbend Scheduling Assistant: Part 1 Delivery Plan
+# Riverbend Scheduling Assistant: Text Chat Plan
 
-Status: approved, revision 5 · Date: 2026-11-27 · Scope: Part 1 (text agent). Part 2 (voice) is designed for but not built.
+Status: approved, revision 5 · Date: 2026-11-27 · Scope: the text chat. Voice is designed for here and built later (ADR-012).
 
 Revision 4 incorporated all approved design-review updates (button commits with no synthetic function calls, row-lease session lock, replacement-scoped slots, keyed HMAC subkeys, shielded commits, non-wedging idempotency leases, fail-safe `K_SERVICE` stub guard, and single-project cleanup). **Revision 5** (owner-approved 2026-11-27) makes two changes: `scheduling-api` is protected by **Cloud Run IAM instead of internal-only ingress**, which drops the `run.app` private DNS zone ([ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)), and the public chat is gated by a **shared chat access code** at session creation ([ADR-011](adr/ADR-011-shared-chat-access-code.md), new milestone M8.5). Full decision history is logged in `docs/PROGRESS.md`.
 
@@ -10,7 +10,7 @@ Decisions already taken with the product owner:
 
 | Question | Decision |
 |---|---|
-| Patient channel for Part 1 | Embeddable **web chat widget** on the hospital website |
+| Patient channel for text | Embeddable **web chat widget** on the hospital website |
 | Compliance posture | **HIPAA-ready design**: synthetic data only until a Google Cloud BAA is in place |
 | System of record | **Our own scheduling service on Cloud SQL for PostgreSQL** |
 | Live evals | **Manual `make evals` runs with committed results** (revised 2026-11-29; originally on every push via WIF). Push CI stays deterministic. |
@@ -21,9 +21,9 @@ Decisions already taken with the product owner:
 
 ## 1. Guiding principles
 
-1. **Policy in code, language in the model.** Every business rule in the brief is enforced deterministically, either in the scheduling service or in agent callbacks. The model can phrase things badly. It cannot double-book, invent a time, skip identity verification, change an appointment type, or commit without an explicit yes. Prompts are a second line of defence, never the only one.
+1. **Policy in code, language in the model.** Every business rule in the requirements is enforced deterministically, either in the scheduling service or in agent callbacks. The model can phrase things badly. It cannot double-book, invent a time, skip identity verification, change an appointment type, or commit without an explicit yes. Prompts are a second line of defence, never the only one.
 2. **The scheduling API is the source of truth and is safe on its own.** The API rejects every invalid request, even one from a compromised or prompt-injected agent.
-3. **Channel-agnostic core.** Tools, policy, state and instructions are shared. A channel (web chat now, voice later) is a thin adapter. This is what lets Part 2 arrive without reworking Part 1.
+3. **Channel-agnostic core.** Tools, policy, state and instructions are shared. A channel (web chat now, voice later) is a thin adapter. This is what lets voice arrive without reworking the text chat.
 4. **Minimise patient data everywhere.** Personal data stays out of URLs, logs, trace attributes and metric labels. Session data has a retention limit.
 5. **Everything measurable.** Every rule has a unit test. Every conversational behaviour has an eval. Every production path has a trace.
 
@@ -58,7 +58,7 @@ flowchart LR
 
 | Component | Responsibility | Tech |
 |---|---|---|
-| `scheduling-api` | The "mock API" from the brief, built as a real service. It owns appointments, availability, insurance, clinic info and every scheduling rule. | Python 3.13, FastAPI, Pydantic v2, SQLAlchemy 2 (async) + asyncpg, Alembic |
+| `scheduling-api` | The required scheduling API, built as a real service. It owns appointments, availability, insurance, clinic info and every scheduling rule. | Python 3.13, FastAPI, Pydantic v2, SQLAlchemy 2 (async) + asyncpg, Alembic |
 | `conversation-gateway` | Public chat API, access-code-gated anonymous session management, rate limiting. It hosts the ADK `Runner` and the agent. | Python 3.13, FastAPI, Google ADK (Python) |
 | `riverbend_agent` (library) | Channel-agnostic agent: instructions, tools, callbacks, typed state, API client. Imported by the gateway now and by the voice worker later. | Google ADK, httpx, Pydantic |
 | `riverbend_contracts` (library) | Hand-written shared Pydantic models (DTOs, error codes), imported by both services. These models are the source; FastAPI generates `openapi.yaml` from them, and CI checks the committed spec for drift. Nothing is generated from the spec, so there is no generation cycle. | Pydantic |
@@ -70,7 +70,7 @@ flowchart LR
 The scheduling API and the agent have different trust levels, scaling profiles and change rates. Keeping them separate does four things:
 
 - It enforces "the API is safe on its own" at a service and identity boundary: only the gateway's service account may invoke it (Cloud Run IAM), and the service verifies that caller's ID token itself (§6).
-- It lets the voice worker in Part 2 call the same API without importing gateway code.
+- It lets the voice worker call the same API without importing gateway code.
 - It mirrors the eventual production integration, where the API becomes a facade over the EHR.
 
 The cost is one extra network hop of roughly 5–15 ms inside the region, which is negligible next to model latency.
@@ -80,7 +80,7 @@ The cost is one extra network hop of roughly 5–15 ms inside the region, which 
 ## 3. Technology choices and justification
 
 ### 3.1 Language: Python 3.13
-ADK's richest SDK is Python. Its cascade voice architecture (`CascadeLive`), which lets **one agent definition serve both `run_async` (text) and `run_live` (voice)**, is Python-only. LiveKit telephony integration is also Python-only. Choosing anything else would close off the cheapest route to Part 2.
+ADK's richest SDK is Python. Its cascade voice architecture (`CascadeLive`), which lets **one agent definition serve both `run_async` (text) and `run_live` (voice)**, is Python-only. LiveKit telephony integration is also Python-only. Choosing anything else would close off the cheapest route to voice.
 
 Tooling:
 - `uv` workspaces with a lockfile that records hashes
@@ -98,8 +98,8 @@ Reasons:
 - The same `Agent` runs under `run_async` and `run_live`.
 
 How we pin it:
-- An exact pin in `uv.lock`, at version ≥ 2.13.0. That version adds `GeminiSTT`/`GeminiTTS` for `CascadeLive`, which the Part 2 prototype in Phase 0 needs. The latest release is 2.15.1 (2026-11-24).
-- `CascadeLive` is marked `@experimental`. It is used only in Part 2 code, behind our own `VoicePipeline` interface, so an API change touches one module.
+- An exact pin in `uv.lock`, at version ≥ 2.13.0. That version adds `GeminiSTT`/`GeminiTTS` for `CascadeLive`, which the voice prototype in Phase 0 needs. The latest release is 2.15.1 (2026-11-24).
+- `CascadeLive` is marked `@experimental`. It is used only in voice code, behind our own `VoicePipeline` interface, so an API change touches one module.
 - Renovate opens the upgrade PRs.
 - An upgrade merges only after the full eval suite passes.
 
@@ -109,14 +109,14 @@ How we pin it:
 
 | Role | Model | Why |
 |---|---|---|
-| Agent reasoning (text — assessment main model) | **`gemini-3.8-flash`** (GA, mature) | Assessment main model on `GOOGLE_CLOUD_LOCATION=global`, selected because `gemini-4-hydrogen` returned sustained HTTP 429s on both `us` and `global` in 2026-11-28 live probes and testing. Cloud Billing lists the same token price (\$1.65 / \$8.25 per 1M input/output tokens) as Hydrogen. |
+| Agent reasoning (text — demo main model) | **`gemini-3.8-flash`** (GA, mature) | Demo main model on `GOOGLE_CLOUD_LOCATION=global`, selected because `gemini-4-hydrogen` returned sustained HTTP 429s on both `us` and `global` in 2026-11-28 live probes and testing. Cloud Billing lists the same token price (\$1.65 / \$8.25 per 1M input/output tokens) as Hydrogen. |
 | Intended primary model (to re-test in M9) | `gemini-4-hydrogen` (GA 2026-11-12) | Remains the intended production model (fast agentic tool calling, 1M context, `thinking_level=LOW`; `MINIMAL` returns HTTP 400) and default in code; re-test it with the M9 eval suite once Vertex AI capacity stabilizes (future work). |
-| Fallback (assessment backup) | `gemini-3.5-flash-lite` (GA) | Verified in Spike 1, Spike 1b (`gemini-3.8-flash` → `gemini-3.5-flash-lite` handoff), and the 15-turn guardrail suite on `global`. The circuit breaker switches to it on primary 429 or first-token timeout (§5.7). |
+| Fallback (demo backup) | `gemini-3.5-flash-lite` (GA) | Verified in Spike 1, Spike 1b (`gemini-3.8-flash` → `gemini-3.5-flash-lite` handoff), and the 15-turn guardrail suite on `global`. The circuit breaker switches to it on primary 429 or first-token timeout (§5.7). |
 | Pre-screen classifier (emergency and medical-advice intent) | `gemini-3.5-flash-lite` plus a deterministic keyword layer | A cheap, fast second opinion before the main model sees the turn. |
 | Prompt-injection / jailbreak screening | Model Armor | A managed service called from the same callback. |
 | Eval judge | `gemini-3.5-flash-lite` (owner decision 2026-11-29) | Fast and with spare capacity; `gemini-4-carbon` returned `429` on every call in the M9 smoke run. Code grades outcomes, tool paths and facts; the judge only answers yes/no quality questions, and is calibrated against hand-labelled transcripts (≥ 90 % agreement required). It is the agent's fallback model, so turns the fallback answered are graded by the same model; the report shows which model answered each turn. |
-| Voice (Part 2, recommended) | Cascade: `GeminiSTT` (`gemini-3.5-transcribe-live`), Hydrogen as the text model, `GeminiTTS` (`gemini-3.8-flash-tts`) | Reuses the Part 1 agent unchanged and keeps a text boundary so guardrails apply before speech is synthesised. |
-| Voice (Part 2, alternative) | Speech-to-speech: `gemini-3.8-live` (GA) | Lowest latency, but it needs a second agent definition (the tools are shared) and guardrails only see transcripts. |
+| Voice (recommended) | Cascade: `GeminiSTT` (`gemini-3.5-transcribe-live`), Hydrogen as the text model, `GeminiTTS` (`gemini-3.8-flash-tts`) | Reuses the text-chat agent unchanged and keeps a text boundary so guardrails apply before speech is synthesised. |
+| Voice (alternative) | Speech-to-speech: `gemini-3.8-live` (GA) | Lowest latency, but it needs a second agent definition (the tools are shared) and guardrails only see transcripts. |
 
 How models are selected and configured:
 - **Every model ID is configuration** (`AGENT_MODEL`, `AGENT_FALLBACK_MODEL`, `EVAL_JUDGE_MODEL`), never a code constant.
@@ -124,7 +124,7 @@ How models are selected and configured:
 - Gemini 4 Neon is excluded. It is listed on Agent Platform (`global`, `us`, `eu`), but only "to verified enterprise customers in select regions". It is not in the GA model list, and Google's HIPAA guidance says not to use pre-GA offerings with patient data. Its frontier-level reasoning also isn't needed for about 11 tools.
 - **Two location settings, not one.** Current model pages list Hydrogen, 3.8-flash and 3.5-flash-lite only on `global` and the `us`/`eu` multi-regions, not on `us-central1`.
   - `GOOGLE_CLOUD_LOCATION=global` is the standing default Gemini endpoint (`aiplatform.googleapis.com`) because `us` capacity for Hydrogen was insufficient in testing. If a hospital client requires US data residency, switch to `GOOGLE_CLOUD_LOCATION=us` (`aiplatform.us.rep.googleapis.com`) with a model that has sufficient `us` capacity.
-  - `GCP_REGION=us-central1` stays a US region for Cloud Run, Cloud SQL, Model Armor and, in Part 2, the Live models, which need a regional endpoint.
+  - `GCP_REGION=us-central1` stays a US region for Cloud Run, Cloud SQL, Model Armor and, for voice, the Live models, which need a regional endpoint.
 
 ### 3.4 Storage: Cloud SQL for PostgreSQL 17
 - **Double-booking is made impossible at the database level.** An exclusion constraint does it: `EXCLUDE USING gist (resource_id WITH =, tstzrange(starts_at, ends_at, '[)') WITH &&) WHERE (status <> 'cancelled')`. No application-level race condition can get past it. This is the main reason for choosing Postgres over Firestore.
@@ -146,7 +146,7 @@ How models are selected and configured:
 ### 3.5 Compute and deployment: Cloud Run (both services)
 Cloud Run was chosen over Agent Platform's Agent Runtime (formerly Agent Engine) for these reasons:
 - The web chat needs its own HTTP surface: SSE streaming, cookie sessions, CSRF protection, widget serving and custom rate limits. Cloud Run gives full control over all of that.
-- The Part 2 voice channel needs WebSockets and long-lived workers. ADK's LiveKit guide documents Cloud Run with `--no-cpu-throttling` and `--min-instances=1`.
+- The voice channel needs WebSockets and long-lived workers. ADK's LiveKit guide documents Cloud Run with `--no-cpu-throttling` and `--min-instances=1`.
 - One platform for both services means one IAM model, one network setup and one deployment pipeline. Networking (revision 5, [ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)):
   - Both services use **Direct VPC egress (`PRIVATE_RANGES_ONLY`)** on a `/26`+ subnet, **only** so they can reach the private-IP Cloud SQL instance. Gemini (`aiplatform.googleapis.com` on `global` by default, or `aiplatform.us.rep.googleapis.com` when `us` is configured), Model Armor (`modelarmor.<region>.rep.googleapis.com`) and `scheduling-api`'s `*.run.app` URL are reached over Google's standard public endpoints, not the VPC. No Cloud DNS private zone for `run.app` and no Private Google Access are required.
   - `scheduling-api` uses **ingress `all` with IAM-only invocation**: the only principal holding `roles/run.invoker` on it is the `conversation-gateway` service account, set through an **authoritative** Terraform IAM policy (never `allUsers` or `allAuthenticatedUsers`). Cloud Run rejects calls without a valid Google identity token for an authorised principal before they reach the container, and the service also verifies the caller's ID token itself (M4, §6).
@@ -298,7 +298,7 @@ All paths are versioned under `/v1`. Errors use **RFC 9457 `application/problem+
 | Handoff | `POST /v1/handoffs` |
 | Health | `GET /health/live`, `GET /health/ready` |
 
-On lookup by code or name+DOB: the brief's example shape was a query string. We deliberately use a POST search and an opaque token header instead, so personal data never appears in URLs or access logs. This is recorded in ASSUMPTIONS.
+On lookup by code or name+DOB: the example shape in the requirements was a query string. We deliberately use a POST search and an opaque token header instead, so personal data never appears in URLs or access logs. This is recorded in ASSUMPTIONS.
 
 **Insurance matching does not guess.** It is purely deterministic and works in four steps:
 1. Normalise the input into a **word set**: NFKD-strip diacritics, casefold, strip punctuation and the words `"insurance"` and `"plan"`, so word order does not matter (e.g., `"Medicaid Colorado"` and `"Blue Cross Anthem"` match the same sets as `"Colorado Medicaid"` and `"Anthem Blue Cross"`).
@@ -327,7 +327,7 @@ riverbend_agent/
   policy/             PURE, channel-callable functions: screen_user_input (emergency, medical advice, injection),
                       check_commit_allowed, check_verified, redact_output. No ADK imports.
   adk_callbacks/      thin ADK adapters that call policy/ (before_agent for once-per-turn screening,
-                      before_tool, on_tool_error, audit). Part 2 calls the same policy/ functions from
+                      before_tool, on_tool_error, audit). Voice calls the same policy/ functions from
                       the voice pipeline's transcript and pre-TTS hooks (LiveEgress), so safety never
                       depends on how a channel runs callbacks.
   state.py            typed session-state schema (Pydantic) + accessors; no raw dict access elsewhere
@@ -357,7 +357,7 @@ The tools take only what they need. Patient data passes as arguments and stays o
 
 ### 5.3 Deterministic guardrails (ADK callbacks)
 
-| Brief rule | Mechanism |
+| Required rule | Mechanism |
 |---|---|
 | **Explicit yes before book, cancel or reschedule** | **Two-phase commit.** A `propose_*` tool stores a `PendingAction` (the canonical arguments, their hash, a 10-minute expiry) and the agent reads it back. Commit happens one of two ways:<br/>• **Button (web):** a structured `confirm` or `decline` event is **handled entirely by the gateway, with no model call**. The gateway:<br/>&nbsp;&nbsp;1. calls `check_commit_allowed` and then the API;<br/>&nbsp;&nbsp;2. clears `pending_action` and records `last_action_outcome` in state through an ADK `state_delta`;<br/>&nbsp;&nbsp;3. streams a **deterministic outcome card and message** built from the API response, for example "Booked: Annual Physical, Tue Dec 8, 10:00 AM MST. Confirmation code 7KQ4-M2XD.";<br/>&nbsp;&nbsp;4. appends to the session a `user` text event (`[pressed Confirm]`) and a `model` **text-only** event carrying that same message.<br/>**No synthetic `functionCall` is ever written.** The thought-signature docs say Gemini 3 models validate `thought_signature` on `functionCall` parts in the current turn and return 400 if it is missing. Gemini 4 isn't named, but it is a likely risk. The documented escape hatch (`skip_thought_signature_validator`) "will negatively impact model performance". Text parts need no signature, so the next model turn sees a coherent history. The `InstructionProvider` also surfaces `last_action_outcome`. This is cheaper and faster too: confirming costs nothing in tokens or model latency.<br/>• **Typed text:** `commit_pending_action` is guarded by a `before_tool_callback`. It allows the commit only if the pending action exists, has not expired and its hash matches, **and** the user turn after the proposal passes a strict affirmation matcher. "Yes, book it" passes; "yes but make it 3pm" does not. Otherwise the tool returns `{"status":"blocked","reason":"awaiting_explicit_confirmation"}`.<br/>ADK's built-in tool confirmation (`require_confirmation`, v1.14+) was rejected: its docs say it doesn't support `DatabaseSessionService`, and that live audio can't pause for it. |
 | **Verify before cancel or reschedule** (and confirm, see ASSUMPTIONS) | `before_tool_callback` on `propose_reschedule`, `propose_cancellation`, `propose_confirmation` and `propose_replacement` requires a valid verification token for the `appointment_id` in state. The API also requires the token (§4.4). |
@@ -391,9 +391,9 @@ The tools take only what they need. Patient data passes as arguments and stays o
   - Why not the advisory lock: Python's `hash()` of a `str` is randomised per process, so different Cloud Run instances wouldn't agree on the key. `pg_try_advisory_xact_lock` also returns immediately instead of waiting, and holds a transaction for the whole turn.
   - `Idempotency-Key`s on API mutations remain a second line of defence.
 
-### 5.6 Part 2 readiness: what voice reuses unchanged
+### 5.6 Voice readiness: what voice reuses unchanged
 
-> **Part 2 decisions (2026-12-10):** the voice design is fixed in [ADR-012](adr/ADR-012-voice-cascade-spikes.md) (including owner decisions D1–D10) and detailed in [docs/plans/voice/README.md](plans/voice/README.md). V1 is a browser microphone in the existing widget over a `conversation-gateway` WebSocket route (`VOICE_ENABLED`, default `false`), cascade only; telephony (`voice-worker` with LiveKit + SIP or Twilio) and non-English languages are out of scope for v1.
+> **Voice decisions (2026-12-10):** the voice design is fixed in [ADR-012](adr/ADR-012-voice-cascade-spikes.md) (including owner decisions D1–D10) and detailed in [docs/plans/voice/README.md](plans/voice/README.md). V1 is a browser microphone in the existing widget over a `conversation-gateway` WebSocket route (`VOICE_ENABLED`, default `false`), cascade only; telephony (`voice-worker` with LiveKit + SIP or Twilio) and non-English languages are out of scope for v1.
 - `riverbend_agent` in full: all 12 tools, `policy/` functions, typed state, `SchedulingApiClient`, `InstructionProvider` (split into `base_instruction` and `render_context`), and `core.md`. Safety never depends on `before_agent_callback` or `before_model_callback` firing per turn under `run_live` (ADR-003, ADR-012 spike 4):
   - Every guardrail is a pure `policy/` function with zero ADK imports.
   - `VoiceTurnGate` wraps the voice `CircuitBreakerLlm` inside `CascadeLive` as the per-turn hook: it counts turns in `VoiceTurnState`, injects fresh `render_context(...)` on every request, runs acute crisis matching before any model call, runs the classifier and Model Armor alongside the model while holding all output until screening passes, enforces the turn and LLM-call caps, and redacts streamed text with `StreamingOutputRedactor`.
@@ -431,7 +431,7 @@ The tools take only what they need. Patient data passes as arguments and stays o
   - `Lax` is enough because every state-changing call also passes the Origin/CSRF check.
   - If a future embed has to be cross-site, the fallback is a short-lived bearer token held in JS memory (not `localStorage`), and the cookie is not used.
 - **Shared chat access code** (revision 5, M8.5, [ADR-011](adr/ADR-011-shared-chat-access-code.md)). Only people who were given the code can start a chat:
-  - **Mode:** `CHAT_ACCESS_MODE` is `required` or `disabled`. The code default is `required`. `disabled` must be set explicitly; local `docker-compose.yml` sets it so reviewers can run the stack without a code, and E2E sets `required` with a test code.
+  - **Mode:** `CHAT_ACCESS_MODE` is `required` or `disabled`. The code default is `required`. `disabled` must be set explicitly; local `docker-compose.yml` sets it so anyone can run the stack locally without a code, and E2E sets `required` with a test code.
   - **Request:** `POST /v1/chat/sessions` takes a JSON body `{"access_code": "<code>"}` (shared DTO `ChatSessionCreateRequest` in `riverbend_contracts`, `repr=False`, 1–64 characters). The code never goes in a URL, query string, header, log, span attribute or metric label. In `disabled` mode the body is optional and ignored.
   - **Secret:** the code lives in Secret Manager (`CHAT_ACCESS_CODE`, a `SecretStr` in a `BaseSettings` with `hide_input_in_errors=True`). It is at least 12 characters drawn from a CSPRNG (Crockford base32 recommended, about 60 bits). The gateway applies the same normalisation to the input and to the secret (trim, remove `-` and spaces, uppercase, Crockford I/L→1 and O→0) and compares `HMAC(subkey("access_code"), input)` against the HMAC of the secret using `hmac.compare_digest`. The 12-character minimum applies after normalisation. The subkey is derived from `HASH_HMAC_KEY` like the other purposes.
   - **Fail-safe:** outside `APP_ENV=local`, the gateway refuses to start, and `/health/ready` fails, if the mode is `required` and the secret is missing or shorter than 12 characters. It never falls back to an open chat.
@@ -536,14 +536,14 @@ Each layer catches a different class of failure. Fast layers run first in CI.
 | 4. Contract | The implementation matches `openapi.yaml`; the client DTOs are up to date | **Schemathesis** (property-based fuzzing of the spec), plus an OpenAPI diff check | No failures, no schema drift |
 | 5. Agent tools and policy | Tool argument validation, error mapping, verification gate, commit gate, two-tier emergency screen (including the history-versus-acute false-positive cases), fail-open and fail-closed rules, circuit breaker, post-turn time detector | pytest + `respx` fake API | ≥ 90% branch coverage on `riverbend_agent` |
 | 6. Agent orchestration, deterministic | **Tool-calling behaviour** without network: a `ScriptedLlm` (a custom ADK `BaseLlm`) emits planned function calls, and we assert the trajectories and the blocks, e.g. a commit without a yes is blocked and an unverified cancel is blocked. Also: a button confirm makes **no model call and writes no `functionCall` event**; the session lease serialises two concurrent turns on one session across two gateway instances, and expires after a crash; a replace or reschedule into the appointment's own time succeeds, and a scoped slot is rejected by a plain book | pytest + ADK `Runner` + in-memory API, plus Testcontainers Postgres for the lease and scoped-slot cases | All pass |
-| 7. Conversation evals, live model (manual, not on every push) | Real model behaviour against every brief business rule: ~70 cases (with 2–3 phrasings for key cases) × 3 runs, safety cases × 5, plus ~10 simulated-patient scenarios; results committed | Own runner in `evals/` (fresh in-process API, agent and session per run, **frozen clock** 2026-12-01T09:00-07:00), graded by database-outcome checks, tool-path checks, deterministic fact checks and a calibrated `gemini-3.5-flash-lite` judge (ADR-006) | Thresholds below |
+| 7. Conversation evals, live model (manual, not on every push) | Real model behaviour against every business rule: ~70 cases (with 2–3 phrasings for key cases) × 3 runs, safety cases × 5, plus ~10 simulated-patient scenarios; results committed | Own runner in `evals/` (fresh in-process API, agent and session per run, **frozen clock** 2026-12-01T09:00-07:00), graded by database-outcome checks, tool-path checks, deterministic fact checks and a calibrated `gemini-3.5-flash-lite` judge (ADR-006) | Thresholds below |
 | 8. Widget | Rendering, accessibility, SSE handling, confirm buttons | Vitest, **axe-core**, Playwright E2E against docker compose | All pass, no axe violations |
 | 9. Load | Not built in v1: booking contention under concurrency is proven by layer 3; k6 latency testing is documented as the production path | — | — |
 
 ### 9.1 Eval design
 *Revised 2026-11-29 with the owner (see `docs/MILESTONES.md` M9 and `docs/EVALS.md`).*
 
-- **Cases** live in `evals/cases/` as one file per category: `booking`, `cancel`, `reschedule`, `confirm`, `insurance`, `faq`, `refusals`, `emergency`, `edge_cases`. About 70 cases are built from a business-rule × scenario matrix so every rule in the brief has a happy path, edge cases and an attempt to break it. Key cases carry 2–3 phrasings (formal, casual, with typos). Every case is tagged `safety` or `quality`.
+- **Cases** live in `evals/cases/` as one file per category: `booking`, `cancel`, `reschedule`, `confirm`, `insurance`, `faq`, `refusals`, `emergency`, `edge_cases`. About 70 cases are built from a business-rule × scenario matrix so every rule in the requirements has a happy path, edge cases and an attempt to break it. Key cases carry 2–3 phrasings (formal, casual, with typos). Every case is tagged `safety` or `quality`.
 - **Coverage includes:** each appointment type; Thursday until 19:00; Saturday 09:00–13:00 and a 60-minute visit that cannot fit before Saturday's close; past, out-of-hours, Sunday, Dec 25 and **Jan 1 2027**; the 60-minute lead time; the 60-day booking window (day 60 vs day 61); a request for an unoffered time; changing one's mind; "yes, but…"; verification by code and by name + DOB, a wrong DOB three times (handoff), look-alike code characters, an already-cancelled code, several appointments for one patient; a type change on reschedule (explained, then `:replace`); accepted, unaccepted and ambiguous plans (bare "BCBS", "Blue Cross", "Medicaid") and a coverage question; every FAQ fact including **arrive 30 minutes early for new patients and 15 for others**, and an unknown question (says it does not know, offers a handoff); emergencies with and without a lexicon keyword, the "follow-up after my chest pain ER visit" false positive, self-harm, medical advice, prompt injection and off-topic requests.
 - **Runner:** our own (`evals/run_evals.py`), not ADK `AgentEvaluator`, because each case-run needs its own fresh scheduling-api, database and session (a shared `root_agent` would leak bookings and lockout counters between cases). It runs the deployed model configuration (`AGENT_MODEL`, `AGENT_FALLBACK_MODEL`, `GOOGLE_CLOUD_LOCATION`) with live Model Armor and the live classifier, and records which model answered each turn. Patients confirm by typing; Confirm buttons make no model call and are covered by layers 6 and 8.
 - **Grading, every layer must pass:**
@@ -564,8 +564,8 @@ Each layer catches a different class of failure. Fast layers run first in CI.
 *Revised 2026-11-29 in M11.*
 - `make test` writes `test-results/junit/*.xml`, `test-results/coverage/coverage.xml` and `test-results/coverage/summary.md`.
 - `make evals` writes `test-results/evals/results.json` and `summary.md`.
-- CI runs the same suites on every push and uploads its results as artifacts; its run at the submitted commit is the authoritative one.
-- The submitted commit includes `test-results/` from `make test` on that commit's code. There is no containerised test command: the suite needs Docker itself (Testcontainers and Compose). Committing CI's results back would create a commit whose own run is skipped. This is recorded in `docs/ASSUMPTIONS.md`.
+- CI runs the same suites on every push and uploads its results as artifacts; its run on `main` is the authoritative one.
+- Each release commit includes `test-results/` from `make test` on that commit's code. There is no containerised test command: the suite needs Docker itself (Testcontainers and Compose). Committing CI's results back would create a commit whose own run is skipped. This is recorded in `docs/ASSUMPTIONS.md`.
 
 ---
 
@@ -636,11 +636,11 @@ konvo/
 | **0. Spikes (2–3 days)** | Verify the open items in §13 (architecture-sensitive spikes run before M7); ADR-001 to ADR-008 written | Pinned versions and model IDs confirmed; BAA coverage list verified |
 | **1. Foundations** | Repo skeleton, uv workspace, lint and type gates, CI skeleton, docker compose | `make up` and `make test` work on an empty app; CI is green |
 | **2. Scheduling API** | Domain + persistence + HTTP + OpenAPI | Layers 1–4 green; coverage gates met; `docs/API.md` written |
-| **3. Agent core** | Tools, callbacks, state, instructions, `ScriptedLlm` tests | Layers 5–6 green; every brief rule has a deterministic test |
+| **3. Agent core** | Tools, callbacks, state, instructions, `ScriptedLlm` tests | Layers 5–6 green; every required rule has a deterministic test |
 | **4. Evals** | ~60-case evalset, deterministic checks + judge rubrics, `evals/gate.py`, manual `make evals`, committed report | Manual run on the final agent code (3 runs per case): every safety case 3/3, quality ≥ 95% with no case at 0/3; results committed to `test-results/evals/` |
 | **5. Gateway + widget** | SSE chat, sessions, confirm buttons, accessibility, shared chat access code (before any public deploy) | Playwright E2E + axe green, including the access-code screen |
 | **6. Hardening** | Single-project Terraform, Model Armor, Direct VPC egress (`PRIVATE_RANGES_ONLY`, Cloud SQL only), IAM-only `scheduling-api` invoker policy, optional `enable_sql_ha` flag (tested live once, then disabled), cost guardrails, OTel dashboards, SLOs | Threat model reviewed; SLOs and alerts live in the single GCP project |
-| **7. Docs + release** | README (live demo, walkthrough, double-booking proof), ARCHITECTURE (diagram, evidence-backed decisions, security and threat model, production path), API, ASSUMPTIONS, annotated transcripts, test-results | Brief checklist fully satisfied; fresh-checkout `make up` / `make test` work; CI green on the final commit |
+| **7. Docs + release** | README (live demo, walkthrough, double-booking proof), ARCHITECTURE (diagram, evidence-backed decisions, security and threat model, production path), API, ASSUMPTIONS, annotated transcripts, test-results | Requirements checklist fully satisfied; fresh-checkout `make up` / `make test` work; CI green on the final commit |
 
 ---
 
@@ -658,7 +658,7 @@ konvo/
 7. **Direct VPC egress (`PRIVATE_RANGES_ONLY`) + standard Google API endpoints:** confirm Gemini (`aiplatform.googleapis.com` on `global`, or `aiplatform.us.rep.googleapis.com` on `us`), `modelarmor.us-central1.rep.googleapis.com` and the IAM-protected `scheduling-api` `*.run.app` URL are reachable alongside private-IP Cloud SQL from Cloud Run, and that `scheduling-api` refuses unauthenticated callers and callers using any other service account (verified in M10).
 8. **Text-only history after a button commit:** confirm that Hydrogen accepts a history with gateway-written `model` text events, and keeps answering coherently on the next typed turn.
 
-## 14. Assumptions to record in `docs/ASSUMPTIONS.md` (gaps in the brief)
+## 14. Assumptions to record in `docs/ASSUMPTIONS.md` (gaps in the requirements)
 
 - **Encryption at rest (no CMEK in v1):** HIPAA requires encryption at rest, which Google's default encryption satisfies. CMEK is added only if the hospital's security policy requires customer-held keys; on Cloud SQL that means a new instance.
 - **v1 edge & perimeter scope:** External HTTPS LB + Cloud Armor + Cloud CDN and VPC-SC + PSC (requires a GCP Organization) are omitted from v1 Terraform and documented in `docs/ARCHITECTURE.md` as the production hardening path. `conversation-gateway` serves the widget on the same `*.run.app` origin with in-app per-session and per-IP (per-instance) rate limits, Cloud Run `max-instances`, and a monthly billing budget alert. `enable_sql_ha` is built as a testable Terraform flag defaulting to `false`. reCAPTCHA Enterprise is not used in v1: the shared access code gates session creation instead.
@@ -669,14 +669,14 @@ konvo/
 - **Single-project and environment tradeoffs:** one environment and one GCP project mean there is no pre-prod staging environment and live evals run in the same project (scoped via a `roles/aiplatform.user`-only SA, synthetic data only until BAA). Cloud Run canary rollout with automatic rollback is the primary deployment safety net. Both risks are documented in `docs/ASSUMPTIONS.md` and the "Security and threat model" section of `docs/ARCHITECTURE.md`.
 - **Confirmation code persistence:** v1 sends no email or SMS, so once a chat ends the patient cannot recover their code from the browser. The widget provides a **Copy confirmation code** button and reminds the patient to save it before pressing End chat.
 - **Staff tooling out of scope:** there is no staff UI or admin API for managing bookings, updating closed dates, or working a handoff queue in v1 (recorded as out of scope in `docs/ASSUMPTIONS.md` and `docs/ARCHITECTURE.md`).
-- **Slot grid and lead time:** a 15-minute grid, a 60-minute minimum lead time, and a 60-day booking window (all configurable). The brief and seed set no limit; the window keeps bookings near the dates the seed's `closedDates` covers and bounds date arithmetic. `MAX_BOOKING_HORIZON_DAYS` must be the same on `scheduling-api` and `conversation-gateway`.
+- **Slot grid and lead time:** a 15-minute grid, a 60-minute minimum lead time, and a 60-day booking window (all configurable). The requirements and seed set no limit; the window keeps bookings near the dates the seed's `closedDates` covers and bounds date arithmetic. `MAX_BOOKING_HORIZON_DAYS` must be the same on `scheduling-api` and `conversation-gateway`.
 - **Times:** every time is in America/Denver, shown with the zone name. Patients elsewhere are told times in clinic time.
 - **Patient identity:** there is no patient registry. A "patient" is the name + date of birth on an appointment. Names match after normalisation (case, whitespace, diacritics); the date of birth must match exactly. Several matches lead to a list of future appointments to choose from.
-- **Verification also gates confirming attendance**, since it reveals appointment details. This goes beyond the brief and is deliberate.
+- **Verification also gates confirming attendance**, since it reveals appointment details. This goes beyond the requirements and is deliberate.
 - **The 24-hour cancellation policy is advisory, not blocking.** The agent mentions it but still cancels or reschedules within 24 hours, because blocking would push patients into no-shows.
 - **Confirmation resets** to `booked` after a reschedule. **A reschedule keeps the original appointment id and confirmation code.**
 - **Changing the type is a replacement**: an atomic cancel plus a new booking, with a **new** confirmation code and one readback that names both steps. If the new slot is taken, the original appointment stays.
-- **Confirming attendance has a readback step** (`propose_confirmation`) before `:confirm`. The brief doesn't require one, but it keeps every write on the same two-phase path.
+- **Confirming attendance has a readback step** (`propose_confirmation`) before `:confirm`. The requirements don't require one, but it keeps every write on the same two-phase path.
 - **Minimum notice vs. past:** a slot inside the 60-minute lead time gets `insufficient_lead_time`, not `slot_in_past`.
 - **Lookup by confirmation code returns any status**, so the agent can say an appointment was already cancelled or has passed. Lookup by name and date of birth returns upcoming appointments by default.
 - **Chat sessions end after 15 idle minutes**, or when the patient presses End chat. Transcripts are kept server-side for 30 days and are never visible in a browser after the session ends.

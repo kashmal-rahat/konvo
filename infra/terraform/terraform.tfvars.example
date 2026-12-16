@@ -15,7 +15,7 @@ conversation_gateway_image = "us-central1-docker.pkg.dev/your-gcp-project-id/riv
 enable_sql_ha           = false
 sql_deletion_protection = true
 
-# Assessment-readiness flags (defaults: false / 0; set true / 1 in gitignored terraform.tfvars during assessment week)
+# Demo-readiness flags (defaults: false / 0; set true / 1 in gitignored terraform.tfvars while the public demo is live)
 gemini_priority_paygo        = false
 gateway_min_instances        = 0
 scheduling_api_min_instances = 0
@@ -30,5 +30,5 @@ alert_email = "ops-alerts@example.com"
 # Optional GCS Terraform state bucket (grants read-only objectViewer to ci-nightly SA)
 tf_state_bucket = "replace-with-your-gcp-project-id-tfstate"
 
-# Part 2 voice feature flag (default false; enable only after text smoke checks pass)
+# Voice feature flag (default false; enable only after text smoke checks pass)
 voice_enabled = false

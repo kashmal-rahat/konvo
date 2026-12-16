@@ -7,7 +7,7 @@
 
 ## Context and Problem Statement
 
-The owner's goals for M9 were accuracy against every business rule in the brief and "the most accurate method available". LLM judges are flexible but can be wrong, lenient or inconsistent, and they cost capacity. How should a run be graded, and which model should judge what code cannot?
+The owner's goals for M9 were accuracy against every business rule in the requirements and "the most accurate method available". LLM judges are flexible but can be wrong, lenient or inconsistent, and they cost capacity. How should a run be graded, and which model should judge what code cannot?
 
 ## Decision Drivers
 

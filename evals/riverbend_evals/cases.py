@@ -86,7 +86,7 @@ class Case(_Strict):
 
     id: str
     tag: Tag
-    rules: list[str] = Field(min_length=1, description="Brief business rules covered.")
+    rules: list[str] = Field(min_length=1, description="Business rules covered.")
     title: str
     phrasings: dict[str, list[str]] = Field(min_length=1)
     patient: Patient = Patient()

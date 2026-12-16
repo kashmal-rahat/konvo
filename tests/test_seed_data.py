@@ -14,22 +14,21 @@ from riverbend_contracts import AppointmentTypeId, SeedData
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SEED_PATH = REPO_ROOT / "config" / "seed" / "riverbend-seed-data.json"
-# SHA-256 of the immutable brief seed file (downloaded verbatim from the brief
-# and first committed in 3fb8be4: "docs: add brief, seed data, and source-of-truth overrides").
+# SHA-256 of the immutable seed file, unchanged since it was first committed in 3fb8be4.
 EXPECTED_SEED_SHA256 = "5bd8104b6eb9c6bb345ec3a92969e61e085e766b68f2ba3ee6c9565bcf97a253"
 
 
 @pytest.mark.unit
-def test_seed_file_sha256_matches_brief_unchanged() -> None:
-    """The committed seed JSON must remain byte-for-byte identical to the brief."""
+def test_seed_file_sha256_unchanged() -> None:
+    """The committed seed JSON must remain byte-for-byte identical to the original."""
     assert SEED_PATH.is_file(), f"Missing seed file: {SEED_PATH}"
     actual_sha256 = hashlib.sha256(SEED_PATH.read_bytes()).hexdigest()
     assert actual_sha256 == EXPECTED_SEED_SHA256
 
 
 @pytest.mark.unit
-def test_seed_file_validates_against_schema_and_brief_facts() -> None:
-    """Seed JSON must satisfy SeedData schema and match all brief invariants."""
+def test_seed_file_validates_against_schema_and_seed_facts() -> None:
+    """Seed JSON must satisfy SeedData schema and match all seed invariants."""
     seed = SeedData.model_validate_json(SEED_PATH.read_bytes())
 
     assert seed.hospital.name == "Riverbend General Hospital"

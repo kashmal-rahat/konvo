@@ -1,7 +1,7 @@
 """Deterministic offline StubChatLlm for explicit local mode (APP_ENV=local, LLM_MODE=stub).
 
 NEVER enabled automatically or outside local; calls real riverbend_agent tools against
-scheduling-api so reviewers and Playwright E2E tests exercise the complete stack offline.
+scheduling-api so developers and Playwright E2E tests exercise the complete stack offline.
 """
 
 from __future__ import annotations

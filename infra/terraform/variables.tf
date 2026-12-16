@@ -181,7 +181,7 @@ variable "tf_state_bucket" {
   default     = ""
 }
 
-# --- Part 2 Voice Settings (ADR-012, README §5.6, V6 §1) ---
+# --- Voice Settings (ADR-012, README §5.6, V6 §1) ---
 
 variable "voice_enabled" {
   description = "Enable the browser voice WebSocket route and widget microphone button on conversation-gateway (off by default)."

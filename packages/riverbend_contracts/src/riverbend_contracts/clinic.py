@@ -18,7 +18,7 @@ from pydantic import (
 from riverbend_contracts.enums import AppointmentTypeId, InsuranceStatus
 
 DEFAULT_BOOKING_HORIZON_DAYS: Final = 60
-"""How many days ahead a patient can book (clinic policy; the brief and seed set no limit).
+"""How many days ahead a patient can book (clinic policy; the requirements and seed set no limit).
 
 Shared default for scheduling-api, which enforces it, and riverbend_agent, which shows the
 patient the bookable dates. Both read the same ``MAX_BOOKING_HORIZON_DAYS`` setting, so set it

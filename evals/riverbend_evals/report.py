@@ -1,4 +1,4 @@
-"""Write test-results/evals/results.json and a summary.md a reviewer can read in minutes."""
+"""Write test-results/evals/results.json and a summary.md a reader can take in within minutes."""
 
 from __future__ import annotations
 

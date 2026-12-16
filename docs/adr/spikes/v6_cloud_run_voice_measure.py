@@ -1,4 +1,4 @@
-"""V6 (Part 2 voice): measure deployed Cloud Run voice gateway with synthetic audio.
+"""V6 (voice): measure deployed Cloud Run voice gateway with synthetic audio.
 
 Drives the deployed ``conversation-gateway`` HTTP + WebSocket routes using synthetic 16 kHz PCM
 rendered locally with macOS ``say`` and streamed in real-time 64 ms (2,048-byte) frames. Never

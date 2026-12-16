@@ -1,4 +1,4 @@
-# Riverbend Scheduling Assistant — Part 1 Milestones
+# Riverbend Scheduling Assistant — Text Chat Milestones
 
 Each milestone is sized for **one fresh implementation session**. Milestones follow `docs/PLAN.md` (Revision 5) and the standing single-environment / single-GCP-project rule:
 
@@ -31,7 +31,7 @@ M1 (Repo, Seed, Contracts, CI)
 * **Scope:**
   * Initialize `uv` workspace (`pyproject.toml`, `uv.lock` with hashes) targeting Python 3.13 and pinning `google-adk==2.15.1` (≥ 2.13.0).
   * Create workspace layout: `services/scheduling_api`, `services/conversation_gateway`, `packages/riverbend_contracts`, `packages/riverbend_agent`, `web/chat-widget` (stub), `evals/` (stub), `infra/terraform/` (stub), `docs/adr/`.
-  * Add a SHA-256 checksum test verifying the already-committed `config/seed/riverbend-seed-data.json` matches the brief seed JSON unchanged.
+  * Add a SHA-256 checksum test verifying the already-committed `config/seed/riverbend-seed-data.json` matches the original seed JSON unchanged.
   * Define hand-written DTOs, enums, and RFC 9457 problem-detail error codes in `packages/riverbend_contracts/`.
   * Configure `ruff` (lint + format), `mypy --strict`, `import-linter` (enforcing hexagonal boundaries in `scheduling_api` and zero ADK imports in `riverbend_agent.policy`), `.env.example` (placeholders only, single GCP project), `Makefile` (`make up`, `make test`, `make lint`, `make typecheck`), and `docker-compose.yml` (Postgres 17 skeleton).
   * Create `.github/workflows/ci.yml` with SHA-pinned actions: `lint` (`ruff`, `mypy`, `import-linter`, `actionlint`), `security` (`gitleaks`, `pip-audit`, CodeQL, Trivy fs), and `unit` jobs.
@@ -41,7 +41,7 @@ M1 (Repo, Seed, Contracts, CI)
 * **Acceptance criteria:**
   * `uv sync --frozen` installs cleanly.
   * `make lint`, `make typecheck`, and `make test` pass on the initial workspace.
-  * Seed file checksum matches the brief seed JSON byte-for-byte.
+  * Seed file checksum matches the original seed JSON byte-for-byte.
   * `ci.yml` passes `actionlint` and is ready to run green on push.
 * **Tests that must pass:**
   * Seed checksum & schema validation test.
@@ -105,7 +105,7 @@ M1 (Repo, Seed, Contracts, CI)
 * **Dependencies:** M2, M3.
 * **Acceptance criteria:**
   * Zero PII accepted in URL paths or query strings.
-  * Every brief mock-API capability and server-side rule is exposed and verified.
+  * Every required API capability and server-side rule is exposed and verified.
   * `openapi.yaml` matches generated FastAPI schema with zero drift; `docs/API.md` documents every endpoint and error code.
 * **Tests that must pass:**
   * Layer 2 API component tests (`httpx.AsyncClient` + in-memory repo) achieving **≥ 90% branch coverage on `scheduling_api`**.
@@ -147,8 +147,8 @@ M1 (Repo, Seed, Contracts, CI)
 * **Files / modules touched:** `packages/riverbend_agent/src/riverbend_agent/{policy/,adk_callbacks/,resilience.py}`, `packages/riverbend_agent/tests/policy/`, `packages/riverbend_agent/tests/orchestration/`.
 * **Dependencies:** M5.
 * **Acceptance criteria:**
-  * `policy/` has zero ADK imports and is directly callable by Part 2 voice hooks (`LiveEgress` / transcript handler).
-  * Every brief rule is deterministically enforced regardless of LLM output; screening runs **exactly once** per multi-tool user turn.
+  * `policy/` has zero ADK imports and is directly callable by voice hooks (`LiveEgress` / transcript handler).
+  * Every required rule is deterministically enforced regardless of LLM output; screening runs **exactly once** per multi-tool user turn.
 * **Tests that must pass:**
   * Layer 5 policy/guardrail unit tests achieving **≥ 90% branch coverage on `riverbend_agent`** (including acute vs historical emergency cases, fail-closed/fail-open timeout tests, strict affirmation vs `"yes, but..."`, circuit breaker transitions, post-turn time detector exclusions).
   * Layer 6 deterministic orchestration tests (`ScriptedLlm` custom `BaseLlm` + ADK `Runner` + in-memory API): blocked unconfirmed commit, blocked unverified cancel/reschedule/confirm/replace, type-change rejection + `:replace` flow, emergency short-circuit, scoped-slot enforcement, **screening invoked once across a multi-tool turn**, and mid-conversation `verification_expired` re-verification recovery.
@@ -199,7 +199,7 @@ M1 (Repo, Seed, Contracts, CI)
   * `fetch()` SSE consumer (`credentials: "include"`) handling `token`, `slots`, `pending_action`, `handoff`, `done`, `error` events.
   * Interactive UI: selectable slot cards built from `slots` event (never scraped from prose), accessible readback card with **Confirm** and **Change** buttons, **Copy confirmation code** button on booking/replacement confirmation cards, **End chat** button (with save-your-code reminder), degraded-mode banner, `409 turn_in_progress` absorption.
   * WCAG 2.2 AA compliance: keyboard-only navigation, focus management, ARIA live regions, contrast, CSP compliance (no inline scripts/eval).
-  * Expose deterministic offline stub-LLM mode explicitly in the local/compose profile (`APP_ENV=local`, `LLM_MODE=stub`) via `make up` and `make test` so a reviewer can run the full widget + backend from a fresh checkout with no GCP credentials or API keys (never enabled automatically or outside local).
+  * Expose deterministic offline stub-LLM mode explicitly in the local/compose profile (`APP_ENV=local`, `LLM_MODE=stub`) via `make up` and `make test` so anyone can run the full widget + backend from a fresh checkout with no GCP credentials or API keys (never enabled automatically or outside local).
   * ESLint, `tsc --noEmit`, `npm audit`, Vitest, `axe-core`, Playwright E2E against `docker-compose.yml` (with deterministic stubbed LLM mode for CI).
   * Add `widget` job to `.github/workflows/ci.yml`.
   * *Standards:* WCAG 2.2 AA, Web Components / Shadow DOM encapsulation, CSP Level 3.
@@ -247,9 +247,9 @@ M1 (Repo, Seed, Contracts, CI)
 
 ## M9 — Live Evaluation Suite & Eval Report *(After M10's model configuration; independent of M8)*
 
-*Rescoped 2026-11-29 with the owner (supersedes the earlier ~60 × 3 `AgentEvaluator` design). Owner goals: (1) check that the agent's responses are accurate and follow every brief business rule, (2) cover every testing item in the brief plus relevant extras, (3) use the most accurate evaluation method available, (4) cover all plausible scenarios, several times each.*
+*Rescoped 2026-11-29 with the owner (supersedes the earlier ~60 × 3 `AgentEvaluator` design). Owner goals: (1) check that the agent's responses are accurate and follow every business rule, (2) cover every testing item in the requirements plus relevant extras, (3) use the most accurate evaluation method available, (4) cover all plausible scenarios, several times each.*
 
-* **Goal:** Prove the real agent's behaviour on the deployed model configuration with a broad, repeatable live suite graded mainly by checks against the real system state, with a committed report a reviewer can read in about five minutes. Push CI stays fully deterministic.
+* **Goal:** Prove the real agent's behaviour on the deployed model configuration with a broad, repeatable live suite graded mainly by checks against the real system state, with a committed report a reader can take in within about five minutes. Push CI stays fully deterministic.
 * **Scope:**
   * **Phase 0 close-out (docs):** write `docs/adr/ADR-004`–`ADR-008`: 004 model choice (Flash main, Flash-Lite backup, from the 2026-11-28/29 live evidence; Hydrogen re-test is future work), 005 Gemini location (`global` vs `us`), 006 eval judge and grading design, 007 BAA / ZDR (`cacheConfig` `EPHEMERAL`) checklist status, 008 eval harness design. Probe `EVAL_JUDGE_MODEL` and the agent models on `GOOGLE_CLOUD_LOCATION` before building on them.
   * **Own runner (`evals/`), not `AgentEvaluator`:** every case-run gets a fresh in-process `scheduling-api` (in-memory repository, deterministic seed appointments), a fresh agent and session, and a frozen clock (`2026-12-01T09:00-07:00`), so runs cannot affect each other. The agent uses the deployed model configuration (`gemini-3.8-flash` main, `gemini-3.5-flash-lite` fallback, `global`) with live Model Armor and the live safety classifier; the model that answered each turn is recorded. Patients confirm by typing (button commits make no model call and are covered by layers 6 and 8).
@@ -310,18 +310,18 @@ M1 (Repo, Seed, Contracts, CI)
 
 ## M11 — Release Documentation, Transcripts, Test Results & Final CI
 
-*Refined 2026-11-29 with the owner. This replaces the earlier M11 scope. Every item was checked against the brief's Testing and Documentation requirements and the assignment's ground rules ("if we cannot run it from your README, it counts against you"; one public repository).*
+*Refined 2026-11-29 with the owner. This replaces the earlier M11 scope. Every item was checked against the testing and documentation requirements in `docs/brief.md`; everything runs from the README, in one public repository.*
 
-* **Goal:** Complete every Testing and Documentation deliverable in `docs/brief.md`, so that a reviewer can do three things:
+* **Goal:** Complete every testing and documentation requirement in `docs/brief.md`, so that a reader can do three things:
   * run the project from the README, either offline in stub mode or live on Vertex AI in their own GCP project;
   * try the real agent on the live demo;
   * check the claims against CI and the committed `test-results/`.
 
   No new infrastructure. No changes to agent code or prompts, so the M9 eval results stay valid.
 * **Scope (all necessary):**
-  1. **`README.md`** (brief):
+  1. **`README.md`** (required):
      * what it is;
-     * the **live demo URL**, with one line that the access code is shared separately with reviewers (the code itself never appears, ADR-011);
+     * the **live demo URL**, with one line that the access code is available on request (the code itself never appears, ADR-011);
      * prerequisites: Docker, `uv`, Node 22, Python 3.13; `actionlint` and `gitleaks` only for `make lint` / `make security`; Colima users need `DOCKER_HOST=unix://$HOME/.colima/default/docker.sock` and `TESTCONTAINERS_RYUK_DISABLED=true`;
      * setup: `make setup`;
      * one command to run: `make up` (offline, `LLM_MODE=stub`, no GCP needed);
@@ -330,27 +330,27 @@ M1 (Repo, Seed, Contracts, CI)
      * a table of the environment variables in `.env.example` (no real keys);
      * where to find the evidence: the CI run, `test-results/`, `transcripts/` and `docs/EVALS.md`.
   2. **Fresh-clone fix:** `make setup` also installs Playwright Chromium. Today `make test` on a fresh clone runs `npm run build` and Playwright before anything is installed.
-  3. **`docs/ARCHITECTURE.md`** (brief):
+  3. **`docs/ARCHITECTURE.md`** (required):
      * a Mermaid component diagram: widget → `conversation-gateway` → `riverbend_agent` (screening, Model Armor, tools) → `scheduling-api` → PostgreSQL, plus Gemini on Vertex AI, OTel and the IAM boundaries;
      * how the agent calls the API: typed tool client, gateway ID token, `X-Appointment-Token` verification, `slot_ref` → signed `slot_id`, two-phase `propose_*` → commit, `Idempotency-Key`;
      * key decisions and trade-offs, each linking its ADR (001–011);
      * the test strategy: what runs on every push and what runs in the manual live evals;
      * a short **Security and threat model** section (required by `AGENTS.md` §4): a STRIDE table plus the OWASP LLM Top 10 (2025) items LLM01, LLM02, LLM05, LLM06 and LLM10, each mapped to the control that handles it.
-  4. **`docs/ASSUMPTIONS.md`** (brief). The `docs/PLAN.md` §14 items, plus:
+  4. **`docs/ASSUMPTIONS.md`** (required). The `docs/PLAN.md` §14 items, plus:
      * the deployed model is `gemini-3.8-flash`, not the code default Hydrogen (ADR-004);
      * the 2.5 s p95 TTFT target is kept, and the measured live p50 of 4.4–5.5 s is recorded as a known gap;
      * the idle timeout uses the injected clock (this affects only local `CLINIC_CLOCK_OVERRIDE`);
      * the 911/988 and medical-advice wording needs clinical sign-off before real patients;
      * the `test-results/` commit strategy;
      * why the eval report stamp says `dirty: true`.
-  5. **`docs/API.md`:** a table mapping each of the brief's ten Mock API capabilities to the actual route, with a one-line reason for each difference (`GET ?code=` → `POST :search`, `DELETE` → `:cancel`, `/confirm` → `:confirm`). The brief says "exact routes are your call; document them".
-  6. **`transcripts/`** (brief: at least 7):
+  5. **`docs/API.md`:** a table mapping each of the ten required API capabilities to the actual route, with a one-line reason for each difference (`GET ?code=` → `POST :search`, `DELETE` → `:cancel`, `/confirm` → `:confirm`).
+  6. **`transcripts/`** (required: at least 7):
      * `riverbend_evals.render_transcripts` (`make transcripts`; in the evals package so mypy, ruff and pytest cover it) renders Markdown from the committed `test-results/evals/results.json`. That run was at `5f11c69`, and the agent code and prompts are unchanged since. No live calls are needed.
      * One transcript per core flow (booking, cancel, reschedule, confirm attendance, insurance, FAQ) plus one edge case (type change via `:replace`).
      * Each transcript comes from a passing run. Its header gives the case id, the commit, the frozen clock and the model(s) that answered, followed by a one-line note on what the run shows.
      * Tool calls are kept, to show how the agent calls the API. Long tool results are truncated.
      * Synthetic data only. `transcripts/README.md` indexes them.
-  7. **`test-results/`** (brief: JUnit plus a coverage summary):
+  7. **`test-results/`** (required: JUnit plus a coverage summary):
      * remove the `.gitignore` entry;
      * `make test` also writes `test-results/coverage/summary.md` (`coverage report --format=markdown`);
      * commit `junit/`, `coverage/` and `evals/` from `make test` on the final code.
@@ -364,9 +364,9 @@ M1 (Repo, Seed, Contracts, CI)
      * update `docs/PLAN.md` §9.2 and §9.3 to match how transcripts and results are now produced.
   10. **Final CI** is green on the final commit and matches the committed `test-results/`.
 * **Dropped (and why):**
-  * the walkthrough video or GIF and the observability screenshot (reviewers use the live demo);
+  * the walkthrough video or GIF and the observability screenshot (the live demo covers it);
   * annotated hard-case transcripts (the same reason);
-  * the "decisions backed by evidence" table, the operations notes and the "Production path" section (not required by the brief; decisions are covered by the ADR links);
+  * the "decisions backed by evidence" table, the operations notes and the "Production path" section (not required; decisions are covered by the ADR links);
   * a live transcript generator that reads the access code (the committed eval transcripts are cheaper and match current behaviour);
   * a "containerised `make test`" (no such container exists, and the tests need Docker for Testcontainers and compose);
   * the optional `stream_text_turn` refactor (already done in `95e7068`) and moving the routes into router modules;
@@ -384,7 +384,7 @@ M1 (Repo, Seed, Contracts, CI)
   * Share the access code separately.
   * Write the short write-up in your own words.
 * **Acceptance criteria:**
-  * Every item in the brief's Testing and Documentation lists maps to a file or section, checked off in `docs/PROGRESS.md`.
+  * Every item in the testing and documentation requirements maps to a file or section, checked off in `docs/PROGRESS.md`.
   * On a fresh clone in a temp directory, following only the README, `make setup`, then `make up` (the gateway's `/health/ready` returns `200` and a stub chat works), then `make test` all pass.
   * At least 7 transcripts are committed, each traceable to a passing eval run at `5f11c69`, with synthetic data only and no access code.
   * No document claims zero data retention or data residency beyond what Google's documentation supports.
@@ -398,9 +398,9 @@ M1 (Repo, Seed, Contracts, CI)
 
 ---
 
-# Part 2 — Voice (one pull request per milestone)
+# Voice (one pull request per milestone)
 
-Design, owner decisions, and detailed milestone specs: [ADR-012](adr/ADR-012-voice-cascade-spikes.md) and [docs/plans/voice/README.md](plans/voice/README.md). Every milestone lands as its own pull request into `main` with a clear description, keeps CI green, and keeps the Part 1 text interface working. Test levels follow `AGENTS.md` §5: a milestone is done when Level 2 passes locally and the full CI run on its pull request is green. That includes safety-critical changes, such as the commit gate, screening and redaction work in V2 and V3, which may be pushed to a feature branch after Level 2 but are never merged without green CI. The full local Level 3 is needed only before a deploy (V6 includes one) and for the V7 release.
+Design, owner decisions, and detailed milestone specs: [ADR-012](adr/ADR-012-voice-cascade-spikes.md) and [docs/plans/voice/README.md](plans/voice/README.md). Every milestone lands as its own pull request into `main` with a clear description, keeps CI green, and keeps the text chat working. Test levels follow `AGENTS.md` §5: a milestone is done when Level 2 passes locally and the full CI run on its pull request is green. That includes safety-critical changes, such as the commit gate, screening and redaction work in V2 and V3, which may be pushed to a feature branch after Level 2 but are never merged without green CI. The full local Level 3 is needed only before a deploy (V6 includes one) and for the V7 release.
 
 ```text
 V1 (Spikes, ADR-012, plan docs)

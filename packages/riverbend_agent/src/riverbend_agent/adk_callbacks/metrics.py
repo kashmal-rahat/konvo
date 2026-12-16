@@ -1,6 +1,6 @@
 """Shared OpenTelemetry counters for screening, abuse caps, and unoffered-time telemetry.
 
-Used by both Part 1 ADK callbacks and Part 2 VoiceTurnGate so both channels report to the
+Used by both text-chat ADK callbacks and voice VoiceTurnGate so both channels report to the
 same OTel instruments without duplicate meter registration.
 """
 

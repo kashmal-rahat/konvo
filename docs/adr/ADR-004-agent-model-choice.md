@@ -3,11 +3,11 @@
 * **Status:** Accepted (owner decision 2026-11-29, based on live evidence; Hydrogen re-test is future work)
 * **Date:** 2026-11-29
 * **Deciders:** Project Owner, Engineering
-* **Related Docs:** `docs/PLAN.md` §3.3, `docs/PROGRESS.md` (2026-11-29 assessment-readiness entry), `docs/MILESTONES.md` M9, [ADR-005](ADR-005-gemini-location.md), [ADR-006](ADR-006-eval-judge-and-grading.md)
+* **Related Docs:** `docs/PLAN.md` §3.3, `docs/PROGRESS.md` (2026-11-29 demo-readiness entry), `docs/MILESTONES.md` M9, [ADR-005](ADR-005-gemini-location.md), [ADR-006](ADR-006-eval-judge-and-grading.md)
 
 ## Context and Problem Statement
 
-The plan named `gemini-4-hydrogen` (GA 2026-11-12) as the agent's reasoning model, with `gemini-3.8-flash` as fallback. Live traffic in M10 and the 2026-11-28/29 probes showed Hydrogen could not reliably serve the deployed agent from our project. Which models should the agent run on for the assessment and the M9 evals?
+The plan named `gemini-4-hydrogen` (GA 2026-11-12) as the agent's reasoning model, with `gemini-3.8-flash` as fallback. Live traffic in M10 and the 2026-11-28/29 probes showed Hydrogen could not reliably serve the deployed agent from our project. Which models should the agent run on for the live demo and the M9 evals?
 
 ## Decision Drivers
 
@@ -24,7 +24,7 @@ The plan named `gemini-4-hydrogen` (GA 2026-11-12) as the agent's reasoning mode
 
 ## Evidence (live, same project and credentials; recorded in `docs/PROGRESS.md`)
 
-* M10 window on `us`: 12 of 18 live `typed_text` turns degraded; Hydrogen on `us` returned `429` on 10 of 10 reviewer probes (5.5–7.6 s each), with and without the Priority PayGo header.
+* M10 window on `us`: 12 of 18 live `typed_text` turns degraded; Hydrogen on `us` returned `429` on 10 of 10 probes (5.5–7.6 s each), with and without the Priority PayGo header.
 * Hydrogen on `global`, 2026-11-28 ~20:41 UTC: standard traffic `0/4` (`429`, 5.5–7.8 s), Priority `2/4`. In the live run on `conversation-gateway-00007-d9g` Hydrogen was tried twice and failed twice; all 28 answered model calls came from `gemini-3.8-flash`.
 * With Hydrogen as main, each 60 s half-open re-check cost ~6–7 s on one turn per instance.
 * Flash main / Flash-Lite backup on `conversation-gateway-00008-w5c`: 10 typed turns + 2 button commits over 11 minutes, 0 degraded turns; two capacity fallbacks to Flash-Lite both answered correctly.

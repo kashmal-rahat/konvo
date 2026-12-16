@@ -1,10 +1,10 @@
 # Architecture
 
-The Riverbend Scheduling Assistant is a chat and voice agent that books, cancels, reschedules and confirms outpatient appointments, and answers insurance and FAQ questions from the hospital's seed data. Patients type in an embeddable chat widget or, since Part 2, start a voice call in the same widget; both channels run the same agent, tools and rules. It runs on Google Cloud with the agent built on Google ADK (Python) and Gemini.
+The Riverbend Scheduling Assistant is a chat and voice agent that books, cancels, reschedules and confirms outpatient appointments, and answers insurance and FAQ questions from the hospital's seed data. Patients type in an embeddable chat widget or start a voice call in the same widget; both channels run the same agent, tools and rules. It runs on Google Cloud with the agent built on Google ADK (Python) and Gemini.
 
-The design follows one principle: **policy in code, language in the model.** Every business rule in the brief is enforced by deterministic code, in the scheduling API and in agent callbacks. The model can phrase something badly, but it cannot double-book, invent a time, skip verification, change an appointment type or write without an explicit yes. Prompts are a second line of defence, never the only one.
+The design follows one principle: **policy in code, language in the model.** Every business rule in the requirements is enforced by deterministic code, in the scheduling API and in agent callbacks. The model can phrase something badly, but it cannot double-book, invent a time, skip verification, change an appointment type or write without an explicit yes. Prompts are a second line of defence, never the only one.
 
-Gaps in the brief and how we resolved them are in [ASSUMPTIONS.md](ASSUMPTIONS.md). The routes are in [API.md](API.md) and [openapi.yaml](openapi.yaml). Individual decisions are in [`docs/adr/`](adr/README.md).
+Gaps in the requirements and how we resolved them are in [ASSUMPTIONS.md](ASSUMPTIONS.md). The routes are in [API.md](API.md) and [openapi.yaml](openapi.yaml). Individual decisions are in [`docs/adr/`](adr/README.md).
 
 ## Components
 
@@ -40,12 +40,12 @@ flowchart LR
 
 | Component | What it does | Code |
 |---|---|---|
-| `scheduling-api` | The brief's "mock API", built as a real service. It owns appointments, availability, insurance, clinic info and every scheduling rule, and rejects any invalid request even from a misbehaving agent. Hexagonal layout: `domain/` is pure Python with no I/O, so the rules are tested in isolation. | `services/scheduling_api/` |
+| `scheduling-api` | The required scheduling API, built as a real service. It owns appointments, availability, insurance, clinic info and every scheduling rule, and rejects any invalid request even from a misbehaving agent. Hexagonal layout: `domain/` is pure Python with no I/O, so the rules are tested in isolation. | `services/scheduling_api/` |
 | `conversation-gateway` | The public chat API. It serves the widget, creates anonymous sessions behind the shared access code, serialises turns per session, runs the ADK `Runner`, streams replies over SSE, and handles Confirm/Decline buttons without the model. | `services/conversation_gateway/` |
-| `riverbend_agent` | The channel-agnostic agent: instructions, tools, ADK callbacks, typed session state and the API client. `policy/` holds the rules as plain functions with no ADK imports; `adk_callbacks/` are thin adapters over them. The voice channel (Part 2) reuses it unchanged; `voice/` adds the voice pipeline on top. | `packages/riverbend_agent/` |
+| `riverbend_agent` | The channel-agnostic agent: instructions, tools, ADK callbacks, typed session state and the API client. `policy/` holds the rules as plain functions with no ADK imports; `adk_callbacks/` are thin adapters over them. The voice channel reuses it unchanged; `voice/` adds the voice pipeline on top. | `packages/riverbend_agent/` |
 | `riverbend_contracts` | Shared Pydantic models and error codes used by both services. FastAPI generates `docs/openapi.yaml` from them, and CI checks the committed file for drift. | `packages/riverbend_contracts/` |
 | Chat widget | Accessible, embeddable chat UI (WCAG 2.2 AA) with slot cards and Confirm/Decline buttons. | `web/chat-widget/` |
-| Voice (Part 2) | A browser voice call from the widget's phone-icon button: microphone capture and playback in the widget, a WebSocket route in the gateway (`/v1/chat/sessions/current/voice`, behind `VOICE_ENABLED`), and an STT → same agent → TTS cascade on Vertex AI with a per-turn safety gate and a spoken-yes commit rule. Design, limits and results in [VOICE.md](VOICE.md) and [ADR-012](adr/ADR-012-voice-cascade-spikes.md). | `web/chat-widget/src/voice/`, `services/conversation_gateway/src/conversation_gateway/voice/`, `packages/riverbend_agent/src/riverbend_agent/voice/` |
+| Voice | A browser voice call from the widget's phone-icon button: microphone capture and playback in the widget, a WebSocket route in the gateway (`/v1/chat/sessions/current/voice`, behind `VOICE_ENABLED`), and an STT → same agent → TTS cascade on Vertex AI with a per-turn safety gate and a spoken-yes commit rule. Design, limits and results in [VOICE.md](VOICE.md) and [ADR-012](adr/ADR-012-voice-cascade-spikes.md). | `web/chat-widget/src/voice/`, `services/conversation_gateway/src/conversation_gateway/voice/`, `packages/riverbend_agent/src/riverbend_agent/voice/` |
 | Infrastructure | Terraform for both Cloud Run services, Cloud SQL, IAM, secrets, monitoring and SLOs, in one project. | `infra/terraform/` |
 
 Locally, `make up` runs the same services in Docker Compose with PostgreSQL 17 and a scripted stub model, so the whole stack works offline.
@@ -90,7 +90,7 @@ The pieces that make this safe:
 - **Safe retries.** Every write carries an `Idempotency-Key`. Commits are shielded from cancellation, and an ambiguous result is reconciled by retrying with the same key, so the agent never says a write failed when it may have succeeded.
 - **Errors the model can use.** API problems (RFC 9457) are mapped to codes such as `slot_unavailable` or `verification_expired`, so the agent can re-offer times or ask the patient to verify again.
 
-## Where each rule in the brief is enforced
+## Where each rule in the requirements is enforced
 
 | Rule | In `scheduling-api` | In the agent |
 |---|---|---|
@@ -109,7 +109,7 @@ The pieces that make this safe:
 | Decision | Why | Trade-off |
 |---|---|---|
 | Two services instead of one | The API stays safe on its own behind an identity boundary, and another channel (a future telephony service) can call it without gateway code. | One extra in-region network hop (milliseconds, small next to model latency). |
-| PostgreSQL instead of in-memory storage | The no-double-booking rule must hold when two patients book at once. A database constraint proves it under concurrency; an in-process check cannot across instances. | More setup than the brief requires. Tests use Testcontainers; `make up` starts Postgres. |
+| PostgreSQL instead of in-memory storage | The no-double-booking rule must hold when two patients book at once. A database constraint proves it under concurrency; an in-process check cannot across instances. | More setup than the requirements require. Tests use Testcontainers; `make up` starts Postgres. |
 | Rules in code, not in the prompt | A model can be talked out of a rule; a callback or a database constraint cannot. | More code and tests than a prompt-only agent. |
 | Confirm buttons bypass the model | Faster, free, deterministic, and avoids writing a synthetic function call into history, which Gemini can reject ([ADR-001](adr/ADR-001-button-commit-text-only-history.md)). | Two commit paths to test (typed and button); both share one commit gate. |
 | `gemini-3.8-flash` main, `gemini-3.5-flash-lite` fallback | Hydrogen (the code default) returned capacity `429`s on most live calls from this project. A circuit breaker switches to the fallback on a `429` or a slow first token ([ADR-004](adr/ADR-004-agent-model-choice.md)). | Time to first token is still above the 2.5 s target (see ASSUMPTIONS). |
@@ -118,7 +118,7 @@ The pieces that make this safe:
 | Shared access code for the public chat | Keeps the demo to invited people while data is synthetic ([ADR-011](adr/ADR-011-shared-chat-access-code.md)). | Not patient authentication; rotation revokes everyone. |
 | ADK `DatabaseSessionService` on Cloud SQL | Sessions survive instance restarts and scale-out; turns are serialised with a database lease ([ADR-002](adr/ADR-002-database-session-service-engine-factory.md)). | Postgres is on the turn's critical path. |
 | Own live-eval harness instead of ADK's `AgentEvaluator` | Each eval run needs a fresh database and API so bookings and lockouts don't leak between runs ([ADR-008](adr/ADR-008-eval-harness-design.md)). | More code to maintain; its grading is tested offline. |
-| Channel-agnostic agent library | Part 2 (voice) reuses tools, policy and state; only the channel adapter and turn source change ([ADR-003](adr/ADR-003-cascade-live-callbacks.md), [ADR-012](adr/ADR-012-voice-cascade-spikes.md)). | Slightly more structure than a single-channel bot needs. |
+| Channel-agnostic agent library | Voice reuses tools, policy and state; only the channel adapter and turn source change ([ADR-003](adr/ADR-003-cascade-live-callbacks.md), [ADR-012](adr/ADR-012-voice-cascade-spikes.md)). | Slightly more structure than a single-channel bot needs. |
 
 ## Testing strategy
 
@@ -130,7 +130,7 @@ The pieces that make this safe:
 | Contract | Schemathesis fuzzes the API against `openapi.yaml`; the spec is checked for drift | Every push |
 | Agent tools and policy | Tool argument checks, error mapping, verification and commit gates, emergency screening (including history-versus-now cases), circuit breaker | Every push |
 | Agent orchestration | A scripted model (`ScriptedLlm`) drives the real ADK runner through planned tool calls, proving that a write without a yes is blocked, an unverified cancel is blocked, and a button confirm makes no model call | Every push |
-| Voice pipeline | The voice cascade with fake speech-to-text and text-to-speech (audio mocked): every Part 1 flow by voice, interruptions, silence timers, held turns, the spoken-yes rule, emergency screening before any model call, and the WebSocket route's limits ([VOICE.md](VOICE.md#where-to-look)) | Every push |
+| Voice pipeline | The voice cascade with fake speech-to-text and text-to-speech (audio mocked): every text-chat flow by voice, interruptions, silence timers, held turns, the spoken-yes rule, emergency screening before any model call, and the WebSocket route's limits ([VOICE.md](VOICE.md#where-to-look)) | Every push |
 | Widget | Rendering, accessibility (axe-core, no violations), SSE handling, and Playwright end-to-end tests against the Compose stack | Every push |
 | Live evals | Text: 94 items (84 gated) against the real Gemini models, Model Armor and the classifier: database-outcome checks, tool-path checks, fact checks and a calibrated LLM judge. Last full run: safety 20/20 items on every run, quality 100% of 189 runs; the safety set rerun after V7 (21 items) passed 105/105. Voice: 29 items with synthetic spoken callers; safety 35/35 runs, other runs 60/66 (90.9%) ([EVALS.md](EVALS.md)) | On demand (`make evals`, `make evals-voice`); results committed in `test-results/evals/` |
 

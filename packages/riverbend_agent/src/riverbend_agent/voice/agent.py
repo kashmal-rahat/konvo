@@ -41,7 +41,7 @@ def build_voice_text_model(settings: AgentSettings) -> CircuitBreakerLlm:
 
     Uses ``voice_text_model`` / ``voice_fallback_model``, ``voice_text_location``,
     ``voice_circuit_open_seconds``, and the separate primary/fallback voice first-token
-    timeouts (never reusing the Part 1 web circuit breaker).
+    timeouts (never reusing the text-chat web circuit breaker).
     """
     client_kwargs = vertex_client_kwargs(settings, settings.voice_text_location)
     primary = Gemini(model=settings.voice_text_model, client_kwargs=client_kwargs)

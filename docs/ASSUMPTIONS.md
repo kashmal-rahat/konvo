@@ -1,22 +1,22 @@
 # Assumptions and Resolved Gaps
 
-The brief leaves some questions open. This file records each gap we found and how we resolved it. Design detail is in [ARCHITECTURE.md](ARCHITECTURE.md), and the reasoning behind the bigger choices is in the ADRs ([`docs/adr/`](adr/README.md)).
+The requirements leave some questions open. This file records each gap we found and how we resolved it. Design detail is in [ARCHITECTURE.md](ARCHITECTURE.md), and the reasoning behind the bigger choices is in the ADRs ([`docs/adr/`](adr/README.md)).
 
 All patient data in this repository, the evals and the live demo is synthetic.
 
 ## Scheduling rules
 
-| Gap in the brief | How we resolved it |
+| Gap in the requirements | How we resolved it |
 |---|---|
-| How many appointments can run at once? The seed has no providers or rooms. | One bookable clinic schedule (N = 1): one appointment occupies the clinic at a time. This is our own decision, since the brief doesn't say. The schema supports N resources. |
+| How many appointments can run at once? The seed has no providers or rooms. | One bookable clinic schedule (N = 1): one appointment occupies the clinic at a time. This is our own decision, since the requirements don't say. The schema supports N resources. |
 | Which start times are valid? | A 15-minute grid. An appointment must start and end inside office hours, as the seed's `notes` say. A 60-minute visit cannot start at 12:15 on a Saturday. |
 | How soon can someone book? | At least 60 minutes ahead. A slot inside that window returns `insufficient_lead_time`, not `slot_in_past`. |
-| How far ahead can someone book? | 60 days (`MAX_BOOKING_HORIZON_DAYS`, the same setting on both services). The brief and seed set no limit. 60 days keeps bookings close to the dates the seed's `closedDates` cover and bounds date arithmetic. |
+| How far ahead can someone book? | 60 days (`MAX_BOOKING_HORIZON_DAYS`, the same setting on both services). The requirements and seed set no limit. 60 days keeps bookings close to the dates the seed's `closedDates` cover and bounds date arithmetic. |
 | Which time zone? | Every time is in `America/Denver` (from the seed) and is shown with its zone (MST/MDT). Patients in other zones are told times in clinic time. |
 | Holidays | The seed's `closedDates` (25 Dec 2026, 1 Jan 2027) and Sundays have no slots. |
 | Can one patient hold overlapping appointments? | No. The API returns `409 patient_conflict`. |
 | Does a reschedule keep the code? | Yes. A reschedule keeps the appointment id and confirmation code, and resets "confirmed" back to "booked". |
-| How does a patient change appointment type? | The brief says it is a cancel plus a new booking. We do both in one transaction (`:replace`), with one readback that names both steps and a new confirmation code. If the new slot is taken, the original appointment stays. |
+| How does a patient change appointment type? | The requirements say it is a cancel plus a new booking. We do both in one transaction (`:replace`), with one readback that names both steps and a new confirmation code. If the new slot is taken, the original appointment stays. |
 | Is the 24-hour cancellation policy enforced? | No. The agent mentions it but still cancels or reschedules inside 24 hours. Blocking would push patients into no-shows. |
 | Is "New Patient Visit" restricted to new patients? | No. There is no record of who is an existing patient. |
 | Can someone book for another person? | Yes (for example a parent for a child). The details captured are the patient's, not the caller's. |
@@ -26,8 +26,8 @@ All patient data in this repository, the evals and the live demo is synthetic.
 | Gap | Resolution |
 |---|---|
 | What is a "patient"? There is no patient registry. | The name and date of birth on an appointment. Names match after normalising case, spaces and accents. The date of birth must match exactly. |
-| Does confirming attendance need verification? | Yes. It reveals appointment details, so it is gated like cancel and reschedule. This goes beyond the brief on purpose. |
-| Does confirming attendance need a readback and a yes? | Yes. The brief asks this only for book, cancel and reschedule, but keeping every write on the same propose → yes → commit path is simpler and safer. |
+| Does confirming attendance need verification? | Yes. It reveals appointment details, so it is gated like cancel and reschedule. This goes beyond the requirements on purpose. |
+| Does confirming attendance need a readback and a yes? | Yes. The requirements ask this only for book, cancel and reschedule, but keeping every write on the same propose → yes → commit path is simpler and safer. |
 | How many wrong attempts are allowed? | The agent hands off to staff after 3 failed verifications in a chat. The API locks a name or code out for 15 minutes after 5 failures per hour (20 per client IP), whatever the agent does. |
 | What does lookup by code return? | Any status, so the agent can say an appointment was already cancelled or has passed. Lookup by name and date of birth returns upcoming appointments. |
 | Code look-alikes | Codes typed by a patient accept Crockford look-alikes (O → 0, I and L → 1). Codes the server issues never contain them. |
@@ -54,7 +54,7 @@ All patient data in this repository, the evals and the live demo is synthetic.
 
 | Gap | Resolution |
 |---|---|
-| The brief's example routes put a confirmation code in a query string and use `DELETE` to cancel. | Personal data never appears in a URL, so lookup is `POST /v1/appointments:search` with a JSON body. Cancel and confirm are state changes (`:cancel`, `:confirm`). The full mapping is in [API.md](API.md#the-briefs-mock-api-mapped-to-our-routes). |
+| The example routes in the requirements put a confirmation code in a query string and use `DELETE` to cancel. | Personal data never appears in a URL, so lookup is `POST /v1/appointments:search` with a JSON body. Cancel and confirm are state changes (`:cancel`, `:confirm`). The full mapping is in [API.md](API.md#required-capabilities-mapped-to-our-routes). |
 | "In-memory or file-backed storage is fine." | We use PostgreSQL 17, because the no-double-booking rule is enforced by a database exclusion constraint that holds under concurrency. The API layer also has an in-memory repository for fast tests. |
 
 ## Platform and operations

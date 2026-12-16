@@ -1,4 +1,4 @@
-"""Spike 4 (Part 2 voice): offline checks of CascadeLive behaviour the voice design depends on.
+"""Spike 4 (voice): offline checks of CascadeLive behaviour the voice design depends on.
 
 Runs with zero network calls against the pinned ``google-adk`` (fake STT, fake TTS, fake text
 model). Each scenario prints what it observed; nothing here is asserted, so a surprising result
@@ -10,7 +10,7 @@ Scenarios:
   A. Can ``before_tool_callback`` block a tool under ``run_live``, and what does the model see?
   B. The caller finishes speaking while a tool is still running: where does that user turn land
      in the request history, relative to the function call and its response?
-  C. ``before_model_callback`` returns an ``LlmResponse`` under ``run_live`` (the Part 1 LLM-call
+  C. ``before_model_callback`` returns an ``LlmResponse`` under ``run_live`` (the text-chat LLM-call
      cap does this): is it spoken, ignored, or does it end the call?
   D. Speech onset (barge-in) while the model is thinking about a write, and while a tool runs.
   E. A model-wrapper per-turn hook (``VoiceTurnGate``): screening in parallel with the model,

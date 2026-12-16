@@ -1019,12 +1019,12 @@ async def test_gateway_turn_outcomes_r2_r3_r5_r6_edge_paths(
         ) -> AsyncGenerator[LlmResponse]:
             _ = (llm_request, stream)
             yield LlmResponse(
-                content=types.Content(role="model", parts=[types.Part.from_text(text="Part 1 ")]),
+                content=types.Content(role="model", parts=[types.Part.from_text(text="Chunk 1 ")]),
                 partial=True,
                 turn_complete=False,
             )
             yield LlmResponse(
-                content=types.Content(role="model", parts=[types.Part.from_text(text="Part 2")]),
+                content=types.Content(role="model", parts=[types.Part.from_text(text="Chunk 2")]),
                 partial=False,
                 turn_complete=True,
             )

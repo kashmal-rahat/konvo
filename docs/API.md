@@ -2,11 +2,11 @@
 
 Machine-readable specification: [openapi.yaml](openapi.yaml) (OpenAPI 3.1.0, generated directly from FastAPI + `riverbend_contracts` and drift-checked in CI).
 
-## The brief's Mock API, mapped to our routes
+## Required capabilities, mapped to our routes
 
-The brief lists ten capabilities with example shapes and says the exact routes are our call. Each one exists. Where the shape differs, the reason is personal data in URLs or the AIP-136 custom-method style:
+The requirements list ten capabilities with example shapes; the exact routes are documented here. Each one exists. Where the shape differs, the reason is personal data in URLs or the AIP-136 custom-method style:
 
-| Brief capability | Brief example | Our route | Why it differs |
+| Required capability | Example shape | Our route | Why it differs |
 |---|---|---|---|
 | List appointment types | `GET /appointment-types` | `GET /v1/appointment-types` | Same (versioned) |
 | Availability for a type and date range | `GET /availability?type=&from=&to=` | `GET /v1/availability?type=&from=&to=` | Same; returns HMAC-signed `slot_id`s, the only thing a booking accepts |
@@ -19,7 +19,7 @@ The brief lists ten capabilities with example shapes and says the exact routes a
 | Insurance check | `GET /insurance?plan=` | `GET /v1/insurance?plan=` | Same; answers `accepted`, `not_accepted` or `ambiguous` with candidates |
 | Clinic info and FAQs | `GET /clinic-info` | `GET /v1/clinic-info` | Same |
 
-One route goes beyond the brief: `POST /v1/appointments/{id}:replace` cancels an appointment and books one of another type in one transaction, so a patient changing type is never left with no appointment.
+One route goes beyond the requirements: `POST /v1/appointments/{id}:replace` cancels an appointment and books one of another type in one transaction, so a patient changing type is never left with no appointment.
 
 ---
 
@@ -137,7 +137,7 @@ The public `conversation-gateway` serves the embeddable widget and browser chat 
 - **Invalid/oversized payload (`> 64` chars, extra fields, malformed JSON):** returns **`422 validation_error`** without echoing the submitted code.
 - **`disabled` mode:** the request body is optional and ignored.
 
-### Voice Call Routes (Part 2, behind `VOICE_ENABLED`)
+### Voice Call Routes (behind `VOICE_ENABLED`)
 
 When `VOICE_ENABLED=true`, the gateway exposes voice capability discovery and a WebSocket voice call endpoint sharing the browser session cookie, Origin CSRF checks, per-IP rate limiter, and per-session row lease lock with web chat.
 

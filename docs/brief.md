@@ -1,8 +1,8 @@
-# Brief
+# Requirements: text chat
 
 ## Scenario
 
-You are building the patient-facing scheduling assistant for **Riverbend General Hospital** (fictional). Patients talk to it in text to manage appointments and ask basic questions.
+The Riverbend Scheduling Assistant is the patient-facing scheduling assistant for **Riverbend General Hospital** (fictional). Patients talk to it in text to manage appointments and ask basic questions.
 
 ## What the agent must handle
 
@@ -35,9 +35,9 @@ Exactly these four:
 - Insurance and FAQ answers come from the provided data. If the answer is not in the data, the agent says it does not know and offers to hand off to staff. It does not guess.
 - No medical advice. Emergencies are told to call 911.
 
-## Mock API
+## Scheduling API
 
-You design and build it. Minimum capabilities:
+Minimum capabilities:
 
 | Capability | Example shape |
 |---|---|
@@ -52,17 +52,17 @@ You design and build it. Minimum capabilities:
 | Insurance check | `GET /insurance?plan=` |
 | Clinic info and FAQs | `GET /clinic-info` |
 
-In-memory or file-backed storage is fine. Exact routes are your call; document them.
+In-memory or file-backed storage is fine. The exact routes are documented in `docs/API.md`.
 
 ## Seed data
 
-Download the seed data from this page and use it as given, so every candidate works from the same facts: office hours, time zone, address and directions, parking, phone number, accepted insurance plans, and the four appointment types.
+The seed data (`config/seed/riverbend-seed-data.json`) is used as given and is the single source of facts: office hours, time zone, address and directions, parking, phone number, accepted insurance plans, and the four appointment types.
 
 ## Testing
 
-- Unit tests for the mock API, including the business rules: double-booking, same-type reschedule, out-of-hours, availability correctness.
+- Unit tests for the scheduling API, including the business rules: double-booking, same-type reschedule, out-of-hours, availability correctness.
 - Tests for the agent: tool-calling behaviour, and conversation-level tests or evals for the main flows and for refusals.
-- A GitHub Actions workflow that runs the full test suite on every push. The run at the commit you submit is what we look at.
+- A GitHub Actions workflow that runs the full test suite on every push.
 - Test results committed to `test-results/` (JUnit XML or equivalent, plus a coverage summary).
 
 ## Documentation
@@ -70,6 +70,6 @@ Download the seed data from this page and use it as given, so every candidate wo
 - `README.md`: what it is, prerequisites, setup, one command to run, one command to test, required environment variables (`.env.example`, no real keys).
 - `docs/ARCHITECTURE.md`: components, how the agent calls the API, key design decisions and trade-offs.
 - `docs/API.md` or an OpenAPI file.
-- `docs/ASSUMPTIONS.md`: gaps you found in these requirements and how you resolved them.
+- `docs/ASSUMPTIONS.md`: gaps in these requirements and how they were resolved.
 - `transcripts/`: at least seven sample conversations, one per core flow plus one edge case.
 

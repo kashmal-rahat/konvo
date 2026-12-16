@@ -54,7 +54,7 @@ class TurnSource(Protocol):
 
 
 class WebTurnSource:
-    """Default TurnSource reading Part 1 web-chat session events and temp state unchanged."""
+    """Default TurnSource reading web-chat session events and temp state unchanged."""
 
     def prepare(self, state: WritableState) -> None:
         """No-op: before_agent_callback already maintains turn_count for web chat."""
