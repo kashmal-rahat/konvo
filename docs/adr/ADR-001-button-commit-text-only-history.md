@@ -55,7 +55,7 @@ SPIKE 1B PASSED (cross-model Hydrogen -> Flash history accepted, 0 errors)
 
 ### Deployed pair: `gemini-3.8-flash` → `gemini-3.5-flash-lite` (2026-11-29)
 
-For the assessment deployment, `gemini-3.8-flash` is the main model and `gemini-3.5-flash-lite` the backup, so the same spike was run for that handoff (`AGENT_MODEL=gemini-3.8-flash`, `AGENT_FALLBACK_MODEL=gemini-3.5-flash-lite`, `GOOGLE_CLOUD_LOCATION=global`):
+For the live demo deployment, `gemini-3.8-flash` is the main model and `gemini-3.5-flash-lite` the backup, so the same spike was run for that handoff (`AGENT_MODEL=gemini-3.8-flash`, `AGENT_FALLBACK_MODEL=gemini-3.5-flash-lite`, `GOOGLE_CLOUD_LOCATION=global`):
 
 ```text
 Config: location=global, primary=gemini-3.8-flash, fallback=gemini-3.5-flash-lite, priority_paygo=False

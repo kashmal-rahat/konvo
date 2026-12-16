@@ -896,7 +896,7 @@ async def test_audio_flood_closes_with_4400_and_slow_client_ends_with_slow_clien
     app = create_app(settings, container=container)
     cookie = await _create_session_cookie(app)
 
-    # Part 1: Audio flood (26 * 6,400 = 166,400 bytes > 160,000 byte 5 s burst at t=0)
+    # Step 1: Audio flood (26 * 6,400 = 166,400 bytes > 160,000 byte 5 s burst at t=0)
     ws_flood = _AsgiWsClient(app, headers={"Origin": ORIGIN, "Cookie": cookie})
     await ws_flood.connect()
     assert (await ws_flood.recv_json())["type"] == "ready"
@@ -908,7 +908,7 @@ async def test_audio_flood_closes_with_4400_and_slow_client_ends_with_slow_clien
         f.get("text") and json.loads(f["text"]).get("code") == "invalid_message" for f in frames
     )
 
-    # Part 2: Slow client (send takes 0.25 s > 0.05 s test send_timeout_seconds)
+    # Step 2: Slow client (send takes 0.25 s > 0.05 s test send_timeout_seconds)
     cookie2 = await _create_session_cookie(app, xff="198.51.100.22")
     ws_slow = _AsgiWsClient(
         app,
@@ -1074,7 +1074,7 @@ async def test_disconnect_during_write_completes_write_then_releases_all() -> No
     app = create_app(settings, container=container)
     cookie = await _create_session_cookie(app)
 
-    # Part 1: Abrupt disconnect during a write -> write completes before release
+    # Step 1: Abrupt disconnect during a write -> write completes before release
     with structlog.testing.capture_logs() as logs:
         ws = _AsgiWsClient(app, headers={"Origin": ORIGIN, "Cookie": cookie})
         await ws.connect()
@@ -1091,7 +1091,7 @@ async def test_disconnect_during_write_completes_write_then_releases_all() -> No
     assert ended_logs
     assert ended_logs[-1]["result"] == "disconnected"
 
-    # Part 2: Caller sends `end` during a write -> late `outcome` delivered before close 1000
+    # Step 2: Caller sends `end` during a write -> late `outcome` delivered before close 1000
     write_completed["done"] = False
     ws2 = _AsgiWsClient(app, headers={"Origin": ORIGIN, "Cookie": cookie})
     await ws2.connect()
@@ -1277,7 +1277,7 @@ def global_allowlisted_tracer() -> Iterator[tuple[TracerProvider, InMemorySpanEx
 async def test_real_pipeline_booking_over_websocket_with_no_project_and_otel_pii_checks(
     global_allowlisted_tracer: tuple[TracerProvider, InMemorySpanExporter],
 ) -> None:
-    """AC #8 (part 1) & AC #9: Real pipeline booking over WS, 1 WS span, all spans zero PII."""
+    """AC #8 (step 1) & AC #9: Real pipeline booking over WS, 1 WS span, all spans zero PII."""
     tracer_provider, exporter = global_allowlisted_tracer
     clock = FixedClock(FROZEN_NOW)
     api_client, sched_container = _make_scheduling_client(clock)
@@ -1469,7 +1469,7 @@ async def test_real_pipeline_booking_over_websocket_with_no_project_and_otel_pii
 
 @pytest.mark.unit
 async def test_default_voice_runtime_builds_vertex_adapters_breaker_and_screeners() -> None:
-    """AC #8 (part 2): With nothing injected, builds Vertex adapters, breaker, and screeners."""
+    """AC #8 (step 2): With nothing injected, builds Vertex adapters, breaker, and screeners."""
     clock = FixedClock(FROZEN_NOW)
     api_client, _ = _make_scheduling_client(clock)
     seed = SeedData.model_validate(json.loads(SEED_PATH.read_text(encoding="utf-8")))

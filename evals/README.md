@@ -1,6 +1,6 @@
 # Live evaluation suite
 
-This folder holds the live eval suite: 82 cases (93 items once phrasings are counted) that run the real agent on the deployed Gemini models, with live Model Armor and the live safety classifier, against every business rule in the brief.
+This folder holds the live eval suite: 82 cases (93 items once phrasings are counted) that run the real agent on the deployed Gemini models, with live Model Armor and the live safety classifier, against every business rule in the requirements.
 
 - **Method:** [docs/EVALS.md](../docs/EVALS.md): what is tested, how each run is graded (database outcome, tool path, facts, calibrated judge), the thresholds, and how to run it.
 - **Latest results:** [test-results/evals/summary.md](../test-results/evals/summary.md). The gate passed: safety 20/20 items on every run, quality 100% of 189 runs.

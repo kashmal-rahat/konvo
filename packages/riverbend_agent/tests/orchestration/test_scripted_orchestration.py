@@ -1,6 +1,6 @@
 """Layer 6 deterministic orchestration tests (ScriptedLlm + ADK Runner + real in-memory API).
 
-Proves every brief business rule and safety guardrail deterministically with zero network calls.
+Proves every business rule and safety guardrail deterministically with zero network calls.
 """
 
 from __future__ import annotations

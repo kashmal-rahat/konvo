@@ -1,4 +1,4 @@
-# ADR-003: `CascadeLive` Callback Behavior Under `run_live()` vs `run_async()` (Part 2 Readiness)
+# ADR-003: `CascadeLive` Callback Behavior Under `run_live()` vs `run_async()` (Voice Readiness)
 
 * **Status:** Accepted (verified on `google-adk==2.15.1`, 2026-11-27)
 * **Date:** 2026-11-27
@@ -7,7 +7,7 @@
 
 ## Context and Problem Statement
 
-Part 1 uses ADK `Runner.run_async()` for text web chat, while Part 2 plans to reuse the same `LlmAgent` under `Runner.run_live()` with ADK's `@experimental` `CascadeLive` (`LiveIngress` STT -> text `BaseLlm` -> `LiveEgress` TTS). While [ADK Live Guardrails](https://adk.dev/live/guardrails/index.md) documents live callback hooks conceptually, the exact callback invocation timing relative to `CascadeLiveConnection`'s inner text LLM, tool execution, and `LiveEgress` synthesis needed empirical verification on our pinned ADK release.
+The text chat uses ADK `Runner.run_async()` for text web chat, while voice plans to reuse the same `LlmAgent` under `Runner.run_live()` with ADK's `@experimental` `CascadeLive` (`LiveIngress` STT -> text `BaseLlm` -> `LiveEgress` TTS). While [ADK Live Guardrails](https://adk.dev/live/guardrails/index.md) documents live callback hooks conceptually, the exact callback invocation timing relative to `CascadeLiveConnection`'s inner text LLM, tool execution, and `LiveEgress` synthesis needed empirical verification on our pinned ADK release.
 
 ## Empirical Spike Verification (2026-11-27)
 
@@ -24,7 +24,7 @@ run_live: ['before_agent', 'ingress:What are your office hours?', 'inner_llm_cal
 
 ### Observed Hook & Callback Timing
 
-| Hook / Callback | `Runner.run_async()` (Part 1 Web) | `Runner.run_live()` with `CascadeLive` (Part 2 Voice) |
+| Hook / Callback | `Runner.run_async()` (web text) | `Runner.run_live()` with `CascadeLive` (voice) |
 |---|---|---|
 | `before_agent_callback` | Fires **once per user turn** before `before_model` / LLM | Fires **once at live session start** (not before Turn 2) |
 | `LiveIngress` (STT `UserTurnFinished`) | Not invoked | Fires **first on each spoken turn**, before `inner_llm_call` |
@@ -34,19 +34,19 @@ run_live: ['before_agent', 'ingress:What are your office hours?', 'inner_llm_cal
 | `after_model_callback` | Fires synchronously **after** every `inner_llm_call` | Fires **retroactively** on final `output_transcription` after `LiveEgress` already synthesized (not fired on the tool-call step with no spoken text) |
 | `before_tool_callback` / `after_tool_callback` | Fires synchronously immediately before/after `tool_exec:get_hours` | Observed firing synchronously immediately before/after `tool_exec:get_hours` (`before_tool:get_hours` -> `tool_exec:get_hours` -> `after_tool:get_hours`) |
 | `after_agent_callback` | Fires at the end of **every** user turn | Does **not** fire between turns; observed firing **once** on clean `LiveRequestQueue.close()` |
-| Short-circuiting tool execution by returning a dict from `before_tool_callback`, barge-in interruption, or abnormal disconnect | Tested separately in Part 1 unit/component tests | **Not observed / unverified** by this spike script; must be verified before Part 2 implementation |
+| Short-circuiting tool execution by returning a dict from `before_tool_callback`, barge-in interruption, or abnormal disconnect | Tested separately in text-chat unit/component tests | **Not observed / unverified** by this spike script; must be verified before voice implementation |
 
 ## Why Running This Spike After M6 Was Safe
 
 In M6, every safety and business guardrail (`screen_user_input`, `check_verified`, `check_commit_allowed`, `check_slot_offered`, `redact_output`, `redact_pii_for_logs`, `detect_unoffered_times`, and abuse caps) was implemented as pure Python functions in `riverbend_agent/policy/` with **zero ADK or Google SDK imports** (enforced continuously in CI by `import-linter`). ADK callbacks in `riverbend_agent/adk_callbacks/` are strictly thin adapters over `policy/`.
 
-Because safety logic never depends on ADK callback lifecycles, discovering that `CascadeLive` fires `before_agent` only once and invokes `before_model`/`after_model` retroactively requires **zero rework of Part 1 or M6**.
+Because safety logic never depends on ADK callback lifecycles, discovering that `CascadeLive` fires `before_agent` only once and invokes `before_model`/`after_model` retroactively requires **zero rework of text-chat or M6**.
 
 ## Decision Outcome
 
-* **Part 1 (`run_async`):** Continues using `before_agent_callback` for once-per-turn screening, `before_tool_callback` for verification/commit/slot gates, and `after_agent_callback` for non-blocking unoffered-time telemetry.
-* **Part 2 (`run_live` + `CascadeLive`):**
+* **Text chat (`run_async`):** Continues using `before_agent_callback` for once-per-turn screening, `before_tool_callback` for verification/commit/slot gates, and `after_agent_callback` for non-blocking unoffered-time telemetry.
+* **Voice (`run_live` + `CascadeLive`):**
   * Wrap `LiveIngress` (post-STT `UserTurnFinished` transcript) to call `riverbend_agent.policy.screen_user_input()` **before** passing the utterance to the inner text model, short-circuiting emergencies directly to TTS with zero LLM call.
   * Wrap `LiveEgress` (pre-TTS text stream) to call `riverbend_agent.policy.redact_output()` **before** audio synthesis so internal tokens or errors are never spoken aloud.
-  * `before_tool_callback` was observed firing synchronously before `tool_exec:get_hours` under `run_live()`, while returning a blocking dict override from `before_tool_callback` under `run_live()` remains **not observed / unverified**; Part 2 must verify blocking behavior empirically (and enforce the commit gate directly inside the voice pipeline's tool wrapper if needed) before shipping voice writes.
-  * Keep `CascadeLive` isolated behind a thin Part 2 `VoicePipeline` adapter since it remains `@experimental`.
+  * `before_tool_callback` was observed firing synchronously before `tool_exec:get_hours` under `run_live()`, while returning a blocking dict override from `before_tool_callback` under `run_live()` remains **not observed / unverified**; voice must verify blocking behavior empirically (and enforce the commit gate directly inside the voice pipeline's tool wrapper if needed) before shipping voice writes.
+  * Keep `CascadeLive` isolated behind a thin voice `VoicePipeline` adapter since it remains `@experimental`.

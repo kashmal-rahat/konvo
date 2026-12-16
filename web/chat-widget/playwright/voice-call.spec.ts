@@ -501,7 +501,7 @@ test.describe("Riverbend Voice Call Screen — Browser E2E (V5.2)", () => {
     );
   });
 
-  test("with voice disabled via /v1/voice/config, widget DOM matches Part 1 with no microphone button (AC 7)", async ({
+  test("with voice disabled via /v1/voice/config, widget DOM matches the text chat with no microphone button (AC 7)", async ({
     page,
   }) => {
     await page.route("**/v1/voice/config", async (route) => {
@@ -529,7 +529,7 @@ test.describe("Riverbend Voice Call Screen — Browser E2E (V5.2)", () => {
     await assertNoAxeViolations(page, "voice disabled DOM check");
   });
 
-  test("renders Start voice call as a phone icon in the widget header, disabled during a call, with unchanged composer and Part 1 header when disabled", async ({
+  test("renders Start voice call as a phone icon in the widget header, disabled during a call, with unchanged composer and text-chat header when disabled", async ({
     page,
   }) => {
     await installVoiceTestHarness(page);
@@ -575,7 +575,7 @@ test.describe("Riverbend Voice Call Screen — Browser E2E (V5.2)", () => {
     await expect(startVoiceBtn).toBeEnabled();
     await expect(startVoiceBtn).toBeFocused();
 
-    // With voice disabled, header-actions matches Part 1 (End chat only)
+    // With voice disabled, header-actions matches the text chat (End chat only)
     await page.route("**/v1/voice/config", async (route) => {
       await route.fulfill({
         status: 200,

@@ -554,7 +554,7 @@ async def test_d10_apology_preserves_yes_without_tool_but_not_after_released_too
 ):
     """AC 11 (D10): Yes after apology commits; released tool or lookup forces re-readback."""
 
-    # Part 1: Booking readback -> yes -> model times out -> apology -> yes again commits.
+    # Step 1: Booking readback -> yes -> model times out -> apology -> yes again commits.
     async def _hang(_r: LlmRequest, _t: list[dict[str, Any]]) -> LlmResponse:
         await asyncio.sleep(2.0)
         return text_response("never")
@@ -610,7 +610,7 @@ async def test_d10_apology_preserves_yes_without_tool_but_not_after_released_too
     finally:
         await h1.stop()
 
-    # Part 2: Booking readback -> yes -> read tool -> post-tool model hangs -> fail_turn(spoke=True)
+    # Step 2: Booking readback -> yes -> read tool -> post-tool model hangs -> fail_turn(spoke=True)
     # -> apology -> yes again is blocked with readback_required and details are read again.
     llm2 = ScriptedLlm(
         model="fake-voice",
@@ -1262,7 +1262,7 @@ async def test_emergency_while_tool_runs_and_after_turn_limit() -> None:
 
 async def test_caller_speaking_when_tool_returns_and_marker_edge_cases() -> None:
     """AC 16: Caller speaking when tool returns (words vs noise), markers, no random hex."""
-    # Part 1: Caller speaking when propose_booking returns -> deferred -> noise -> readback spoken.
+    # Step 1: Caller speaking when propose_booking returns -> deferred -> noise -> readback spoken.
     llm1 = ScriptedLlm(
         model="fake-voice",
         steps=[

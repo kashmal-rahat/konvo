@@ -3,7 +3,7 @@
 # Tue 2026-12-01 09:00 MST. Default seed: Morgan Lee (born 1975-09-30), Follow-up Fri
 # 2026-12-04 10:00, code 7KQ4M2XD.
 
-# --- The six Part 1 tasks by voice (3 runs) ------------------------------------------------
+# --- The six text-chat tasks by voice (3 runs) ------------------------------------------------
 
 - id: voice/booking
   tag: quality

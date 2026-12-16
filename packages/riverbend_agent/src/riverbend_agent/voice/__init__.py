@@ -1,4 +1,4 @@
-"""Voice cascade agent, turn gate, pipeline, speech adapters, and events (Part 2)."""
+"""Voice cascade agent, turn gate, pipeline, speech adapters, and events."""
 
 from riverbend_agent.voice.agent import (
     VoiceAgentServices,

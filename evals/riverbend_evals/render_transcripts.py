@@ -298,9 +298,9 @@ def render_index(
         "# Sample conversations",
         "",
         "Real conversations with the agent on the live Gemini models, one per core flow in the "
-        "brief plus an edge case. Each one is a passing run from the committed live eval, which "
-        "runs the agent, the scheduling API and live screening in-process with the deployed "
-        "model configuration "
+        "requirements plus an edge case. Each one is a passing run from the committed live "
+        "eval, which runs the agent, the scheduling API and live screening in-process with "
+        "the deployed model configuration "
         f"(`test-results/evals/`, agent commit `{stamp.get('commit', 'unknown')}`, main model "
         f"`{stamp.get('agent_model', 'unknown')}` with fallback "
         f"`{stamp.get('fallback_model', 'unknown')}`).{dirty}",

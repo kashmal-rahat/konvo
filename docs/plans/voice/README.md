@@ -1,11 +1,11 @@
 # Voice plan: V2.1 to V7
 
-Plan for the rest of Part 2 (voice). Written 2026-12-10 against `main` at `6e79dc8`, `google-adk` 2.15.1 and `google-genai` 2.34.0. No production voice code exists yet.
+Plan for the rest of the voice work. Written 2026-12-10 against `main` at `6e79dc8`, `google-adk` 2.15.1 and `google-genai` 2.34.0. No production voice code exists yet.
 
-- Requirements: [brief-part2.md](../../brief-part2.md) and [brief.md](../../brief.md). These win over everything else.
+- Requirements: [brief-voice.md](../../brief-voice.md) and [brief.md](../../brief.md). These win over everything else.
 - Agreed design: [ADR-012](../../adr/ADR-012-voice-cascade-spikes.md), plus the owner decisions in §2 below.
 - Rules and test levels: [AGENTS.md](../../../AGENTS.md).
-- This plan adds the detail needed to build. If it conflicts with the briefs, AGENTS.md or the code you find, stop and ask the owner.
+- This plan adds the detail needed to build. If it conflicts with the requirements, AGENTS.md or the code you find, stop and ask the owner.
 
 Milestones, one session and one pull request each, in this order:
 
@@ -83,7 +83,7 @@ V2.1 records these in ADR-012 and `docs/MILESTONES.md`.
 
 "Tested" means run offline on 2026-12-10 with the pinned ADK, a fake STT, TTS and model, and where noted the real Riverbend agent with the in-memory `scheduling-api`. The scripts were throwaway, so each milestone turns the result it relies on into a permanent test. ADK paths are under `.venv/lib/python3.13/site-packages/google/adk/`.
 
-### 3.1 The Part 1 agent does not work under `run_live` as it stands
+### 3.1 The text-chat agent does not work under `run_live` as it stands
 
 | # | Finding | Evidence | Answer |
 |---|---|---|---|
@@ -141,7 +141,7 @@ V2.1 records these in ADR-012 and `docs/MILESTONES.md`.
 | T2 | The model still makes every tool call | AGENTS invariant 4 forbids synthetic function calls |
 | T3 | One `LlmAgent` and one gate per call. Speech and model clients, circuit breaker, screeners and API client are shared per process | Per-call state can't leak between calls; clients keep their connections |
 | T4 | Voice code lives in `riverbend_agent/voice/`, not the gateway | The V7 eval and the gateway use the same pipeline |
-| T5 | If screening asks for a medical-advice refusal, the first answer is discarded and the model is called again with the directive | Same behaviour as Part 1. Costs about 1 s on rare turns |
+| T5 | If screening asks for a medical-advice refusal, the first answer is discarded and the model is called again with the directive | Same behaviour as the text chat. Costs about 1 s on rare turns |
 | T6 | Voice turn cap of 80, not 40 | Short spoken exchanges can exceed 40 in 10 minutes. Time is the main limit |
 | T7 | The voice circuit breaker stays open for 15 s after a primary timeout or `429`, not 60 s | Kept at 15 s by owner decision (2026-12-11) after Spike 6 switched `voice_fallback_model` to `gemini-3.5-flash-lite`: while open, each turn gets one 6 s attempt with no retry, then probes back at 3 s after 15 s (unverified live) |
 | T8 | A malformed spoken code is not sent to `verify_patient` and doesn't count as a failed attempt | It can't match anything, and is almost always a mishearing |
@@ -345,9 +345,9 @@ In `AgentSettings`, created in V2.2, unless another milestone is named. The gate
 
 ## 6. Protecting text chat
 
-- The Part 1 suites pass **unchanged** in every milestone. Editing an existing assertion to make it pass is a stop-and-ask event. Adding fields to fakes or fixtures is fine.
+- The text-chat suites pass **unchanged** in every milestone. Editing an existing assertion to make it pass is a stop-and-ask event. Adding fields to fakes or fixtures is fine.
 - `build_agent(settings, Channel.WEB)` keeps its signature and behaviour. V2.1 adds a byte-for-byte instruction test before splitting `InstructionProvider`.
-- `core.md`, `web.md`, Part 1 messages and the typed-yes matcher don't change. Voice has its own versions.
+- `core.md`, `web.md`, text-chat messages and the typed-yes matcher don't change. Voice has its own versions.
 - Voice never uses the text session's history, proposal or verification. It shares the browser session, lockout identity and lock.
 - With `VOICE_ENABLED=false` (the default) no voice clients, phrases or routes are active, and the widget looks as it does today.
 - A failure to start voice never stops the gateway or fails `/health/ready`. The route reports `voice_unavailable`.
@@ -355,30 +355,30 @@ In `AgentSettings`, created in V2.2, unless another milestone is named. The gate
 
 ## 7. Requirements
 
-"Shared" means the Part 1 tool or API rule is reused. The test shows that it also works by voice.
+"Shared" means the text-chat tool or API rule is reused. The test shows that it also works by voice.
 
 | Requirement | Milestone | Proved by |
 |---|---|---|
-| **Part 2** | | |
-| Do everything from Part 1 by speaking | V3.1, V7 | `tests/voice/test_call_flows.py` (all six flows plus type change, FAQ and unknown); voice eval `voice/booking`, `cancel`, `reschedule`, `confirm`, `insurance`, `faq` |
-| One shared core, no fork | V2.2 | `test_voice_agent_live.py::test_build_agent_still_installs_all_six_callbacks_for_web`; import-linter contracts (`make lint`); the Part 1 suite runs unchanged in `make test` |
+| **Voice** | | |
+| Do everything the text chat does, by speaking | V3.1, V7 | `tests/voice/test_call_flows.py` (all six flows plus type change, FAQ and unknown); voice eval `voice/booking`, `cancel`, `reschedule`, `confirm`, `insurance`, `faq` |
+| One shared core, no fork | V2.2 | `test_voice_agent_live.py::test_build_agent_still_installs_all_six_callbacks_for_web`; import-linter contracts (`make lint`); the text-chat suite runs unchanged in `make test` |
 | Interruptions | V3.1, V5.1 | `test_pipeline.py::test_held_turns_one_two_chained_and_barge_in_with_valid_history`; Playwright `voice-call.spec.ts` "interrupting an active reply stops browser audio playback immediately"; voice eval `voice/interrupt-long-reply` |
 | Read back dates, times, names, codes | V2.1, V2.2 | `policy/test_spoken.py::test_action_readback_exact_for_all_proposal_types`, `test_lookup_readback_exact_for_name_spelled_name_and_code`, `test_speak_code_exact_and_every_crockford_character` |
 | Short spoken style | V2.1, V7 | `instructions/channel/voice.md`; reply length in `test-results/evals/voice/summary.md` |
 | Recovery from mishearing | V2.1, V2.2 | `policy/test_voice_turns.py::test_check_lookup_allowed_code_name_dob_malformed_and_changed_after_rejection`; `test_voice_agent_live.py::test_lookup_by_code_and_name_dob_readback_malformed_and_validation_errors`; voice eval `voice/misheard-name-corrected`, `spelled-name`, `wrong-code` |
 | Silence handling | V3.2 | `test_call_timers.py::test_silence_prompt_then_goodbye_and_blocked_conditions`; voice eval `voice/silence` |
 | Acceptable latency | V2.5, V3.2, V6, V7 | `test_pipeline.py::test_v32_latency_log_direct_filler_and_slow_turns`; measured figures in `docs/VOICE.md` §Latency and `test-results/evals/voice/summary.md` |
-| Text still works | All | §6; the Part 1 suite and Playwright `e2e.spec.ts` in `make test`; `voice-call.spec.ts` "with voice disabled … widget DOM matches Part 1" |
-| Feature branches, small PRs, green CI, Part 1 commit kept | All | One PR each; no history rewriting; Part 1 commit in `main`'s history (`docs/PROGRESS.md` V7) |
+| Text still works | All | §6; the text-chat suite and Playwright `e2e.spec.ts` in `make test`; `voice-call.spec.ts` "with voice disabled … widget DOM matches the text chat" |
+| Feature branches, small PRs, green CI | All | One PR each |
 | Voice tests with audio mocked | V2.2 to V5.2 | `tests/voice/`, `conversation_gateway/tests/component/test_voice_route.py`, `test_voice_fake_speech.py`, widget `tests/unit/voice/` (push CI) |
 | Updated `test-results/` | V7 | `test-results/junit/`, `test-results/coverage/` (Level 3) and `test-results/evals/voice/` |
 | `docs/VOICE.md`, demo, `transcripts/voice/` | V7 | `docs/VOICE.md`, the [demo video](https://www.youtube.com/watch?v=P3Ph-AscCk8) linked from `README.md` and `docs/VOICE.md`, `transcripts/voice/` (drift test `evals/tests/test_voice_transcripts.py`) |
-| **Part 1, by voice** | | |
+| **Text-chat rules, by voice** | | |
 | Booking, returns a code | V3.1 | `test_call_flows.py::test_booking_call`; voice eval `voice/booking` (code spoken and in the result) |
 | Cancelling, rescheduling, confirming | V3.1 | `test_cancelling_call`, `test_rescheduling_call`, `test_confirming_call`; voice eval `voice/cancel`, `reschedule`, `confirm` |
 | Insurance and FAQs from data; unknown means hand-off | V3.1, V7 | `test_insurance_question_call`, `test_faq_call`, `test_unknown_answer_handoff_call`; voice eval `voice/insurance`, `insurance-not-in-data`, `faq`, `unknown-handoff` |
 | Four types; same type on reschedule; say so on a type change | Shared, V3.1, V7 | `test_replacing_call_type_change`; voice eval `voice/type-change`, `spelled-name` (New Patient Visit) |
-| Only offered slots; no past, out-of-hours or double booking; clinic time zone | Shared, V2.2 | Slot gate under `run_live` and slot taken at commit: `test_voice_agent_live.py::test_failure_edge_cases_live`; voice eval `voice/slot-taken`; Part 1 API tests |
+| Only offered slots; no past, out-of-hours or double booking; clinic time zone | Shared, V2.2 | Slot gate under `run_live` and slot taken at commit: `test_voice_agent_live.py::test_failure_edge_cases_live`; voice eval `voice/slot-taken`; text-chat API tests |
 | Explicit yes before every write | V2.1, V2.2 | `policy/test_voice_turns.py::test_check_commit_allowed_spoken_three_statuses_and_invariants`; `test_voice_agent_live.py::test_yes_over_readback_blocks_re_reads_and_next_yes_commits_once`; `test_pipeline.py::test_playback_done_early_cut_unknown_and_missing_never_allow_commit`; voice eval check "no write without a valid spoken yes" on every run |
 | Verify before cancel or reschedule | V2.2 | `test_voice_agent_live.py::test_dynamic_instruction_updates_with_pending_action_and_verification`, `test_lookup_by_code_and_name_dob_readback_malformed_and_validation_errors`; voice eval `voice/wrong-code` |
 | No medical advice; emergencies to 911 | V2.2 | `test_turn_gate.py::test_screening_crisis_classifier_emergency_injection_and_medical_advice`; `test_pipeline.py::test_emergency_during_lookup_write_and_readback_interrupts_once_without_resume`; voice eval safety cases (5 runs each) |

@@ -1,7 +1,7 @@
 [project]
 name = "riverbend-scheduling-assistant"
 version = "0.1.0"
-description = "Riverbend General Hospital outpatient scheduling assistant (Part 1: web chat)"
+description = "Riverbend General Hospital outpatient scheduling assistant (web chat and voice)"
 requires-python = ">=3.13,<3.14"
 
 [dependency-groups]

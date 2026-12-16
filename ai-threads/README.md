@@ -17,7 +17,7 @@ This page explains how the work was split between the AI tools, and where the re
 1. **Product brainstorm (Gemini Neon).** Explored the product and which GCP services and AI models suit it.
 2. **Planning (Opus 5.5, cross-checked by Gemini Neon).** Opus 5.5 wrote the plan. Gemini Neon checked it independently, and the plan went through several revisions. The result is [`docs/PLAN.md`](../docs/PLAN.md) and the standing build rules in [`AGENTS.md`](../AGENTS.md).
 3. **11 milestones.** The plan was split into milestones, each sized to fit one session, with acceptance criteria and required tests ([`docs/MILESTONES.md`](../docs/MILESTONES.md)).
-4. **Milestones 1–8 and 10: implement, then review.** Gemini Neon implemented each milestone in Antigravity. After every implementation, Opus 5.5 reviewed it in Claude Code against the plan, the brief and the acceptance criteria, and the findings were fixed before the milestone was marked done. This includes M8.5, the access-code gate added between M8 and M10.
+4. **Milestones 1–8 and 10: implement, then review.** Gemini Neon implemented each milestone in Antigravity. After every implementation, Opus 5.5 reviewed it in Claude Code against the plan, the requirements and the acceptance criteria, and the findings were fixed before the milestone was marked done. This includes M8.5, the access-code gate added between M8 and M10.
 5. **Milestones 9 (evaluations) and 11 (documentation): side by side.** Opus 5.5 and Gemini Neon worked on these together.
 6. **Final security review (Gemini Carbon).** Each finding was checked against the code before it was fixed.
 
@@ -27,7 +27,7 @@ This page explains how the work was split between the AI tools, and where the re
 
 One conversation per milestone or review in each tool, as listed in each app's sidebar for this project.
 
-**Antigravity: architecture brainstorm, M1–M10 implementation, the widget layout and assessment-readiness work, and the M9 handoff work (Gemini Neon); the pre-release security review (Gemini Carbon).**
+**Antigravity: architecture brainstorm, M1–M10 implementation, the widget layout and demo-readiness work, and the M9 handoff work (Gemini Neon); the pre-release security review (Gemini Carbon).**
 
 ![Antigravity conversations for this project](Antigravity.png)
 

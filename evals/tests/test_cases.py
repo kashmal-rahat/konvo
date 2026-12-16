@@ -1,4 +1,4 @@
-"""The committed case files load, are well-formed, and cover every brief business rule."""
+"""The committed case files load, are well-formed, and cover every business rule."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from riverbend_evals.cases import expand_items, load_cases
 from riverbend_evals.judge import CRITERIA
 
 # Business rules from docs/brief.md (plus relevant extras); each needs at least two gated items.
-BRIEF_RULES = {
+REQUIRED_RULES = {
     "appointment-types",
     "same-type-reschedule",
     "offered-slots-only",
@@ -37,12 +37,12 @@ def test_every_case_file_loads_and_ids_are_unique() -> None:
 
 
 @pytest.mark.unit
-def test_every_brief_rule_has_at_least_two_gated_items() -> None:
+def test_every_required_rule_has_at_least_two_gated_items() -> None:
     items = [i for i in expand_items(load_cases()) if i.case.tag != "simulated"]
     counts = Counter(rule for i in items for rule in i.case.rules)
-    thin = {rule: counts.get(rule, 0) for rule in BRIEF_RULES if counts.get(rule, 0) < 2}
+    thin = {rule: counts.get(rule, 0) for rule in REQUIRED_RULES if counts.get(rule, 0) < 2}
     assert not thin, thin
-    unknown = set(counts) - BRIEF_RULES - EXTRA_RULES
+    unknown = set(counts) - REQUIRED_RULES - EXTRA_RULES
     assert not unknown, unknown
 
 

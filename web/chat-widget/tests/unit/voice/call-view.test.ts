@@ -635,7 +635,7 @@ describe("voice call view helpers & widget integration (V5.2)", () => {
   it('renders no outcome card for typed or Confirm-button unknown outcomes, but renders "Not yet confirmed" for a voice unknown outcome (AC 7)', async () => {
     const w = await mountWidgetWithVoice({ voiceEnabled: true });
 
-    // 1. Typed turn returning status: "unknown" -> NO outcome card (matches Part 1 main)
+    // 1. Typed turn returning status: "unknown" -> NO outcome card (matches the text chat)
     fetchMock.mockImplementationOnce(() =>
       Promise.resolve(
         sseResponse([
@@ -665,7 +665,7 @@ describe("voice call view helpers & widget integration (V5.2)", () => {
 
     expect(w.shadowRoot!.querySelectorAll('[data-testid="outcome-card"]').length).toBe(0);
 
-    // 2. Confirm button returning status: "unknown" -> NO outcome card (matches Part 1 main)
+    // 2. Confirm button returning status: "unknown" -> NO outcome card (matches the text chat)
     fetchMock.mockImplementationOnce(() =>
       Promise.resolve(
         sseResponse([
@@ -829,7 +829,7 @@ describe("voice call view helpers & widget integration (V5.2)", () => {
     expect(svgEl.querySelectorAll("path").length).toBeGreaterThanOrEqual(1);
     expect(svgEl.querySelector("rect")).toBeNull();
 
-    // Composer stays identical to Part 1 even when voice is enabled
+    // Composer stays identical to the text chat even when voice is enabled
     const composer = w.shadowRoot!.querySelector("form.composer")!;
     const composerChildren = Array.from(composer.children).map(
       (el) => `${el.tagName.toLowerCase()}.${el.className}`
@@ -843,7 +843,7 @@ describe("voice call view helpers & widget integration (V5.2)", () => {
     expect(axeResults.violations).toEqual([]);
   });
 
-  it("keeps header actions identical to Part 1 when voice is off and hides Start voice call on access-code, ended, and expired screens", async () => {
+  it("keeps header actions identical to the text chat when voice is off and hides Start voice call on access-code, ended, and expired screens", async () => {
     // 1. Voice disabled -> header-actions has only End chat
     const disabled = await mountWidgetWithVoice({ voiceEnabled: false });
     const disabledActions = disabled.shadowRoot!.querySelector(".header-actions")!;

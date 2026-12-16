@@ -304,7 +304,7 @@ def test_instruction_provider_base_instruction_and_render_context() -> None:
 
 
 def test_voice_channel_profile_contains_v2_1_spoken_rules() -> None:
-    """Rewritten voice.md covers every V2.1 §8 rule and keeps Part 1 NATO repeat guidance."""
+    """Rewritten voice.md covers every V2.1 §8 rule and keeps text-chat NATO repeat guidance."""
     provider = InstructionProvider(channel=Channel.VOICE, clock=FixedClock(FROZEN_NOW))
     base = provider.base_instruction
     lowered = base.lower()

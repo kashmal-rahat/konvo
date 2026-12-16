@@ -1,6 +1,6 @@
 """Pure two-tier emergency, medical-advice, and Model Armor screening (zero ADK imports).
 
-Directly callable by Part 1 ADK ``before_agent_callback`` and Part 2 voice transcript hooks.
+Directly callable by text-chat ADK ``before_agent_callback`` and voice transcript hooks.
 """
 
 from __future__ import annotations

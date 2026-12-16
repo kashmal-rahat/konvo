@@ -21,7 +21,7 @@ It runs on **synthetic data only** until the hospital signs a Business Associate
 
 ## Keeping patient data out of places it shouldn't be
 
-- **Never in URLs.** Lookup by code or by name and date of birth is a `POST` with a JSON body, never a query string ([API.md](API.md#the-briefs-mock-api-mapped-to-our-routes)).
+- **Never in URLs.** Lookup by code or by name and date of birth is a `POST` with a JSON body, never a query string ([API.md](API.md#required-capabilities-mapped-to-our-routes)).
 - **Never in logs, traces or metrics.** A log processor drops personal-data fields and masks date and code patterns in every log line, including framework tracebacks. ADK's span content capture is switched off (`ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false`, `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=NO_CONTENT`), and span attributes pass an allow-list.
 - **Never kept raw in agent state.** After verification the agent holds only opaque tokens, never the name or date of birth.
 - **Masked when shown again.** Reloaded chat history masks dates of birth and shows only the last 4 characters of a confirmation code.

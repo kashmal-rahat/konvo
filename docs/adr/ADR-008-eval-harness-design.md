@@ -7,7 +7,7 @@
 
 ## Context and Problem Statement
 
-M9 must show that the real agent, on the deployed models, follows every business rule in the brief, across many scenarios and several runs each. The plan originally named ADK `AgentEvaluator` with `.evalset.json` files. How should conversations be driven and isolated so that results are accurate and repeatable?
+M9 must show that the real agent, on the deployed models, follows every business rule in the requirements, across many scenarios and several runs each. The plan originally named ADK `AgentEvaluator` with `.evalset.json` files. How should conversations be driven and isolated so that results are accurate and repeatable?
 
 ## Decision Drivers
 

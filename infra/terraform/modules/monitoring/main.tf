@@ -371,7 +371,7 @@ resource "google_logging_metric" "circuit_breaker_open" {
   }
 }
 
-# --- Part 2 Voice Log-Based Metrics & Error-Rate Alert (V6 §2) ---
+# --- Voice Log-Based Metrics & Error-Rate Alert (V6 §2) ---
 
 resource "google_logging_metric" "voice_call_ended" {
   project     = var.project_id

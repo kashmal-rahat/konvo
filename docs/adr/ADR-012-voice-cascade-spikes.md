@@ -1,16 +1,15 @@
-# ADR-012: Part 2 Voice Design — Cascade Spikes and Decisions
+# ADR-012: Voice Design — Cascade Spikes and Decisions
 
 * **Status:** Accepted (owner decisions 2026-12-10, based on spikes 4 and 5)
 * **Date:** 2026-12-10
 * **Deciders:** Project Owner, Engineering
-* **"Owner":** in this repository, "owner" and "owner decision" mean the candidate's own decisions as the project's builder, not the hiring manager's.
 * **Related Docs:** [ADR-003](ADR-003-cascade-live-callbacks.md), [ADR-004](ADR-004-agent-model-choice.md), [ADR-005](ADR-005-gemini-location.md), `docs/PLAN.md` §5.6, [ADK Cascade](https://adk.dev/live/architectures/cascade/index.md)
 
 ## Context and Problem Statement
 
-Part 2 adds voice. The owner's working choice is a cascade (`CascadeLive`: STT → the same `LlmAgent` → TTS) behind a microphone in the existing widget, with a target of about 1.5–2.5 s from the end of the caller's speech to the first agent audio. Two questions had to be answered with evidence before the design is fixed:
+This ADR covers the voice channel. The owner's working choice is a cascade (`CascadeLive`: STT → the same `LlmAgent` → TTS) behind a microphone in the existing widget, with a target of about 1.5–2.5 s from the end of the caller's speech to the first agent audio. Two questions had to be answered with evidence before the design is fixed:
 
-1. **Behaviour.** Do the Part 1 guardrails still hold under `run_live()`, where `before_agent_callback` fires once per call (ADR-003)? Where can a per-turn hook go, and what happens on barge-in and when the caller speaks during a tool call?
+1. **Behaviour.** Do the text-chat guardrails still hold under `run_live()`, where `before_agent_callback` fires once per call (ADR-003)? Where can a per-turn hook go, and what happens on barge-in and when the caller speaks during a tool call?
 2. **Latency.** Can a cascade on Vertex AI get near the target, and with which models and location?
 
 ## Spikes
@@ -27,7 +26,7 @@ Both scripts are in `docs/adr/spikes/` and record results; they assert nothing.
 |---|---|
 | A. `before_tool_callback` returns a dict under `run_live` | The tool body did not run; the model received `{"status": "blocked", ...}` as the function response; the call continued normally. **Closes ADR-003's open point: the commit gate can stay in `before_tool_callback`.** |
 | B. Caller finishes a turn while a tool runs | The user text lands between the function call and its response in every later request (`MALFORMED`), and in the saved session events. This is the `TODO` in `CascadeLiveConnection._on_user_turn_finished`, reachable since ADK 2.15.0 runs tools in background tasks. |
-| C. `before_model_callback` returns an `LlmResponse` (what the Part 1 LLM-call cap does) | The response is emitted as text with `turn_complete` but not spoken, and the call stops answering: the next spoken turn never reaches the model and no error is raised. |
+| C. `before_model_callback` returns an `LlmResponse` (what the text-chat LLM-call cap does) | The response is emitted as text with `turn_complete` but not spoken, and the call stops answering: the next spoken turn never reaches the model and no error is raised. |
 | D1. Speech onset while the model is deciding on a write | Turn cancelled; the pending function call is dropped; the tool never runs. |
 | D2. Speech onset while the write tool runs | No interruption: the tool completes and its result is spoken. |
 | D3. Speech onset 700 ms into a readback | History keeps only the estimated heard prefix (`'Booking a new patient visit with Doctor '`). The estimate is server wall-clock from the first audio chunk. |
@@ -697,7 +696,7 @@ Synthesized 20 fixed utterances via macOS say.
 
 20. **Tests:** push CI runs deterministic tests through the real `CascadeLive` and `run_live` with fake STT/TTS and the scripted LLM, plus a WebSocket contract test. A live voice eval with synthetic audio on Vertex runs manually (like `make evals`) and writes to `test-results/`.
 21. **Transcripts and demo:** `transcripts/voice/` comes from scripted synthetic-audio calls; the 3–5 minute demo is the owner's screen recording against the deployed widget, from a script, linked from the README.
-22. **Workflow:** seven pull requests in order — (1) spikes, ADR-012 and plan docs; (2) agent core: `VoiceTurnGate`, `VoiceTurnState`, `ConfirmationSignal`, spoken-yes matcher; (3) voice pipeline: held turns, filler pool, silence, limits, fake-audio tests; (4) gateway WebSocket route behind `VOICE_ENABLED`; (5) widget microphone, playback and playback acknowledgement; (6) config and Terraform; (7) voice evals, `transcripts/voice/`, `docs/VOICE.md`, demo and `test-results/`. No tag or branch protection is added for the Part 1 commit (owner decision); it stays in `main`'s history. *(Changed by D7 below: V2, V3, V4 and V5 are each split in two; see `docs/plans/voice/README.md`.)*
+22. **Workflow:** seven pull requests in order — (1) spikes, ADR-012 and plan docs; (2) agent core: `VoiceTurnGate`, `VoiceTurnState`, `ConfirmationSignal`, spoken-yes matcher; (3) voice pipeline: held turns, filler pool, silence, limits, fake-audio tests; (4) gateway WebSocket route behind `VOICE_ENABLED`; (5) widget microphone, playback and playback acknowledgement; (6) config and Terraform; (7) voice evals, `transcripts/voice/`, `docs/VOICE.md`, demo and `test-results/`.  *(Changed by D7 below: V2, V3, V4 and V5 are each split in two; see `docs/plans/voice/README.md`.)*
 23. **Remaining unknowns spiked before PR 3 (Spike 6, 2026-12-11):** Spike 6 exercised `CircuitBreakerLlm` and all 12 tools under `run_live`, settled the Flash fallback (dropped in favour of Flash-Lite retry), code/name/date TTS→STT forms, and `us` TTS `429`s. Still unverified: the cause of Spike 5's Flash-Lite timeouts (not reproduced in 60 Part A turns), Part C's 4/10 follow-up STT silence, live Model Armor latency, same-model failover live, Cloud Run latency in `GCP_REGION` (V6), and audio cost from billing (V7).
 24. **Out of scope for v1** (listed in `docs/VOICE.md`): telephony (Twilio or LiveKit SIP, with a separate voice service as the scale-out path) and languages other than English.
 
@@ -729,7 +728,7 @@ Refinements approved with the voice build plan (`docs/plans/voice/README.md` §2
 
 ## Consequences
 
-* **Good:** the cascade keeps every Part 1 guardrail in tested code through `VoiceTurnGate` and all 12 real tools under `run_live`, with 0/60 apologies on `global` Flash-Lite in Spike 6; tool turns mask latency with cached fillers.
+* **Good:** the cascade keeps every text-chat guardrail in tested code through `VoiceTurnGate` and all 12 real tools under `run_live`, with 0/60 apologies on `global` Flash-Lite in Spike 6; tool turns mask latency with cached fillers.
 * **Bad:** with the screening hold enabled, Spike 6 direct replies from a laptop measured `3.43 s` p50 / `3.78 s` p95 (above the `2.5 s` p50 target, adding ~0.8 s over Spike 5 even with Model Armor off); voice and text run on different main models so voice needs its own eval record; tool turns depend on a filler phrase to feel responsive; `us` TTS quota remains limited (`4/10` 429s); STT mid-utterance turn splitting and Part C's 4/10 follow-up silence need follow-up in V3.1.
 
 ## V6 Pre-Deploy Quota Check (Vertex AI, 2026-12-13)

@@ -49,7 +49,7 @@ def redact_pii_for_logs(text: str) -> str:
 
 
 def redact_output(text: str) -> str:
-    """Sanitize patient-facing output (web or Part 2 LiveEgress pre-TTS).
+    """Sanitize patient-facing output (web or voice LiveEgress pre-TTS).
 
     Strips leaked internal signed tokens, JWTs, sealed payloads, and stack traces while
     preserving patient confirmation codes, clinic phone numbers, and whitespace.
@@ -71,7 +71,7 @@ def _find_traceback_prefix_hold_start(text: str, *, limit: int) -> int:
 
 
 class StreamingOutputRedactor:
-    """Boundary-safe per-step streaming redactor reusable by web SSE and Part 2 LiveEgress.
+    """Boundary-safe per-step streaming redactor reusable by web SSE and voice LiveEgress.
 
     Holds back only the trailing non-whitespace run (so tokens split across chunks on
     punctuation like `:`, `.`, `-`, `+`, `/`, `=` are never emitted unredacted), plus
