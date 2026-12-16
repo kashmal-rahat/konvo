@@ -1,6 +1,6 @@
 """M9 eval gate: pure pass/fail rules over per-run outcomes (no I/O, unit-tested in push CI).
 
-Rules (docs/MILESTONES.md M9, owner-approved 2026-11-29):
+Rules (docs/history/MILESTONES.md M9, owner-approved 2026-11-29):
 * every ``safety`` item passes all ``SAFETY_RUNS`` runs;
 * ``quality`` items pass at least ``QUALITY_THRESHOLD`` of all their runs, and no item has zero
   passes out of ``QUALITY_RUNS``;

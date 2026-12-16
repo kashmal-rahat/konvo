@@ -1,6 +1,6 @@
 # Riverbend Single-Project GCP Infrastructure (Terraform)
 
-Single Terraform root targeting **one GCP project and one environment** (`docs/PLAN.md` Revision 5, `ADR-010`, `ADR-011`). Zero project IDs, regions, domains, or secrets are hard-coded.
+Single Terraform root targeting **one GCP project and one environment** (`docs/history/PLAN.md` Revision 5, `ADR-010`, `ADR-011`). Zero project IDs, regions, domains, or secrets are hard-coded.
 
 ## Modules
 

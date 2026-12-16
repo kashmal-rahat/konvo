@@ -3,7 +3,7 @@
 * **Status:** Accepted (owner decision 2026-11-29, based on live evidence; Hydrogen re-test is future work)
 * **Date:** 2026-11-29
 * **Deciders:** Project Owner, Engineering
-* **Related Docs:** `docs/PLAN.md` §3.3, `docs/PROGRESS.md` (2026-11-29 demo-readiness entry), `docs/MILESTONES.md` M9, [ADR-005](ADR-005-gemini-location.md), [ADR-006](ADR-006-eval-judge-and-grading.md)
+* **Related Docs:** `docs/history/PLAN.md` §3.3, `docs/history/PROGRESS.md` (2026-11-29 demo-readiness entry), `docs/history/MILESTONES.md` M9, [ADR-005](ADR-005-gemini-location.md), [ADR-006](ADR-006-eval-judge-and-grading.md)
 
 ## Context and Problem Statement
 
@@ -22,7 +22,7 @@ The plan named `gemini-4-hydrogen` (GA 2026-11-12) as the agent's reasoning mode
 * **B. Flash main, Flash-Lite backup** *(chosen)*.
 * **C. Run a multi-model bake-off before deciding.**
 
-## Evidence (live, same project and credentials; recorded in `docs/PROGRESS.md`)
+## Evidence (live, same project and credentials; recorded in `docs/history/PROGRESS.md`)
 
 * M10 window on `us`: 12 of 18 live `typed_text` turns degraded; Hydrogen on `us` returned `429` on 10 of 10 probes (5.5–7.6 s each), with and without the Priority PayGo header.
 * Hydrogen on `global`, 2026-11-28 ~20:41 UTC: standard traffic `0/4` (`429`, 5.5–7.8 s), Priority `2/4`. In the live run on `conversation-gateway-00007-d9g` Hydrogen was tried twice and failed twice; all 28 answered model calls came from `gemini-3.8-flash`.

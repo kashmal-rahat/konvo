@@ -16,3 +16,5 @@ Architecture Decision Records (`ADR-001` onward) are recorded here using the MAD
 | [ADR-010](ADR-010-scheduling-api-iam-only-ingress.md) | Protect `scheduling-api` with Cloud Run IAM Instead of Internal-Only Ingress | Accepted (live verified in M10) | M10 |
 | [ADR-011](ADR-011-shared-chat-access-code.md) | Gate the Public Chat with a Shared Access Code | Accepted (implemented in M8.5; live verified in M10) | M8.5 |
 | [ADR-012](ADR-012-voice-cascade-spikes.md) | Voice Design — Cascade Spikes and Decisions | Accepted (owner decisions 2026-12-10; spikes 4 and 5) | Voice |
+
+Supporting evidence lives next to the records: [`evidence/`](evidence/) holds the recorded spike output and measurements behind ADR-012 ([ADR-012 evidence](evidence/ADR-012-spikes.md)), and [`spikes/`](spikes/) holds the spike scripts.

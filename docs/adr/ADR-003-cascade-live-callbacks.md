@@ -3,7 +3,7 @@
 * **Status:** Accepted (verified on `google-adk==2.15.1`, 2026-11-27)
 * **Date:** 2026-11-27
 * **Deciders:** Project Owner, Engineering
-* **Related Docs:** `docs/PLAN.md` §3.2, §5.6 & §13, `docs/MILESTONES.md` M6 & M7, [ADK Live Guardrails](https://adk.dev/live/guardrails/index.md)
+* **Related Docs:** `docs/history/PLAN.md` §3.2, §5.6 & §13, `docs/history/MILESTONES.md` M6 & M7, [ADK Live Guardrails](https://adk.dev/live/guardrails/index.md)
 
 ## Context and Problem Statement
 

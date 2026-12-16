@@ -3,7 +3,7 @@
 * **Status:** Accepted (approved by project owner, 2026-11-27)
 * **Date:** 2026-11-27
 * **Deciders:** Project Owner, Engineering
-* **Related Docs:** `docs/PLAN.md` §3.6, §6, §7, §14 (revision 5), `docs/MILESTONES.md` M8.5, M10, M11
+* **Related Docs:** `docs/history/PLAN.md` §3.6, §6, §7, §14 (revision 5), `docs/history/MILESTONES.md` M8.5, M10, M11
 
 ## Context and Problem Statement
 
@@ -34,7 +34,7 @@ Cloud Run IAM cannot do this for a browser chat, because browsers cannot attach 
 
 ## Decision Outcome
 
-**Chosen option: Option 1**, built as milestone **M8.5** before M10's first public deploy. Full behaviour is specified in `docs/PLAN.md` §6. In summary:
+**Chosen option: Option 1**, built as milestone **M8.5** before M10's first public deploy. Full behaviour is specified in `docs/history/PLAN.md` §6. In summary:
 
 * `CHAT_ACCESS_MODE` is `required` by default in code; `disabled` must be set explicitly (local compose only).
 * `POST /v1/chat/sessions` takes `{"access_code": ...}` in the body. The gateway normalises it and compares `HMAC(subkey("access_code"), input)` with the HMAC of the Secret Manager value using `hmac.compare_digest`.

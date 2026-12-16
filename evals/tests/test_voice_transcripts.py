@@ -170,7 +170,7 @@ def test_main_renders_from_a_results_file(
 def test_committed_voice_transcripts_match_the_committed_voice_results(tmp_path: Path) -> None:
     """Drift check: transcripts/voice/ is exactly what the renderer makes from the results."""
     if not COMMITTED_TRANSCRIPTS.exists():
-        # Only passing voice results are committed; none yet (docs/PROGRESS.md, V7 A17).
+        # Only passing voice results are committed; none yet (docs/history/PROGRESS.md, V7 A17).
         pytest.skip("transcripts/voice/ has not been rendered from passing voice results yet")
     results = json.loads(COMMITTED_RESULTS.read_text(encoding="utf-8"))
     assert results["stamp"]["dirty"] is False

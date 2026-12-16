@@ -3,7 +3,7 @@
 * **Status:** Accepted (checklist; open items need the hospital's executed BAA)
 * **Date:** 2026-11-29
 * **Deciders:** Project Owner, Engineering
-* **Related Docs:** `docs/PLAN.md` §7 and §13 items 1–2, `AGENTS.md` §4, [ADR-004](ADR-004-agent-model-choice.md), [ADR-005](ADR-005-gemini-location.md)
+* **Related Docs:** `docs/history/PLAN.md` §7 and §13 items 1–2, `AGENTS.md` §4, [ADR-004](ADR-004-agent-model-choice.md), [ADR-005](ADR-005-gemini-location.md)
 
 ## Context and Problem Statement
 
@@ -15,7 +15,7 @@ Treat the items below as the release gate for real patient data. Until every ope
 
 | # | Item | Status | Evidence / owner |
 |---|---|---|---|
-| 1 | Cloud Run, Cloud SQL, Model Armor, Generative AI on Agent Platform are on Google's HIPAA supported-services list | **Verified** (product level, list dated 2026-11-11) | `docs/PLAN.md` §7 |
+| 1 | Cloud Run, Cloud SQL, Model Armor, Generative AI on Agent Platform are on Google's HIPAA supported-services list | **Verified** (product level, list dated 2026-11-11) | `docs/history/PLAN.md` §7 |
 | 2 | The specific models used (`gemini-3.8-flash`, `gemini-3.5-flash-lite`, judge `gemini-3.5-flash-lite` for evals only) are GA | **Verified** | ADR-004; Gemini 4 Neon excluded as not GA |
 | 3 | Per-model coverage under the hospital's executed BAA (incl. Hydrogen, GA 2026-11-12) | **Open** | Hospital compliance + Google account team |
 | 4 | Project-level `cacheConfig` `retentionType: EPHEMERAL` (no durable implicit caching) | **Verified** 2026-11-29 on the live project; applies to all regions incl. `global` | `configure_cache_config.sh --check`; drift check in `nightly.yml` |

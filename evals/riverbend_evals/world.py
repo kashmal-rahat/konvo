@@ -27,7 +27,7 @@ from scheduling_api.adapters.persistence.in_memory import InMemoryAppointmentRep
 from scheduling_api.config import SchedulingApiSettings
 
 DENVER = ZoneInfo("America/Denver")
-# Frozen clinic clock for every eval run (docs/PLAN.md §9): Tuesday 2026-12-01 09:00 MST.
+# Frozen clinic clock for every eval run (docs/history/PLAN.md §9): Tuesday 2026-12-01 09:00 MST.
 FROZEN_NOW = datetime(2026, 12, 1, 9, 0, tzinfo=DENVER)
 API_BASE_URL = "http://scheduling-api.eval"
 EVAL_HASH_KEY = "eval-hash-hmac-key-32-bytes-minimum!!"

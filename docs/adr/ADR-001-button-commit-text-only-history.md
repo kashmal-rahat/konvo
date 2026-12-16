@@ -3,7 +3,7 @@
 * **Status:** Accepted (verified live on `gemini-4-hydrogen`, 2026-11-27)
 * **Date:** 2026-11-27
 * **Deciders:** Project Owner, Engineering
-* **Related Docs:** `docs/PLAN.md` §5.3 & §13, `docs/MILESTONES.md` M7
+* **Related Docs:** `docs/history/PLAN.md` §5.3 & §13, `docs/history/MILESTONES.md` M7
 
 ## Context and Problem Statement
 

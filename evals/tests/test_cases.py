@@ -8,7 +8,8 @@ import pytest
 from riverbend_evals.cases import expand_items, load_cases
 from riverbend_evals.judge import CRITERIA
 
-# Business rules from docs/brief.md (plus relevant extras); each needs at least two gated items.
+# Business rules from docs/requirements/text-chat.md (plus relevant extras); each needs at least
+# two gated items.
 REQUIRED_RULES = {
     "appointment-types",
     "same-type-reschedule",

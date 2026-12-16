@@ -1,9 +1,9 @@
 """A simulated widget: records what the caller heard and acknowledges playback honestly.
 
-It mirrors the browser widget's contract (README §5.4): audio for one reply plays after the
-previous reply, ``playback_done`` is sent only once every sample of a reply has really had
-time to play (``ReplyEnd`` received and the audio's real length elapsed), and ``clear`` stops
-playback and drops queued audio, so cut replies are never acknowledged.
+It mirrors the browser widget's contract (docs/history/voice-plan/README.md §5.4): audio for
+one reply plays after the previous reply, ``playback_done`` is sent only once every sample of a
+reply has really had time to play (``ReplyEnd`` received and the audio's real length elapsed),
+and ``clear`` stops playback and drops queued audio, so cut replies are never acknowledged.
 """
 
 from __future__ import annotations

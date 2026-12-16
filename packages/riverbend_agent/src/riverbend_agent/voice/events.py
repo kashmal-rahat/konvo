@@ -1,4 +1,4 @@
-"""Shared VoicePipeline protocols, context, end reasons, and VoiceEvent union (README §5.3)."""
+"""Shared VoicePipeline protocols, context, end reasons, and VoiceEvent union (voice plan §5.3)."""
 
 from __future__ import annotations
 

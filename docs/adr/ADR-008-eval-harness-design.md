@@ -3,7 +3,7 @@
 * **Status:** Accepted (owner-approved 2026-11-29)
 * **Date:** 2026-11-29
 * **Deciders:** Project Owner, Engineering
-* **Related Docs:** `docs/MILESTONES.md` M9, `docs/PLAN.md` §9, `docs/EVALS.md`, [ADR-006](ADR-006-eval-judge-and-grading.md)
+* **Related Docs:** `docs/history/MILESTONES.md` M9, `docs/history/PLAN.md` §9, `docs/EVALS.md`, [ADR-006](ADR-006-eval-judge-and-grading.md)
 
 ## Context and Problem Statement
 

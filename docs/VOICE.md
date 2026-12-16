@@ -2,7 +2,7 @@
 
 Patients can talk to the same Riverbend assistant in the browser. A phone-icon **Start voice call** button in the widget header opens a call over a WebSocket. Speech goes through speech-to-text, the same agent as text chat, and text-to-speech. Every text-chat rule (verification, explicit yes, no invented times, 911/988 screening) is enforced by the same code, with a few voice-specific checks on top.
 
-All patient data in the tests, evals, transcripts and [demo video](https://www.youtube.com/watch?v=P3Ph-AscCk8) is synthetic. The design and every spike measurement are in [ADR-012](adr/ADR-012-voice-cascade-spikes.md), and the build plan is in [`docs/plans/voice/`](plans/voice/README.md).
+All patient data in the tests, evals, transcripts and [demo video](https://www.youtube.com/watch?v=P3Ph-AscCk8) is synthetic. The design and every spike measurement are in [ADR-012](adr/ADR-012-voice-cascade-spikes.md), and the build plan is in [`docs/history/voice-plan/`](history/voice-plan/README.md).
 
 ## Where to look
 
@@ -100,7 +100,7 @@ The live voice eval (paid, Vertex AI, macOS for the synthetic caller voice) is `
 
 ## Pre-V7 manual checks
 
-Owner-run live checks, copied from `docs/PROGRESS.md` (not run again in V7). Every call was started from the phone-icon "Start voice call" button in the widget header, on the deployed build from `main` after PRs #23 and #24.
+Owner-run live checks, copied from `docs/history/PROGRESS.md` (not run again in V7). Every call was started from the phone-icon "Start voice call" button in the widget header, on the deployed build from `main` after PRs #23 and #24.
 
 | Date | Check | Browser | Local or deployed | Pass or fail | Note |
 |---|---|---|---|---|---|

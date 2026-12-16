@@ -1,6 +1,6 @@
 # Riverbend Scheduling Assistant — Text Chat Milestones
 
-Each milestone is sized for **one fresh implementation session**. Milestones follow `docs/PLAN.md` (Revision 5) and the standing single-environment / single-GCP-project rule:
+Each milestone is sized for **one fresh implementation session**. Milestones follow `docs/history/PLAN.md` (Revision 5) and the standing single-environment / single-GCP-project rule:
 
 > **Single environment, single GCP project.** All Terraform, CI/CD, config, and deployment target one GCP project and one environment. Do not create `dev`/`staging`/`prod` folders, environment-specific resource suffixes, or a separate eval GCP project. Parameterize project-specific values (`project_id`, `gcp_region`, `genai_location`, domain) via config and Terraform variables rather than hard-coding them.
 
@@ -21,7 +21,7 @@ M1 (Repo, Seed, Contracts, CI)
                 │                   M11 (Release Docs, Transcripts, Test Results, Final CI) needs M8.5, M9 and M10
 ```
 
-**Revision 5 note (owner-approved 2026-11-27):** M8.5 is new and must be complete before M10's first public deploy, so the chat is never reachable without the access code. M10 drops the `run.app` private DNS zone and internal-only ingress for `scheduling-api` in favour of IAM-only invocation ([ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)). M9 still needs GitHub OIDC (WIF) for its `evals-live` job; that pool is created in M10's `modules/iam`, so either run M10 before M9's CI wiring or create the pool and eval service account by hand in M9 and import them into Terraform in M10. *(Superseded 2026-11-29: M9 no longer has an `evals-live` CI job; live evals run manually with `make evals` and their results are committed. See the M9 section.)*
+**Revision 5 note (owner-approved 2026-11-27):** M8.5 is new and must be complete before M10's first public deploy, so the chat is never reachable without the access code. M10 drops the `run.app` private DNS zone and internal-only ingress for `scheduling-api` in favour of IAM-only invocation ([ADR-010](../adr/ADR-010-scheduling-api-iam-only-ingress.md)). M9 still needs GitHub OIDC (WIF) for its `evals-live` job; that pool is created in M10's `modules/iam`, so either run M10 before M9's CI wiring or create the pool and eval service account by hand in M9 and import them into Terraform in M10. *(Superseded 2026-11-29: M9 no longer has an `evals-live` CI job; live evals run manually with `make evals` and their results are committed. See the M9 section.)*
 
 ---
 
@@ -159,7 +159,7 @@ M1 (Repo, Seed, Contracts, CI)
 
 * **Goal:** Verify the three architecture-sensitive ADK/GCP assumptions before locking in gateway internals, then build the public web-channel gateway hosting the ADK `Runner` with HIPAA-ready session controls, cross-instance concurrency safety, SSE streaming, offline stub-LLM support, and PII-safe observability.
 * **Scope:**
-  * **Required early spikes (must run before finishing M7 gateway internals; record results in `docs/adr/`):** If GCP credentials are unavailable, record `"skipped — blocked on GCP credentials"` as an open blocker in `docs/PROGRESS.md` and stop before finalizing M7 gateway internals.
+  * **Required early spikes (must run before finishing M7 gateway internals; record results in `docs/adr/`):** If GCP credentials are unavailable, record `"skipped — blocked on GCP credentials"` as an open blocker in `docs/history/PROGRESS.md` and stop before finalizing M7 gateway internals.
     1. Confirm `gemini-4-hydrogen` accepts gateway-written text-only `user`/`model` events after a button commit and responds coherently on the next typed turn.
     2. Verify `DatabaseSessionService(db_engine=...)` + Cloud SQL Python Connector (`asyncpg` + `enable_iam_auth=True`) — or lock in the Cloud SQL Auth Proxy v2 `--auto-iam-authn` sidecar fallback. *(Note: Spike 2's live Cloud SQL IAM handshake was deferred to M10 with owner approval on 2026-11-27; see M10's binding Cloud SQL IAM acceptance criterion below.)*
     3. Verify `CascadeLive` (`@experimental`) callback firing under `run_live()` vs `run_async()`. Note in the ADR why running this spike after M6 is safe: `riverbend_agent/policy/` has zero ADK imports.
@@ -180,7 +180,7 @@ M1 (Repo, Seed, Contracts, CI)
 * **Files / modules touched:** `services/conversation_gateway/`, `docker-compose.yml`, `docs/adr/`.
 * **Dependencies:** M4, M6.
 * **Acceptance criteria:**
-  * All three pre-gateway spikes are executed and recorded in `docs/adr/` (or M7 is explicitly paused/blocked in `docs/PROGRESS.md`).
+  * All three pre-gateway spikes are executed and recorded in `docs/adr/` (or M7 is explicitly paused/blocked in `docs/history/PROGRESS.md`).
   * Concurrent requests (typed + typed, or button + typed) for the same session across two gateway instances serialize cleanly; hard 30 s cancellation always frees the 45 s lease before expiry while shielding in-flight commits and reconciling ambiguous write outcomes via `Idempotency-Key` (including waiting/retrying on `409 idempotency_in_progress` within the grace window).
   * `APP_ENV` defaults to non-local; the gateway refuses to start (and fails `/health/ready`) when `LLM_MODE=stub` is set without explicit `APP_ENV=local`, whenever `K_SERVICE` is set, or when model credentials are missing outside local.
   * `X-Forwarded-For` extracts the authentic client IP per `CLIENT_IP_MODE` (`direct_cloud_run` rightmost, `external_lb` second-to-last, immune to spoofed first entry), truncates IPv4 `/24` and IPv6 `/64`, and HMAC-hashes with domain-separated subkeys derived from `HASH_HMAC_KEY`.
@@ -216,7 +216,7 @@ M1 (Repo, Seed, Contracts, CI)
 
 ## M8.5 — Shared Chat Access Code Gate *(Before M10; independent of M9)*
 
-* **Goal:** Only people who were given the shared access code can start a chat on the public gateway, with a fail-safe that never leaves the chat open by accident ([ADR-011](adr/ADR-011-shared-chat-access-code.md), `docs/PLAN.md` §6).
+* **Goal:** Only people who were given the shared access code can start a chat on the public gateway, with a fail-safe that never leaves the chat open by accident ([ADR-011](../adr/ADR-011-shared-chat-access-code.md), `docs/history/PLAN.md` §6).
 * **Scope:**
   * `riverbend_contracts`: add `ChatSessionCreateRequest {access_code: str}` (`extra="forbid"`, `repr=False`, 1–64 characters) and two `ErrorCode` values, `ACCESS_CODE_REQUIRED = "access_code_required"` and `ACCESS_CODE_INVALID = "access_code_invalid"`. Never reuse a `verification_*` code. `ErrorCode` is part of `docs/openapi.yaml`, so regenerate it with the existing export and keep the drift check green.
   * `conversation_gateway/config.py`: `CHAT_ACCESS_MODE: Literal["required", "disabled"]` (default `required`) and `CHAT_ACCESS_CODE: SecretStr | None`, in a `BaseSettings` with `hide_input_in_errors=True`. Outside `APP_ENV=local` (or whenever `K_SERVICE` is set), refuse to start and fail `/health/ready` if the mode is `required` and the code is missing or shorter than 12 characters. Startup errors name the field only.
@@ -228,7 +228,7 @@ M1 (Repo, Seed, Contracts, CI)
   * Config wiring: `.env.example` placeholders, `docker-compose.yml` `CHAT_ACCESS_MODE=${CHAT_ACCESS_MODE:-disabled}` for `make up`, and `make test-e2e` + the CI `widget` job set `CHAT_ACCESS_MODE=required` with a throwaway test code (not a secret).
   * `docs/API.md`: document the new body, `403 access_code_required`, `403 access_code_invalid` and the `429` lockout.
   * *Standards:* OWASP ASVS 5.0 L2 (authentication and rate-limiting controls), WCAG 2.2 AA (3.3.1 error identification, 3.3.2 labels, 3.3.8 accessible authentication: allow paste and do not block password managers).
-* **Files / modules touched:** `packages/riverbend_contracts/`, `services/conversation_gateway/src/conversation_gateway/{config.py,http/app.py,http/dependencies.py,security/,observability/logging.py}`, `services/conversation_gateway/tests/`, `web/chat-widget/`, `.env.example`, `docker-compose.yml`, `Makefile`, `.github/workflows/ci.yml`, `docs/API.md`, `docs/PROGRESS.md`.
+* **Files / modules touched:** `packages/riverbend_contracts/`, `services/conversation_gateway/src/conversation_gateway/{config.py,http/app.py,http/dependencies.py,security/,observability/logging.py}`, `services/conversation_gateway/tests/`, `web/chat-widget/`, `.env.example`, `docker-compose.yml`, `Makefile`, `.github/workflows/ci.yml`, `docs/API.md`, `docs/history/PROGRESS.md`.
 * **Dependencies:** M8.
 * **Acceptance criteria:**
   * With `CHAT_ACCESS_MODE=required`, no chat session can be created without the correct code, and `/messages`, `/history` and `:end` stay unusable without a session cookie.
@@ -236,7 +236,7 @@ M1 (Repo, Seed, Contracts, CI)
   * Outside local, a missing or short code with `required` refuses startup and fails `/health/ready`. `disabled` works only when set explicitly.
   * The code never appears in logs, spans, metric labels, URLs, error payloads, `repr()` output, or browser storage.
   * The access-code screen is keyboard-operable with zero `axe-core` violations, and the M8 E2E flows still pass with the gate on.
-  * No reCAPTCHA code, setting, header, test or doc reference remains in the repository (except historical entries in `docs/PROGRESS.md` and the completed M7 section).
+  * No reCAPTCHA code, setting, header, test or doc reference remains in the repository (except historical entries in `docs/history/PROGRESS.md` and the completed M7 section).
 * **Tests that must pass:**
   * Gateway unit/component tests (written first): correct, wrong, missing (not counted toward lockout), normalised (`abcd-efgh-...` vs `ABCDEFGH...`), Crockford look-alike characters, constant-time comparison path, lockout and its expiry, CSRF still enforced first, disabled mode, startup refusal outside local (including `K_SERVICE` set), log and span capture asserting the code is absent.
   * Contract tests for `ChatSessionCreateRequest` (`repr` hides the code, `extra="forbid"`).
@@ -279,7 +279,7 @@ M1 (Repo, Seed, Contracts, CI)
 * **Goal:** Provision the lean, cost-capped, HIPAA-ready GCP footprint in the **single GCP project** (no CMEK, no LB/Cloud Armor/CDN, no VPC-SC/PSC, no reCAPTCHA in v1), verify the optional `enable_sql_ha` flag live once before turning it off, and establish CI anti-rot checks.
 * **Scope:**
   * Single Terraform root in `infra/terraform/` (no `envs/dev|staging|prod` split; parameterized via `variables.tf` and gitignored `terraform.tfvars` + `terraform.tfvars.example`; versioned GCS remote state):
-    * `modules/network` (revision 5, [ADR-010](adr/ADR-010-scheduling-api-iam-only-ingress.md)): VPC and a `/26`+ subnet for Cloud Run Direct VPC egress (`PRIVATE_RANGES_ONLY`) on **both** services, used **only** to reach private-IP Cloud SQL (plus the private services access range Cloud SQL needs). No Cloud DNS private zone for `run.app` and no Private Google Access dependency: Gemini (`aiplatform.googleapis.com` on `global` default, or `aiplatform.us.rep.googleapis.com` on `us`), Model Armor (`modelarmor.<gcp_region>.rep.googleapis.com`) and `scheduling-api`'s `*.run.app` URL are reached over Google's standard public endpoints.
+    * `modules/network` (revision 5, [ADR-010](../adr/ADR-010-scheduling-api-iam-only-ingress.md)): VPC and a `/26`+ subnet for Cloud Run Direct VPC egress (`PRIVATE_RANGES_ONLY`) on **both** services, used **only** to reach private-IP Cloud SQL (plus the private services access range Cloud SQL needs). No Cloud DNS private zone for `run.app` and no Private Google Access dependency: Gemini (`aiplatform.googleapis.com` on `global` default, or `aiplatform.us.rep.googleapis.com` on `us`), Model Armor (`modelarmor.<gcp_region>.rep.googleapis.com`) and `scheduling-api`'s `*.run.app` URL are reached over Google's standard public endpoints.
     * `modules/sql`: Cloud SQL PostgreSQL 17 with **`edition = "ENTERPRISE"`** explicitly set (PostgreSQL 17 defaults to `ENTERPRISE_PLUS`, which has no shared-core or `db-custom-*` tiers), private IP only, IAM auth, Google default AES-256 encryption at rest (no CMEK), PITR always on, automated backups always on, deletion protection, databases `scheduling` and `agent_sessions`, 30-day session retention Cloud Run Job / Cloud Scheduler. Flag **`enable_sql_ha`** (default `false`): single-zone `db-g1-small` (no uptime SLA, documented) when `false`; Regional HA + dedicated-core `db-custom-1-3840` (99.95% SLA, same `ENTERPRISE` edition) when `true`.
     * `modules/iam`: least-privilege SAs for `scheduling-api`, `conversation-gateway`, CI deploy, CI evals (`roles/aiplatform.user` only), and GitHub OIDC WIF pool.
     * `modules/run-service`: Cloud Run services (`scheduling-api` with ingress `all` and an **authoritative** invoker policy — `google_cloud_run_v2_service_iam_policy` or `_binding`, never `_member` — granting `roles/run.invoker` to the gateway SA only, never `allUsers`/`allAuthenticatedUsers`, plus `TRUSTED_GATEWAY_SA_EMAIL` and `ID_TOKEN_AUDIENCE` set to the gateway SA and the `scheduling-api` URL; `conversation-gateway` public `*.run.app` serving widget + demo page from the same origin, `CLIENT_IP_MODE=direct_cloud_run`, `max-instances` cap, in-app per-IP rate limits), Secret Manager mounts (including `CHAT_ACCESS_CODE` for the gateway only, with `CHAT_ACCESS_MODE=required`; the CI eval SA gets no access), OTel env vars (`ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false`, `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=NO_CONTENT`), Direct VPC egress (`PRIVATE_RANGES_ONLY`).
@@ -287,11 +287,11 @@ M1 (Repo, Seed, Contracts, CI)
     * Project-level `cacheConfig` (`retentionConfig.retentionType = "EPHEMERAL"`) managed script + drift check in `nightly.yml`.
   * **Live flag verification (after base infra is green, then disable):**
     1. Apply `enable_sql_ha=true`, run a Cloud SQL failover test and verify recovery, then set back to `false` and re-apply.
-    2. Record the result in `docs/PROGRESS.md` (`"applied and tested on <date>, then disabled"`). Never describe an untested flag as working.
+    2. Record the result in `docs/history/PROGRESS.md` (`"applied and tested on <date>, then disabled"`). Never describe an untested flag as working.
     *(Revision 5: the `enable_recaptcha` flag and its live test were dropped; the shared access code from M8.5 gates session creation instead, ADR-011.)*
   * **CI anti-rot checks:** `ci.yml` runs `terraform fmt -check`, `terraform validate`, and Trivy IaC scan; `nightly.yml` (or WIF CI job) runs both (a) `terraform plan` with `enable_sql_ha=true` asserting zero plan errors (exit `0`/`2`) so the disabled HA configuration doesn't rot, and (b) drift check `terraform plan -detailed-exitcode` with actual (`false`) tfvars asserting exit `0`.
   * *Standards:* HIPAA Security Rule (45 CFR §164.312), CIS Google Cloud Benchmark, SRE burn-rate SLO alerting.
-* **Files / modules touched:** `infra/terraform/`, `.github/workflows/ci.yml`, `.github/workflows/nightly.yml`, `docs/PROGRESS.md`.
+* **Files / modules touched:** `infra/terraform/`, `.github/workflows/ci.yml`, `.github/workflows/nightly.yml`, `docs/history/PROGRESS.md`.
 * **Dependencies:** M4, M7, M8.5 (the gateway must not be deployed publicly without the access-code gate).
 * **Acceptance criteria:**
   * Zero hard-coded project IDs, domains, or environment names anywhere in `infra/terraform/`.
@@ -302,7 +302,7 @@ M1 (Repo, Seed, Contracts, CI)
   * The deployed gateway runs with `CHAT_ACCESS_MODE=required` and the code from Secret Manager: a public request without the code cannot create a chat session.
   * After `terraform apply`, both `scheduling-api` and `conversation-gateway` connect to the Cloud SQL PostgreSQL 17 instance using IAM database auth (Cloud SQL Python Connector, `asyncpg`, `enable_iam_auth=True`, private IP), including `DatabaseSessionService(db_engine=...)` on the gateway. If the connector path fails, switch both services to the Cloud SQL Auth Proxy v2 sidecar with `--auto-iam-authn` (changing only each service's `persistence/engine.py` plus Cloud Run/Terraform config), and record the outcome by updating `docs/adr/ADR-002-database-session-service-engine-factory.md`.
   * Raise the `conversation_gateway` branch coverage gate to **≥ 90%** once the Cloud SQL engine path is testable, matching `scheduling_api` and `riverbend_agent`.
-  * The optional `enable_sql_ha` flag tested live once, disabled afterward, and logged with the date in `docs/PROGRESS.md`.
+  * The optional `enable_sql_ha` flag tested live once, disabled afterward, and logged with the date in `docs/history/PROGRESS.md`.
 * **Tests that must pass:**
   * `terraform fmt -check`, `terraform validate`, Trivy IaC misconfiguration scan, `enable_sql_ha=true` `terraform plan` check, and **mandatory** live post-apply smoke tests: `/health/live`, `/health/ready` against Cloud SQL for both `scheduling-api` and `conversation-gateway`, gateway ADK session create/append/read-back over IAM auth, Model Armor + Gemini connectivity, **gateway → `scheduling-api` succeeds while unauthenticated and wrong-SA requests to `scheduling-api` are refused with `403` before the container**, **invoker-policy check passes**, **chat session creation is refused without the access code and succeeds with it**, **`direct_cloud_run` `X-Forwarded-For` rightmost IP extraction verified against a known client IP**, and HA failover test.
 
@@ -310,9 +310,9 @@ M1 (Repo, Seed, Contracts, CI)
 
 ## M11 — Release Documentation, Transcripts, Test Results & Final CI
 
-*Refined 2026-11-29 with the owner. This replaces the earlier M11 scope. Every item was checked against the testing and documentation requirements in `docs/brief.md`; everything runs from the README, in one public repository.*
+*Refined 2026-11-29 with the owner. This replaces the earlier M11 scope. Every item was checked against the testing and documentation requirements in `docs/requirements/text-chat.md`; everything runs from the README, in one public repository.*
 
-* **Goal:** Complete every testing and documentation requirement in `docs/brief.md`, so that a reader can do three things:
+* **Goal:** Complete every testing and documentation requirement in `docs/requirements/text-chat.md`, so that a reader can do three things:
   * run the project from the README, either offline in stub mode or live on Vertex AI in their own GCP project;
   * try the real agent on the live demo;
   * check the claims against CI and the committed `test-results/`.
@@ -336,7 +336,7 @@ M1 (Repo, Seed, Contracts, CI)
      * key decisions and trade-offs, each linking its ADR (001–011);
      * the test strategy: what runs on every push and what runs in the manual live evals;
      * a short **Security and threat model** section (required by `AGENTS.md` §4): a STRIDE table plus the OWASP LLM Top 10 (2025) items LLM01, LLM02, LLM05, LLM06 and LLM10, each mapped to the control that handles it.
-  4. **`docs/ASSUMPTIONS.md`** (required). The `docs/PLAN.md` §14 items, plus:
+  4. **`docs/ASSUMPTIONS.md`** (required). The `docs/history/PLAN.md` §14 items, plus:
      * the deployed model is `gemini-3.8-flash`, not the code default Hydrogen (ADR-004);
      * the 2.5 s p95 TTFT target is kept, and the measured live p50 of 4.4–5.5 s is recorded as a known gap;
      * the idle timeout uses the injected clock (this affects only local `CLINIC_CLOCK_OVERRIDE`);
@@ -361,7 +361,7 @@ M1 (Repo, Seed, Contracts, CI)
   9. **Pre-public sweep** (the repo must be public):
      * `gitleaks git` and `gitleaks dir`;
      * grep tracked files for the GCP project ID and project number, service-account emails, `*.run.app` URLs other than the demo link, and any access code;
-     * update `docs/PLAN.md` §9.2 and §9.3 to match how transcripts and results are now produced.
+     * update `docs/history/PLAN.md` §9.2 and §9.3 to match how transcripts and results are now produced.
   10. **Final CI** is green on the final commit and matches the committed `test-results/`.
 * **Dropped (and why):**
   * the walkthrough video or GIF and the observability screenshot (the live demo covers it);
@@ -374,9 +374,9 @@ M1 (Repo, Seed, Contracts, CI)
 * **Added after owner review (2026-11-29):** `docs/SECURITY_AND_COMPLIANCE.md` (HIPAA safeguard mapping), a restructured README, `ai-threads/README.md`, and a short "Production path" section in ARCHITECTURE (many docs already pointed to it).
 * **Files / modules touched:**
   * `README.md`, `docs/ARCHITECTURE.md`, `docs/ASSUMPTIONS.md`, `docs/API.md`
-  * `docs/adr/ADR-005-gemini-location.md`, `docs/adr/ADR-007-baa-and-zero-data-retention.md`, `docs/PLAN.md` (§9.2, §9.3)
+  * `docs/adr/ADR-005-gemini-location.md`, `docs/adr/ADR-007-baa-and-zero-data-retention.md`, `docs/history/PLAN.md` (§9.2, §9.3)
   * `evals/riverbend_evals/render_transcripts.py` and its test, `transcripts/`, `.env.example` (comment only)
-  * `Makefile` (`setup`, `test`), `.gitignore`, `test-results/`, `docs/PROGRESS.md`
+  * `Makefile` (`setup`, `test`), `.gitignore`, `test-results/`, `docs/history/PROGRESS.md`
 * **Dependencies:** M8.5, M9 and M10 (all complete).
 * **Owner actions (outside the session):**
   * Run one live chat on the demo behind the access code (book, then cancel) and report the result, so PROGRESS.md can mark that path verified.
@@ -384,7 +384,7 @@ M1 (Repo, Seed, Contracts, CI)
   * Share the access code separately.
   * Write the short write-up in your own words.
 * **Acceptance criteria:**
-  * Every item in the testing and documentation requirements maps to a file or section, checked off in `docs/PROGRESS.md`.
+  * Every item in the testing and documentation requirements maps to a file or section, checked off in `docs/history/PROGRESS.md`.
   * On a fresh clone in a temp directory, following only the README, `make setup`, then `make up` (the gateway's `/health/ready` returns `200` and a stub chat works), then `make test` all pass.
   * At least 7 transcripts are committed, each traceable to a passing eval run at `5f11c69`, with synthetic data only and no access code.
   * No document claims zero data retention or data residency beyond what Google's documentation supports.
@@ -400,7 +400,7 @@ M1 (Repo, Seed, Contracts, CI)
 
 # Voice (one pull request per milestone)
 
-Design, owner decisions, and detailed milestone specs: [ADR-012](adr/ADR-012-voice-cascade-spikes.md) and [docs/plans/voice/README.md](plans/voice/README.md). Every milestone lands as its own pull request into `main` with a clear description, keeps CI green, and keeps the text chat working. Test levels follow `AGENTS.md` §5: a milestone is done when Level 2 passes locally and the full CI run on its pull request is green. That includes safety-critical changes, such as the commit gate, screening and redaction work in V2 and V3, which may be pushed to a feature branch after Level 2 but are never merged without green CI. The full local Level 3 is needed only before a deploy (V6 includes one) and for the V7 release.
+Design, owner decisions, and detailed milestone specs: [ADR-012](../adr/ADR-012-voice-cascade-spikes.md) and [docs/history/voice-plan/README.md](voice-plan/README.md). Every milestone lands as its own pull request into `main` with a clear description, keeps CI green, and keeps the text chat working. Test levels follow `AGENTS.md` §5: a milestone is done when Level 2 passes locally and the full CI run on its pull request is green. That includes safety-critical changes, such as the commit gate, screening and redaction work in V2 and V3, which may be pushed to a feature branch after Level 2 but are never merged without green CI. The full local Level 3 is needed only before a deploy (V6 includes one) and for the V7 release.
 
 ```text
 V1 (Spikes, ADR-012, plan docs)
@@ -417,38 +417,38 @@ V4.1 (Gateway storage: lease renewal, call limits, retention) ──────
 ```
 
 ## V1 — Voice Spikes, ADR-012 and Plan Docs
-* **Scope:** spikes 4 (offline `CascadeLive` behaviour) and 5 (real latency), ADR-012 with the owner's decisions, and the matching updates to `AGENTS.md`, `docs/PLAN.md` §5.6, this file and `docs/PROGRESS.md`. No production code.
+* **Scope:** spikes 4 (offline `CascadeLive` behaviour) and 5 (real latency), ADR-012 with the owner's decisions, and the matching updates to `AGENTS.md`, `docs/history/PLAN.md` §5.6, this file and `docs/history/PROGRESS.md`. No production code.
 * **Acceptance:** ADR-012 holds the spikes' actual output; every decision in it is reflected where `AGENTS.md` and PLAN previously said otherwise; CI green.
 
-## V2.1 — Spoken-Turn Rules ([plan](plans/voice/V2.1.md))
+## V2.1 — Spoken-Turn Rules ([plan](voice-plan/V2.1.md))
 * **Scope:** pure Python turn rules (`policy/voice_turns.py`, `policy/spoken.py`, `policy/dates.py`, `policy/voice_messages.py`), spoken branch in `check_commit_allowed`, `check_lookup_allowed`, splitting `InstructionProvider` (`base_instruction` + `render_context`), rewriting `instructions/channel/voice.md`, and recording owner decisions D1–D10. Zero ADK imports in `policy/`.
 
-## V2.2 — Voice Agent and Turn Gate ([plan](plans/voice/V2.2.md))
+## V2.2 — Voice Agent and Turn Gate ([plan](voice-plan/V2.2.md))
 * **Scope:** `VoiceTurnGate`, `VoiceTurnScreener`, `VoiceTurnSource` / `TurnSource`, `build_voice_agent`, `CircuitBreakerLlm` fallback first-token timeout, voice settings in `AgentSettings`, and deterministic `run_live` tests with fake speech.
 
-## V2.5 — Spike 6: Remaining Unknowns ([plan](plans/voice/V2.5.md))
+## V2.5 — Spike 6: Remaining Unknowns ([plan](voice-plan/V2.5.md))
 * **Scope:** extend spike 5 on real Vertex AI (with owner approval) to isolate the Flash-Lite end-to-end timeouts, verify `CircuitBreakerLlm` and trimmed parallel calls inside `CascadeLive`, and check real STT/TTS behaviour on spoken names, dates and confirmation codes.
 
-## V3.1 — Voice Pipeline ([plan](plans/voice/V3.1.md))
+## V3.1 — Voice Pipeline ([plan](voice-plan/V3.1.md))
 * **Scope:** `VoicePipeline` and `CascadeVoicePipelineFactory` (`HeldTurnIngress` with immediate emergency screening, `TaggedEgress`, reply numbering, barge-in, playback acknowledgement, resume after noise, clean tool-safe shutdown) plus `policy/outcomes.py` and fake-audio end-to-end flow tests.
 
-## V3.2 — Greeting, Filler, Silence, Time Limits and Latency ([plan](plans/voice/V3.2.md))
+## V3.2 — Greeting, Filler, Silence, Time Limits and Latency ([plan](voice-plan/V3.2.md))
 * **Scope:** startup-synthesised phrase bank (greeting, tool fillers, "One moment, please.", silence prompts, 9-minute warning, goodbye, trouble), silence timers (8 s + 8 s, tool time excluded), call duration limit, and per-turn latency metrics.
 
-## V4.1 — Gateway Storage for Voice ([plan](plans/voice/V4.1.md))
+## V4.1 — Gateway Storage for Voice ([plan](voice-plan/V4.1.md))
 * **Scope:** `SessionLockStore.renew`, `VoiceCallStore` (`reserve`, `heartbeat`, `finish` with per-session and total daily rolling-24 h caps), Alembic migration, and retention purge covering voice ADK sessions.
 
-## V4.2 — Gateway WebSocket Route ([plan](plans/voice/V4.2.md))
+## V4.2 — Gateway WebSocket Route ([plan](voice-plan/V4.2.md))
 * **Scope:** `GET /v1/voice/config` and `GET /v1/chat/sessions/current/voice` WebSocket route behind `VOICE_ENABLED` (default off): Origin check, session cookie, rate limits, concurrency cap (4/instance), lease renewal, no audio stored, PII-safe logs and OTel spans (`exclude_spans=["receive", "send"]`).
 
-## V5.1 — Browser Audio and Call Client ([plan](plans/voice/V5.1.md))
+## V5.1 — Browser Audio and Call Client ([plan](voice-plan/V5.1.md))
 * **Scope:** AudioWorklet microphone capture (16 kHz PCM16LE mono, echo cancellation), 24 kHz PCM playback with `playback_done` acknowledgement and barge-in clearing, and the WebSocket call client in `web/chat-widget/src/voice/`.
 
-## V5.2 — Call Screen in the Widget and Browser E2E ([plan](plans/voice/V5.2.md))
+## V5.2 — Call Screen in the Widget and Browser E2E ([plan](voice-plan/V5.2.md))
 * **Scope:** accessible call controls, captions, proposals and result card (typing/slot/Confirm buttons disabled during a call per D5), `VOICE_SPEECH_MODE=fake` for CI, WCAG 2.2 AA `axe-core` checks, and Playwright browser end-to-end tests.
 
-## V6 — Config, Terraform and Approved Deploy ([plan](plans/voice/V6.md))
+## V6 — Config, Terraform and Approved Deploy ([plan](voice-plan/V6.md))
 * **Scope:** voice settings in config and Terraform (`VOICE_ENABLED`, models, locations, limits, Cloud Run WebSocket timeout and concurrency), text E2E and smoke check before enabling voice, approved deploy, and Cloud Run latency measurement.
 
-## V7 — Voice Release ([plan](plans/voice/V7.md))
+## V7 — Voice Release ([plan](voice-plan/V7.md))
 * **Scope:** live voice eval with synthetic audio on Vertex AI, `transcripts/voice/`, `docs/VOICE.md`, updated `test-results/`, audio cost from billing, and the owner's 3–5 minute demo linked from `README.md`.

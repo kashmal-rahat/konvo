@@ -5,13 +5,13 @@
 **Riverbend Scheduling Assistant** is a production-grade, HIPAA-ready AI outpatient scheduling system for Riverbend General Hospital (an embeddable web chat, and browser voice through the same agent, design in [ADR-012](docs/adr/ADR-012-voice-cascade-spikes.md)) on GCP.
 
 Before starting **any** milestone, read:
-1. `docs/brief.md` (**source of truth** — if `docs/PLAN.md` and `docs/brief.md` ever disagree on requirements or business rules, `docs/brief.md` wins; stop and ask before changing the design) and `docs/brief-voice.md` (**source of truth** for the voice requirements)
+1. `docs/requirements/text-chat.md` (**source of truth** — if `docs/history/PLAN.md` and `docs/requirements/text-chat.md` ever disagree on requirements or business rules, `docs/requirements/text-chat.md` wins; stop and ask before changing the design) and `docs/requirements/voice.md` (**source of truth** for the voice requirements)
 2. `config/seed/riverbend-seed-data.json` (immutable domain truth — never modify)
-3. `docs/PLAN.md` (Revision 5, approved architecture and design)
-4. `docs/MILESTONES.md` (ordered milestone definitions and acceptance criteria)
-5. `docs/PROGRESS.md` (completed milestones, decisions, known issues, next step)
+3. `docs/history/PLAN.md` (Revision 5, approved architecture and design)
+4. `docs/history/MILESTONES.md` (ordered milestone definitions and acceptance criteria)
+5. `docs/history/PROGRESS.md` (completed milestones, decisions, known issues, next step)
 6. Any relevant `docs/adr/ADR-*.md` or `docs/openapi.yaml` already in the repo
-7. `docs/plans/voice/` (`README.md` and the current milestone file) for any voice work
+7. `docs/history/voice-plan/` (`README.md` and the current milestone file) for any voice work
 
 ### Official Reference Documentation (verify ADK/GCP details here, never from memory)
 * ADK Live & Cascade: `https://adk.dev/live/index.md`, `https://adk.dev/live/architectures/index.md`, `https://adk.dev/live/architectures/cascade/index.md`
@@ -21,7 +21,7 @@ Before starting **any** milestone, read:
 
 ---
 
-## 2. Single Environment & Single GCP Project Rule (Overrides `docs/PLAN.md`)
+## 2. Single Environment & Single GCP Project Rule (Overrides `docs/history/PLAN.md`)
 
 This project has **one environment and one GCP project**.
 * All Terraform, config, CI/CD, live evals, and Cloud Run deployments target that **single GCP project**.
@@ -143,26 +143,26 @@ Batch related small changes and run one Level 3 check before deploying them toge
 ## 8. Session Workflow & Definition of Done
 
 ### Workflow (Every Session)
-1. Read `docs/brief.md`, `docs/brief-voice.md` (source of truth for voice requirements), `config/seed/riverbend-seed-data.json`, `docs/PLAN.md`, `docs/MILESTONES.md`, `docs/PROGRESS.md`, and `docs/plans/voice/` for voice milestones.
+1. Read `docs/requirements/text-chat.md`, `docs/requirements/voice.md` (source of truth for voice requirements), `config/seed/riverbend-seed-data.json`, `docs/history/PLAN.md`, `docs/history/MILESTONES.md`, `docs/history/PROGRESS.md`, and `docs/history/voice-plan/` for voice milestones.
 2. Work on **exactly one milestone** per session.
 3. **Tests first:** write failing unit/integration/contract tests for the milestone's rules and acceptance criteria before implementing production code.
 4. Keep changes strictly inside the milestone's scope.
-5. **Never silently change the plan.** If something in `docs/PLAN.md` or `docs/MILESTONES.md` looks wrong, infeasible, or contradictory against current GCP/ADK docs, **stop and ask the user** before proceeding.
+5. **Never silently change the plan.** If something in `docs/history/PLAN.md` or `docs/history/MILESTONES.md` looks wrong, infeasible, or contradictory against current GCP/ADK docs, **stop and ask the user** before proceeding.
 6. Run the checks for the current test level (§5 "Test levels") until green: Level 1 while working, Level 2 before each commit, a green full CI run on the pull request before it is merged, and Level 3 only before a deploy and for the V7 release.
-7. Update `docs/PROGRESS.md` (completed milestone, decisions made, known issues, exact next step). Say which test level, or which CI run, each claim was verified at. A pull request may mark its own milestone complete, because it must not be merged until CI is green.
+7. Update `docs/history/PROGRESS.md` (completed milestone, decisions made, known issues, exact next step). Say which test level, or which CI run, each claim was verified at. A pull request may mark its own milestone complete, because it must not be merged until CI is green.
 8. Commit with a clean Conventional Commit message when that level's checks are green. Put no AI or tool attribution in commits, pull requests, code or docs (no `Co-Authored-By` or "Generated with" lines).
 9. **Owner approval first:** never push, deploy, or create, change or call anything in GCP without the owner's explicit approval. Commit locally until the owner approves.
-10. **Away mode:** when the owner says they are away and not to wait, don't stop where this file or a plan says to ask. Choose the safest reasonable option, keep going, and log each choice in `docs/PROGRESS.md` under "Decisions for owner review", with the question, the options, what you chose and why, and how to undo it. Never decide these alone; log them as open and work around them: anything step 9 covers, unless the owner approved it for this session; weakening a §7 invariant, a safety rule or a test; changing the confirmation rules, models or targets; accepting a failed safety result; and clinical sign-off.
+10. **Away mode:** when the owner says they are away and not to wait, don't stop where this file or a plan says to ask. Choose the safest reasonable option, keep going, and log each choice in `docs/history/PROGRESS.md` under "Decisions for owner review", with the question, the options, what you chose and why, and how to undo it. Never decide these alone; log them as open and work around them: anything step 9 covers, unless the owner approved it for this session; weakening a §7 invariant, a safety rule or a test; changing the confirmation rules, models or targets; accepting a failed safety result; and clinical sign-off.
 
 Small fixes and UI work outside a milestone follow the same levels: Level 2 per commit, Level 3 before deploy.
 
 ### Definition of Done (Per Milestone)
 The items below are checked once, when the milestone is finished, not after every commit: locally at Level 2, and by the full CI run on its pull request, which covers the integration and end-to-end tests, coverage gates and security scans.
-* All acceptance criteria in `docs/MILESTONES.md` for that milestone are met.
+* All acceptance criteria in `docs/history/MILESTONES.md` for that milestone are met.
 * Every test listed for that milestone (and all prior milestones' regression tests) passes with required coverage (`100%` branch on `scheduling_api/domain/`, `≥ 90%` branch on `scheduling_api` and `riverbend_agent`, and `≥ 80%` branch on `conversation_gateway`, rising to `≥ 90%` in M10).
 * `make lint` and `make typecheck` pass with zero warnings/errors; `import-linter` passes; `gitleaks` finds zero secrets.
 * No hard-coded GCP project IDs, regions, or multi-environment artifacts.
-* `docs/PROGRESS.md` is updated and the milestone is committed cleanly.
+* `docs/history/PROGRESS.md` is updated and the milestone is committed cleanly.
 
 ---
 
